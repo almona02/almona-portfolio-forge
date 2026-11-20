@@ -3,7 +3,7 @@
 **Status:** **CLOSED** — staging **STAGING PASS** · cleanup **EXECUTED** · Spark zero-confirm **COMPLETE**  
 **Scope of this record:** Documentation closeout only · **no** production · **no** merge · **no** scheduler implementation · **no** migration reapply · **no** runtime change  
 **Closeout_utc:** 2026-11-20T20:50:27Z (Spark zero-confirm) · operator receipt 2026-11-20T20:47:13Z  
-**Repo record tip:** recorded with this closeout commit (bindings below unchanged)
+**Repo record tip:** `89d99f06edc5dff5bd85f41adfcc8fa496b4fccb`
 
 Evidence attribution and qualifications below are **preserved unchanged** from the cited records. This closeout does **not** rewrite, merge, or re-label those layers.
 

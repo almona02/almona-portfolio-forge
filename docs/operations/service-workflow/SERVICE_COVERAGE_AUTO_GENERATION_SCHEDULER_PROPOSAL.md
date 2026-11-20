@@ -1,6 +1,9 @@
 # Proposal — automatic coverage occurrence generation (planning only)
 
 **Status:** Committed proposal · **not** authorized for implementation, migrations, staging/production apply, merge, or FR-1  
+**Proposal tip:** `45bc0ff50f12d5fb100e0d4e24138fb75f9ebade`  
+**DO-3 closeout tip:** `89d99f06edc5dff5bd85f41adfcc8fa496b4fccb`  
+ 
 **Depends on (reuse, do not reopen):**  
 Coverage/recurrence operational closeout COMPLETE @ `b65c4cd4` ([`COVERAGE_STAGING_CLOSEOUT.md`](./COVERAGE_STAGING_CLOSEOUT.md)) · binding choices ([`COVERAGE_RECURRENCE_BINDING_CHOICES.md`](./COVERAGE_RECURRENCE_BINDING_CHOICES.md)) · accepted generator `public.generate_machine_coverage_occurrences` (+ F-COV-CAP-1 continuation) · DO-1 overdue chip boundary (ungenenerated candidates excluded) · DO-1/DO-2/DO-3 staging closeouts  
 **Does not begin:** external notifications · billing · squads · stock · production rollout · changing recurrence arithmetic · changing pause/end/adopt semantics · broadening customer/technician generate grants
