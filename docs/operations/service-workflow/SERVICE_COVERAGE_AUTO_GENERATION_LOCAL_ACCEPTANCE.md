@@ -2,7 +2,7 @@
 
 **Status:** **LOCAL PASS** · **not** staging/production apply · **not** merge · **not** pg_cron / scheduler activation · **not** production · **not** FR-1  
 **Accepted proposal tip:** `c1cb0b62180f7b5cc0ff0c5989d94411907d0098` (stamp `64bcf94b3843254d46fac2074c2f4b3be60a5922`)  
-**Frozen implementation SHA:** `PENDING_STAMP`  
+**Frozen implementation SHA:** `211e66f4e8667449af816e80bffad735f2e37544`  
 **Migration:** `supabase/migrations/20261121003000_service_coverage_auto_generation_scheduler.sql`  
 **Migration sha256 (LF-normalized):** `aeedf9ce1be9fe36f713b766daa640622f1ce63958869260e14e1dde995d0e70`
 

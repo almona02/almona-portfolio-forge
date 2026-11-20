@@ -1,6 +1,7 @@
 # Proposal — automatic coverage occurrence generation (planning only)
 
 **Status:** Amended proposal (B-SCHED-1 · B-SCHED-2) **accepted** · **local implementation recorded** ([`SERVICE_COVERAGE_AUTO_GENERATION_LOCAL_ACCEPTANCE.md`](./SERVICE_COVERAGE_AUTO_GENERATION_LOCAL_ACCEPTANCE.md)) · **not** staging/production apply · **not** merge · **not** pg_cron activation · **not** FR-1  
+**Frozen implementation SHA:** `211e66f4e8667449af816e80bffad735f2e37544`  
 **Amended tip:** `c1cb0b62180f7b5cc0ff0c5989d94411907d0098`  
 **Proposal stamp:** `64bcf94b3843254d46fac2074c2f4b3be60a5922`  
 **Base tip:** `b33e6ca4185240a3482284e3208227337f88c4b8` (stamp of `45bc0ff5`)  
