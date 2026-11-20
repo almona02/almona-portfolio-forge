@@ -1,7 +1,8 @@
 # Proposal — automatic coverage occurrence generation (planning only)
 
-**Status:** Amended proposal (B-SCHED-1 · B-SCHED-2) · **not** authorized for implementation, migrations, staging/production apply, merge, or FR-1  
+**Status:** Amended proposal (B-SCHED-1 · B-SCHED-2) **accepted** · **local implementation recorded** ([`SERVICE_COVERAGE_AUTO_GENERATION_LOCAL_ACCEPTANCE.md`](./SERVICE_COVERAGE_AUTO_GENERATION_LOCAL_ACCEPTANCE.md)) · **not** staging/production apply · **not** merge · **not** pg_cron activation · **not** FR-1  
 **Amended tip:** `c1cb0b62180f7b5cc0ff0c5989d94411907d0098`  
+**Proposal stamp:** `64bcf94b3843254d46fac2074c2f4b3be60a5922`  
 **Base tip:** `b33e6ca4185240a3482284e3208227337f88c4b8` (stamp of `45bc0ff5`)  
 **DO-3 closeout tip:** `89d99f06edc5dff5bd85f41adfcc8fa496b4fccb`  
 **Depends on (reuse, do not reopen):**  
@@ -207,13 +208,13 @@ Do **not** promise that every failed sequence retries on every scheduled wake.
 
 ## 7. Explicit non-claims / backlog fence
 
-- Does **not** authorize implementation, migrations, staging or production apply, merge, or FR-1.  
+- Local implementation + AG-01…AG-16 disposable evidence do **not** authorize staging or production apply, merge, FR-1, or cron activation.  
 - Does **not** reopen coverage CR-01…16 acceptance, F-COV-CAP-1, or DO-1/2/3 closeouts beyond citing them.  
 - Does **not** move generation into DO-1 overdue counting.  
 - Celery industry scan and any future Vercel crons for other domains remain unrelated.
 
 ---
 
-## 8. Suggested next step (not authorized by this doc)
+## 8. Next step (separately authorized)
 
-If accepted: implement the minimal run ledger + session advisory lock + disable flag + SECURITY DEFINER wrapper + one scheduled wake on **staging only**, with disposable evidence for AG-02…AG-16 (including overlap, crash, lock release, successor recovery, and B-SCHED-2 retry timing) — then separately authorize staging verification. No production rollout in that packet.
+Local acceptance is recorded. Staging verification (migration apply + optional cron host) requires a **separate** authorization packet. No production rollout in that packet.

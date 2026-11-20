@@ -15,6 +15,14 @@ import {
   type MachineCoverage,
   type CoverageRpcError,
 } from '@/lib/serviceMachineCoverageApi'
+import {
+  getCoverageSchedulerSettings,
+  setCoverageSchedulerEnabled,
+  listCoverageGenerationRuns,
+  invokeCoverageGenerationWake,
+  type CoverageGenerationRun,
+  type CoverageSchedulerSettings,
+} from '@/lib/coverageGenerationSchedulerApi'
 
 /**
  * Admin/Support machine coverage & recurrence controls.
@@ -36,6 +44,8 @@ export const ServiceMachineCoveragePanel: React.FC = () => {
   const [message, setMessage] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const [scheduler, setScheduler] = useState<CoverageSchedulerSettings | null>(null)
+  const [runs, setRuns] = useState<CoverageGenerationRun[]>([])
 
   const run = async (fn: () => Promise<void>) => {
     setBusy(true)
@@ -198,6 +208,120 @@ export const ServiceMachineCoveragePanel: React.FC = () => {
             </div>
           </div>
         </div>
+      </section>
+
+      <section className="space-y-3 max-w-3xl" aria-labelledby="coverage-scheduler-heading">
+        <h3 id="coverage-scheduler-heading" className="text-sm font-medium">
+          Automatic generation runner
+        </h3>
+        <p className="text-sm text-muted-foreground max-w-2xl">
+          Same governed generate path with a dedicated Support actor, session lock, and run ledger.
+          Automatic wakes stay disabled until explicitly enabled; direct Generate above is unchanged.
+        </p>
+        <div className="flex flex-wrap gap-2">
+          <Button
+            variant="outline"
+            disabled={busy}
+            data-testid="coverage-scheduler-refresh"
+            onClick={() => run(async () => {
+              const [settings, list] = await Promise.all([
+                getCoverageSchedulerSettings(),
+                listCoverageGenerationRuns(25),
+              ])
+              setScheduler(settings)
+              setRuns(list)
+              setMessage(
+                `Scheduler ${settings.enabled ? 'enabled' : 'disabled'} · ${list.length} recent runs`,
+              )
+            })}
+          >
+            Refresh runs
+          </Button>
+          <Button
+            variant="secondary"
+            disabled={busy}
+            data-testid="coverage-scheduler-enable"
+            onClick={() => run(async () => {
+              const settings = await setCoverageSchedulerEnabled(true)
+              setScheduler(settings)
+              setMessage('Automatic generation enabled')
+            })}
+          >
+            Enable auto
+          </Button>
+          <Button
+            variant="secondary"
+            disabled={busy}
+            data-testid="coverage-scheduler-disable"
+            onClick={() => run(async () => {
+              const settings = await setCoverageSchedulerEnabled(false)
+              setScheduler(settings)
+              setMessage('Automatic generation disabled')
+            })}
+          >
+            Disable auto
+          </Button>
+          <Button
+            disabled={busy}
+            data-testid="coverage-scheduler-resume"
+            onClick={() => run(async () => {
+              const out = await invokeCoverageGenerationWake({ trigger: 'manual_resume' })
+              const list = await listCoverageGenerationRuns(25)
+              setRuns(list)
+              setMessage(`Wake ${out.status} (run ${out.run_id})`)
+            })}
+          >
+            Resume runner
+          </Button>
+          <Button
+            variant="outline"
+            disabled={busy}
+            data-testid="coverage-scheduler-full"
+            onClick={() => run(async () => {
+              const out = await invokeCoverageGenerationWake({ trigger: 'manual_full' })
+              const list = await listCoverageGenerationRuns(25)
+              setRuns(list)
+              setMessage(`Full wake ${out.status} (run ${out.run_id})`)
+            })}
+          >
+            Full runner scan
+          </Button>
+        </div>
+        {scheduler && (
+          <p className="text-xs text-muted-foreground" data-testid="coverage-scheduler-status">
+            enabled={String(scheduler.enabled)} · tz={scheduler.schedule_timezone}{' '}
+            {scheduler.schedule_local_time} · batch={scheduler.batch_limit}×{scheduler.max_slices_per_wake}
+            {scheduler.execution_actor_id ? ` · actor=${scheduler.execution_actor_id}` : ' · actor=unset'}
+          </p>
+        )}
+        {runs.length > 0 && (
+          <div className="overflow-auto" data-testid="coverage-scheduler-runs">
+            <table className="w-full text-sm">
+              <thead>
+                <tr className="text-left border-b">
+                  <th className="py-2 pr-3">Started</th>
+                  <th className="py-2 pr-3">Trigger</th>
+                  <th className="py-2 pr-3">Status</th>
+                  <th className="py-2 pr-3">Created</th>
+                  <th className="py-2 pr-3">Failed</th>
+                  <th className="py-2 pr-3">Recovery</th>
+                </tr>
+              </thead>
+              <tbody>
+                {runs.map((row) => (
+                  <tr key={row.id} className="border-b border-border/50">
+                    <td className="py-1.5 pr-3 whitespace-nowrap">{row.started_at}</td>
+                    <td className="py-1.5 pr-3">{row.trigger}</td>
+                    <td className="py-1.5 pr-3">{row.status}</td>
+                    <td className="py-1.5 pr-3">{row.created}</td>
+                    <td className="py-1.5 pr-3">{row.failed}</td>
+                    <td className="py-1.5 pr-3">{row.recovery_reason ?? '—'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
       </section>
 
       {message && <p className="text-sm text-foreground" data-testid="coverage-message">{message}</p>}

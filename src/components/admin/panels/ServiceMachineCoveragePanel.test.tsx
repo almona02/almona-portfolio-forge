@@ -17,6 +17,13 @@ vi.mock('@/lib/serviceMachineCoverageApi', () => ({
   changeMachineCoverageCadence: vi.fn(),
 }))
 
+vi.mock('@/lib/coverageGenerationSchedulerApi', () => ({
+  getCoverageSchedulerSettings: vi.fn(),
+  setCoverageSchedulerEnabled: vi.fn(),
+  listCoverageGenerationRuns: vi.fn(async () => []),
+  invokeCoverageGenerationWake: vi.fn(),
+}))
+
 describe('ServiceMachineCoveragePanel', () => {
   beforeEach(() => {
     createMachineCoverage.mockReset()
@@ -30,6 +37,10 @@ describe('ServiceMachineCoveragePanel', () => {
     expect(screen.getByTestId('coverage-create')).toBeInTheDocument()
     expect(screen.getByTestId('coverage-pause')).toBeInTheDocument()
     expect(screen.getByTestId('coverage-generate')).toBeInTheDocument()
+    expect(screen.getByTestId('coverage-scheduler-enable')).toBeInTheDocument()
+    expect(screen.getByTestId('coverage-scheduler-disable')).toBeInTheDocument()
+    expect(screen.getByTestId('coverage-scheduler-resume')).toBeInTheDocument()
+    expect(screen.getByTestId('coverage-scheduler-full')).toBeInTheDocument()
   })
 
   it('creates coverage and shows result', async () => {
