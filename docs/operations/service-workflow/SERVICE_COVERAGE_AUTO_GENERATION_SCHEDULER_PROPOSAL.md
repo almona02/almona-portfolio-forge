@@ -1,14 +1,21 @@
 # Proposal — automatic coverage occurrence generation (planning only)
 
-**Status:** Committed proposal · **not** authorized for implementation, migrations, staging/production apply, merge, or FR-1  
-**Proposal tip:** `45bc0ff50f12d5fb100e0d4e24138fb75f9ebade`  
+**Status:** Amended proposal (B-SCHED-1 · B-SCHED-2) · **not** authorized for implementation, migrations, staging/production apply, merge, or FR-1  
+**Amended tip:** `6fc77382c1cba9287c3d57a19e2646cdde0e29f8`  
+**Base tip:** `b33e6ca4185240a3482284e3208227337f88c4b8` (stamp of `45bc0ff5`)  
 **DO-3 closeout tip:** `89d99f06edc5dff5bd85f41adfcc8fa496b4fccb`  
- 
 **Depends on (reuse, do not reopen):**  
 Coverage/recurrence operational closeout COMPLETE @ `b65c4cd4` ([`COVERAGE_STAGING_CLOSEOUT.md`](./COVERAGE_STAGING_CLOSEOUT.md)) · binding choices ([`COVERAGE_RECURRENCE_BINDING_CHOICES.md`](./COVERAGE_RECURRENCE_BINDING_CHOICES.md)) · accepted generator `public.generate_machine_coverage_occurrences` (+ F-COV-CAP-1 continuation) · DO-1 overdue chip boundary (ungenenerated candidates excluded) · DO-1/DO-2/DO-3 staging closeouts  
 **Does not begin:** external notifications · billing · squads · stock · production rollout · changing recurrence arithmetic · changing pause/end/adopt semantics · broadening customer/technician generate grants
 
 **Rule:** Wrap the **accepted** generation path. Do not invent a second generator, calendar, or duplicate key.
+
+**Amendments in this tip:**
+
+| ID | Change |
+|----|--------|
+| **B-SCHED-1** | Truthful run lifecycle — non-blocking session advisory lock shared by scheduled + manual recovery; `overlap_skipped` losers never reap/modify the active run; abandon-reap only after lock; disabled always records `disabled_skipped`; commit boundaries so the ledger survives worker failure; acceptance covers overlap / crash / lock release / successor recovery |
+| **B-SCHED-2** | Retry timing — failures behind the continuation cursor retry on the next **cursor-free** scan or manual **full** Generate; delay is relative to cursor-chain drain; **no** promise of retry on every wake |
 
 ---
 
@@ -34,9 +41,10 @@ Once per Cairo day (and on explicit Admin/Support recovery), automatically gener
 - Cairo `as_of` / 90-day ∩ `end_date` window  
 - Skip of `paused` / `ended` coverages (RPC already filters `status = 'active'`)  
 - Explicit adopt: future generations use coverage’s current `routine_version_id` only after Admin/Support adopt  
-- Idempotent `(coverage_id, sequence)` uniqueness + advisory lock  
+- Idempotent `(coverage_id, sequence)` uniqueness + per-sequence advisory lock inside generate  
 - F-COV-CAP-1 batch/continuation (no silent truncation)  
-- Admin/Support authorization model (no customer/technician generate)
+- Admin/Support authorization model (no customer/technician generate)  
+- **Truthful** run ledger under concurrent wakes and worker failure (B-SCHED-1)
 
 ---
 
@@ -48,135 +56,127 @@ Once per Cairo day (and on explicit Admin/Support recovery), automatically gener
 - Replacing or forking `admin_private.generate_one_coverage_occurrence`  
 - Auto-adopting routine versions  
 - Counting ungenerated candidates in DO-1 overdue (boundary unchanged)  
-- Fixing unrelated UI backlog (workspace_snapshots 404, dns-prefetch)
+- Fixing unrelated UI backlog (workspace_snapshots 404, dns-prefetch)  
+- Promising per-wake retry of every failed sequence while a continuation cursor is still draining (B-SCHED-2)
 
 ---
 
 ## 3. Recommended shape (smallest runner)
 
-### 3.1 Invocation chain
+### 3.1 Invocation chain (B-SCHED-1)
 
 ```
-scheduler wake
-  → gate: enabled?  (operator disable)
-  → open/continue run row (as_of = Cairo today)
-  → loop (bounded slices):
-        public.generate_machine_coverage_occurrences(
-          p_as_of := cairo_today,
-          p_coverage_id := NULL,          -- all active
-          p_actor_id := <execution identity>,
-          p_batch_limit := <default>,
-          p_continue_coverage_id / p_continue_sequence := last continuation
-        )
-  → persist slice outcome on run row
-  → stop when status=complete OR slice budget exhausted OR disable mid-run
-  → mark run complete | incomplete | failed
+wake (scheduled | manual_resume | manual_full)
+  → if disabled:
+        INSERT run status=disabled_skipped; return
+        (always record; never silent no-op)
+  → try pg_try_advisory_lock(session, <fixed coverage-scheduler key>)
+        shared by scheduled wakes AND manual runner recovery
+  → if lock not acquired:
+        INSERT run status=overlap_skipped; return
+        (losing caller MUST NOT reap, mutate, or continue the active run)
+  → [lock held]
+        COMMIT any bookkeeping so far if needed; then:
+        1) mark abandoned status=running rows → failed
+           with explicit recovery reason (e.g. recovered_stale_running)
+           — only the lock holder may do this
+        2) INSERT new run status=running (as_of = Cairo today)
+        3) COMMIT run-open (ledger survives later worker death)
+  → loop (bounded slices; lock still held):
+        BEGIN slice work
+        call public.generate_machine_coverage_occurrences(… continuation …)
+        UPDATE run aggregates + continuation (COMMIT per slice or equivalent)
+        stop when status=complete OR slice budget exhausted
+              OR disable observed between slices
+  → mark run complete | incomplete | failed; COMMIT
+  → pg_advisory_unlock (or session end releases)
 ```
 
-Manual Admin/Support **Generate** remains available and uses the same RPC (unchanged). Recovery reuses the same runner entry with optional continuation cursor from the last incomplete/failed run.
+Manual Admin/Support **Generate** (direct RPC, no runner ledger) remains available and unchanged. **Manual runner recovery** (`manual_resume` / `manual_full`) enters the **same** lock + ledger path as the scheduler — it is not a side door around overlap.
 
-### 3.2 What is new vs reused
+### 3.2 Transaction boundaries (ledger survives worker failure)
+
+| Boundary | What must be durable |
+|----------|----------------------|
+| Disable / overlap short-circuit | `disabled_skipped` / `overlap_skipped` row **committed** before return |
+| After lock, before first generate slice | Abandoned `running` → `failed` (reason set) **and** new `running` row **committed** |
+| After each slice | Aggregates + continuation cursor **committed** so a crash leaves an accurate incomplete/running picture for the **next lock holder** |
+| Terminal status | `complete` / `incomplete` / `failed` **committed** before unlock |
+
+A crash mid-slice may leave the latest uncommitted slice undurable; the prior committed continuation remains the resume point. The next successful lock holder reaps a stale `running` (if any) as `failed` with `recovered_stale_running`, then opens a **new** run that resumes from the last **committed** continuation (or cursor-free if none).
+
+### 3.3 What is new vs reused
 
 | Piece | Reuse / new |
 |-------|-------------|
 | Window, pause/end skip, due arithmetic, ticket+job+pin, duplicate protection | **Reuse** existing RPC + `generate_one_coverage_occurrence` |
 | Authz for generate | **Reuse** admin/support actor resolution (`workflow_resolve_actor` + role check) |
 | Continuation / batch | **Reuse** F-COV-CAP-1 fields |
-| Run ledger + disable flag + Admin/Support visibility | **New** (minimal) |
-| Cron / wake host | **New** (platform choice — §5) |
+| Session advisory lock + run ledger + disable flag + Admin/Support visibility | **New** (minimal) |
+| Cron / wake host | **New** (platform choice — §4.7) |
 
 ---
 
-## 4. Defaults (recommend) and material policy flags
+## 4. Accepted defaults (locked for this amendment)
 
-### 4.1 Schedule frequency — **recommend daily**
+| Topic | Accepted default |
+|-------|------------------|
+| Schedule | **Once daily** at **00:30 Africa/Cairo** |
+| Execution identity | Dedicated **non-human Support** actor (`p_actor_id`); audits attribute there; **no** generate-RPC grant broadening |
+| Batch | **50** candidates/slice × **20** slices/wake; unattended wakes **must** pass non-null `p_batch_limit` |
+| Disable toggle | **Support** (and Admin) may toggle `enabled` — Support toggle authority retained |
+| Missed calendar days | Catch-up via existing Cairo window only (no multi-`as_of` loop) |
+| Platform | Prefer Supabase-side `pg_cron` (Vercel Cron acceptable equivalent; Celery rejected for v1) |
 
-| Setting | Recommended default | Notes |
-|---------|---------------------|-------|
-| Cadence | **Once per Cairo calendar day** | Matches `as_of = cairo_today()`; horizon advances daily |
-| Local time | **00:30 Africa/Cairo** | After civil-date rollover; avoids midnight edge races |
-| Mid-day re-run | **Not** by default | Resume incomplete from ledger instead of a second daily wake |
+**Material remaining:** hosting A vs B only if ops has a hard platform preference; behavior contract identical.
 
-**Material?** Only if ops requires sub-daily wakes (not recommended for v1).
-
-### 4.2 Execution identity — **recommend dedicated support actor**
-
-| Option | Recommendation |
-|--------|----------------|
-| **A (default)** | Provision one **staging/ops-owned** profile with role `support` (or `admin`); scheduler passes that UUID as `p_actor_id`. Audits attribute to that actor; **no** grant broadening on the generate RPC. |
-| B | New `system_scheduler` authz path inside generate | Reject for v1 — reopens coverage authz |
-
-**Material:** Confirm the dedicated actor’s role (`support` vs `admin`) and that it is not a personal human login.
-
-### 4.3 Batch limits — **recommend bounded slices**
-
-| Setting | Recommended default |
-|---------|---------------------|
-| `p_batch_limit` per RPC slice | **50** eligible candidates |
-| Max slices per scheduled wake | **20** (≤ 1000 candidates/wake) |
-| On slice budget exhaust with `status=incomplete` | Persist continuation; run status **`incomplete`**; next wake **continues** (does not restart from seq 1 without cursor) |
-| `p_batch_limit` NULL on scheduler | **Forbidden** for unattended wakes (unbounded work) — keep NULL only for explicit Admin “generate all” if still desired |
-
-**Material?** Batch size / max slices only if expected active coverage volume exceeds ~1000 candidates/day.
-
-### 4.4 Missed-run recovery — **recommend catch-up via existing window**
+### 4.1 Continuation, pause, and cursor-free scans
 
 | Case | Behavior |
 |------|----------|
-| Scheduler down for N Cairo days | Next successful wake uses `as_of = cairo_today()`. Existing window `[start_date, least(as_of+90d, end_date)]` already includes past-due ungenerated sequences → they generate **once** as overdue. **Do not** invent a multi-`as_of` catch-up loop. |
-| Incomplete prior run | Resume with stored `continuation.coverage_id` + `next_sequence` before scanning earlier coverages (same as F-COV-CAP-1). |
-| Failed candidate (`failed > 0`) | Do **not** skip ahead permanently: record failures on the run; leave sequence ungenerated (RPC already rolls back that one occurrence); **retry** on next wake / manual recovery. Unique skip remains the only durable no-op. |
-| Disable during incomplete | Leave run `incomplete`; on re-enable, resume cursor (do not drop work). |
+| Slice budget → `incomplete` | Persist F-COV-CAP-1 continuation; next **lock-winning** wake with `manual_resume` / scheduled continue uses that cursor |
+| Continuation coverage later `paused` / `ended` / missing | **Discard cursor** and start a **cursor-free** active-coverage scan for the same `as_of` — do not stall the chain waiting on that coverage (paused coverages remain skipped by the RPC’s `status = 'active'` filter) |
+| Disable mid-run | Finish or stop after current committed slice; run may end `incomplete`; on re-enable, resume from last committed continuation (or cursor-free if discarded per above) |
 
-**Material?** None if “window catch-up” is accepted; flag only if ops wants explicit backfill of historical `as_of` dates (out of scope / unnecessary).
+### 4.2 Retry timing (B-SCHED-2)
 
-### 4.5 Operator disable + manual recovery
+The generator advances a **continuation cursor** through active coverages. A per-sequence failure is recorded on the run and left ungenerated (RPC rolls back that occurrence), but the cursor **continues forward** within the wake.
 
-| Control | Recommended default |
-|---------|---------------------|
-| Global enable flag | `enabled=true` initially only after staging verification of the runner; Admin/Support toggle |
-| Disable semantics | Scheduler wake no-ops immediately; in-flight wake finishes current slice then stops; manual Generate still allowed |
-| Manual recovery | Admin/Support: (1) existing Generate button; (2) “Resume last incomplete/failed run” using stored continuation; (3) optional single-coverage Generate (existing `p_coverage_id`) |
+| Retry path | When it happens |
+|------------|-----------------|
+| Behind the cursor (already passed in this chain) | **Not** on every subsequent wake while the chain still holds a continuation. Retry occurs on the next **cursor-free** scan (continuation drained to `complete`, or cursor discarded per §4.1), **or** on explicit Admin/Support **manual full Generate** (`manual_full` / direct Generate with no continuation). |
+| At/after the cursor | Eligible on the next lock-winning resume that still carries that continuation |
+| Delay | Equal to **time to drain the cursor chain** (possibly multiple daily wakes of 50×20), not “next Cairo day” by itself |
 
-### 4.6 Run outcomes + Admin/Support exposure
+Do **not** promise that every failed sequence retries on every scheduled wake.
 
-Persist one **run** row per wake (and per manual recovery invocation):
+### 4.3 Run outcomes + Admin/Support exposure
 
 | Field (logical) | Purpose |
 |-----------------|---------|
 | `id`, `started_at`, `finished_at` | Lifecycle |
 | `as_of` | Cairo date used |
 | `trigger` | `scheduled` \| `manual_resume` \| `manual_full` |
-| `status` | `running` \| `complete` \| `incomplete` \| `failed` \| `disabled_skipped` |
+| `status` | `running` \| `complete` \| `incomplete` \| `failed` \| `disabled_skipped` \| `overlap_skipped` |
 | Aggregates | `created`, `skipped`, `failed`, `processed`, slice counts |
-| `continuation` | Last F-COV-CAP-1 cursor when incomplete |
-| `error_summary` | Top-level wake failure (auth, panic, disable mid-flight) |
-| `actor_id` | Execution identity |
+| `continuation` | Last committed F-COV-CAP-1 cursor when incomplete |
+| `error_summary` / `recovery_reason` | Top-level failure; abandon reap uses explicit reason (e.g. `recovered_stale_running`) |
+| `actor_id` | Dedicated non-human Support execution identity |
 
-**Exposure:** read-only list on `/admin?tab=service-coverage` (extend `ServiceMachineCoveragePanel` or adjacent strip) for Admin/Support — highlight `failed` / `incomplete`. Support desk may deep-link the same panel; no new customer surface.
-
-**Material?** Whether Support (not only Admin) may toggle `enabled` — **recommend both Admin and Support** (matches generate authz).
-
-### 4.7 Platform for the wake — **recommend Supabase-side cron**
-
-| Option | Recommendation |
-|--------|----------------|
-| **A (default)** | `pg_cron` (or Supabase scheduled function) invoking a **SECURITY DEFINER** wrapper that performs §3.1 with service_role / database cron role |
-| B | Vercel Cron → API route with service role | Acceptable alternative; not present today |
-| C | Celery beat | Reject for v1 — unrelated stack; coverage lives in Supabase |
-
-**Material:** Hosting choice (A vs B) if platform ops has a hard preference; behavior contract is identical.
+**Exposure:** Admin/Support list on `/admin?tab=service-coverage` — highlight `failed` / `incomplete`; show `overlap_skipped` / `disabled_skipped` for truthfulness. No customer surface.
 
 ---
 
 ## 5. Authorization & safety invariants
 
 1. Wrapper does **not** grant `anon` / `authenticated` customer / technician execute on generate.  
-2. Scheduler path must still fail closed if execution identity is missing or not admin/support.  
-3. Disable flag checked at wake start **and** between slices.  
-4. Never delete or rewrite existing occurrences; uniqueness remains the duplicate guard.  
-5. Adopt/pause/end/cadence remain explicit Admin/Support RPCs — scheduler never calls them.  
-6. DO-1 overdue continues to count **generated** open-ticket occurrences only.
+2. Scheduler path fails closed if the dedicated Support execution identity is missing or not `support`/`admin`.  
+3. Disable checked at wake start (**always** → `disabled_skipped` row) **and** between slices.  
+4. **One** session advisory lock key for scheduled + manual runner recovery; losers only insert `overlap_skipped`.  
+5. Only the lock holder reaps abandoned `running` rows or opens/continues the active ledger run.  
+6. Never delete or rewrite existing occurrences; uniqueness remains the duplicate guard.  
+7. Adopt/pause/end/cadence remain explicit Admin/Support RPCs — scheduler never calls them.  
+8. DO-1 overdue continues to count **generated** open-ticket occurrences only.
 
 ---
 
@@ -185,19 +185,23 @@ Persist one **run** row per wake (and per manual recovery invocation):
 | ID | Scenario | Pass signal |
 |----|----------|-------------|
 | AG-01 | Scheduler inventory | Confirmed no prior unattended caller of `generate_machine_coverage_occurrences` |
-| AG-02 | Enabled wake, one active coverage, first due in window | Run `complete`; exactly one new `(coverage_id, sequence)`; ticket+job+pin+audit via existing path; aggregates match RPC |
-| AG-03 | Second wake same Cairo day / re-invoke | `created=0` for already-generated sequences; no duplicate tickets/jobs |
-| AG-04 | `paused` coverage | No new occurrence; after `resume`, next wake generates missed in-window sequences once |
+| AG-02 | Enabled wake, one active coverage, first due in window | Run `complete`; exactly one new `(coverage_id, sequence)`; ticket+job+pin+audit via existing path |
+| AG-03 | Second cursor-free wake same day | `created=0` for already-generated sequences; no duplicate tickets/jobs |
+| AG-04 | `paused` coverage | No new occurrence; after `resume`, next **cursor-free** (or in-window) pass generates missed sequences once |
 | AG-05 | `ended` coverage | No new occurrence; history retained |
 | AG-06 | Adopt N+1 then wake | New sequences pin **N+1**; previously generated keep prior version |
-| AG-07 | Batch limit forces `incomplete` mid-coverage | Run status `incomplete` + continuation stored; next wake/resume continues without skipping or duplicating |
-| AG-08 | Forced per-sequence failure (disposable inject) | Run records `failed≥1`; sequence remains ungenerated; retry later creates exactly once |
-| AG-09 | Operator disable | Wake → `disabled_skipped` (or no-op); no RPC generation; re-enable resumes incomplete cursor |
-| AG-10 | Missed N calendar days | Single wake with `as_of=cairo_today` backfills ungenerated in window once; no multi-day `as_of` invention |
-| AG-11 | Admin/Support UI | Failed/incomplete runs listed; Support/Admin can resume; customer/technician cannot enable or generate |
-| AG-12 | Cairo `as_of` | Run `as_of` equals `(timezone('Africa/Cairo', now()))::date` at wake; classification consistent with schedule list |
+| AG-07 | Batch limit → `incomplete` | Continuation committed; next lock-winning resume continues without skip/dup |
+| AG-08 | Forced per-sequence failure behind cursor | Run records `failed≥1`; sequence ungenerated; **not** required to retry on next cursor-holding wake; retries on next **cursor-free** scan or manual **full** Generate — exactly once |
+| AG-09 | Operator disable | Wake inserts `disabled_skipped`; no generate; never silent |
+| AG-10 | Missed N calendar days | Single wake `as_of=cairo_today` backfills window once |
+| AG-11 | Admin/Support UI | Failed/incomplete listed; Support can toggle enable + resume; customer/technician denied |
+| AG-12 | Cairo `as_of` | Equals `(timezone('Africa/Cairo', now()))::date` at wake |
+| AG-13 | Overlap (B-SCHED-1) | Second scheduled or manual recovery while lock held → `overlap_skipped` only; active run aggregates/continuation **unchanged** by loser |
+| AG-14 | Crash after run-open commit (B-SCHED-1) | Stale `running` remains until successor; successor acquires lock, marks prior `failed` + `recovered_stale_running`, opens new run from last committed continuation |
+| AG-15 | Lock release (B-SCHED-1) | After unlock / session end, a waiting caller can acquire lock and proceed (not permanent overlap) |
+| AG-16 | Continuation coverage paused (cursor) | Resume discards cursor → cursor-free scan; no stall; paused coverage still generates nothing until resumed |
 
-**Non-scenarios:** notification delivery · billing · squads · stock · production apply · merge · changing CR-09 monthly clamp · DO-3 portal chips · silent version adopt.
+**Non-scenarios:** notification delivery · billing · squads · stock · production apply · merge · changing CR-09 monthly clamp · DO-3 portal chips · silent version adopt · per-wake retry of all historical failures while a cursor chain is still draining.
 
 ---
 
@@ -212,4 +216,4 @@ Persist one **run** row per wake (and per manual recovery invocation):
 
 ## 8. Suggested next step (not authorized by this doc)
 
-If accepted: implement the minimal run ledger + disable flag + SECURITY DEFINER wrapper + one scheduled wake on **staging only**, with disposable AG-02…AG-12 evidence — then separately authorize staging verification. No production rollout in that packet.
+If accepted: implement the minimal run ledger + session advisory lock + disable flag + SECURITY DEFINER wrapper + one scheduled wake on **staging only**, with disposable evidence for AG-02…AG-16 (including overlap, crash, lock release, successor recovery, and B-SCHED-2 retry timing) — then separately authorize staging verification. No production rollout in that packet.
