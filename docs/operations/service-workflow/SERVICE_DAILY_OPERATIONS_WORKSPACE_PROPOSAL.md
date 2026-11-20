@@ -1,13 +1,14 @@
 # Proposal — daily operations workspace (planning only)
 
-**Status:** DO-1 staging-passed · **DO-2 staging closed** ([`DO2_STAGING_CLOSEOUT.md`](./DO2_STAGING_CLOSEOUT.md)) · **DO-3 locally implemented** ([`SERVICE_DAILY_OPS_DO3_LOCAL_ACCEPTANCE.md`](./SERVICE_DAILY_OPS_DO3_LOCAL_ACCEPTANCE.md)) · DO-3 remote-apply, scheduler, merge, production still **not** authorized  
+**Status:** DO-1 staging-passed · **DO-2 staging closed** ([`DO2_STAGING_CLOSEOUT.md`](./DO2_STAGING_CLOSEOUT.md)) · **DO-3 staging closed** ([`DO3_STAGING_CLOSEOUT.md`](./DO3_STAGING_CLOSEOUT.md)) · unattended coverage scheduler, merge, production still **not** authorized  
 **Proposal tip:** `4c828511` · **Base tip:** `187c49c9`  
 **DO-2 planning / closeout:** [`SERVICE_DAILY_OPS_DO2_TECHNICIAN_WORKSPACE_PROPOSAL.md`](./SERVICE_DAILY_OPS_DO2_TECHNICIAN_WORKSPACE_PROPOSAL.md) · [`DO2_STAGING_CLOSEOUT.md`](./DO2_STAGING_CLOSEOUT.md)  
-**DO-3 planning:** [`SERVICE_DAILY_OPS_DO3_CUSTOMER_WORKSPACE_PROPOSAL.md`](./SERVICE_DAILY_OPS_DO3_CUSTOMER_WORKSPACE_PROPOSAL.md)  
+**DO-3 planning / closeout:** [`SERVICE_DAILY_OPS_DO3_CUSTOMER_WORKSPACE_PROPOSAL.md`](./SERVICE_DAILY_OPS_DO3_CUSTOMER_WORKSPACE_PROPOSAL.md) · [`DO3_STAGING_CLOSEOUT.md`](./DO3_STAGING_CLOSEOUT.md)  
+**Scheduler planning (separate):** [`SERVICE_COVERAGE_AUTO_GENERATION_SCHEDULER_PROPOSAL.md`](./SERVICE_COVERAGE_AUTO_GENERATION_SCHEDULER_PROPOSAL.md)  
 **Local acceptance (DO-1):** [`SERVICE_DAILY_OPS_DO1_LOCAL_ACCEPTANCE.md`](./SERVICE_DAILY_OPS_DO1_LOCAL_ACCEPTANCE.md)  
 **Depends on (reuse, do not reopen):**  
 Accepted B1–B7 ticket→job→visit→report→issue→ack→close path · Lane A/B/C closeouts · coverage/recurrence operational closeout COMPLETE @ `b65c4cd4` ([`COVERAGE_STAGING_CLOSEOUT.md`](./COVERAGE_STAGING_CLOSEOUT.md)) · journey-close join planning ([`SERVICE_ROUTINES_JOURNEY_CLOSE_MILESTONE_PROPOSAL.md`](./SERVICE_ROUTINES_JOURNEY_CLOSE_MILESTONE_PROPOSAL.md))  
-**Does not begin:** squads · billing · stock · new workflow states · production release · remote schema apply · unattended coverage scheduler · **DO-3 remote apply**
+**Does not begin:** squads · billing · stock · new workflow states · production release · remote schema apply · **scheduler implementation**
 
 **Rule:** Inventory existing screens first. Prefer count chips + deep links into accepted panels over new parallel journeys. **Count unit and matching filter population are defined together** — the chip integer equals the cardinality of the linked filtered set. Errors must never render as a successful **0**.
 
@@ -158,4 +159,4 @@ Host: `/support/desk` (+ `/admin?tab=support` if cheap).
 
 ## 7. Recommendation
 
-**DO-1 remains the staff-desk authorization boundary.** DO-2 staging is closed. DO-3 is planning-only until separately authorized; scheduler stays deferred. Coverage closeout at `b65c4cd4` and L1–L4 remain undisturbed. Generation stays operator-triggered.
+**DO-1 remains the staff-desk authorization boundary.** DO-2 and DO-3 staging are closed. Unattended generation is planning-only ([`SERVICE_COVERAGE_AUTO_GENERATION_SCHEDULER_PROPOSAL.md`](./SERVICE_COVERAGE_AUTO_GENERATION_SCHEDULER_PROPOSAL.md)) until separately authorized. Coverage closeout at `b65c4cd4` and L1–L4 remain undisturbed. Generation stays operator-triggered until that scheduler proposal is implemented.
