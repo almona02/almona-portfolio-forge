@@ -4,7 +4,7 @@
 **Milestone name:** Cairo clock-triggered (unattended) coverage generation  
 **Why this is the smallest unfinished customer-facing milestone:** DO-3 customer daily-ops workspace is **closed**; the bounded **operator-triggered** scheduler journey is **PASS** @ `0486e6ea` with cleanup complete. The only unfinished slice of the accepted auto-generation contract is the **daily clock wake** that creates preventive occurrences (and thus tickets customers see on `/portal`) **without** a staff Generate click. Scheduler UI remains Admin/Support-only; the customer-facing outcome is unattended population of owned-machine service work.
 
-**Base tip (this proposal commit):** see git tip that publishes this file  
+**Base tip (this proposal commit):** `cbab9274c7218860d260ec8120b4dffebce9a4bf`  
 **Operator-triggered PASS:** correction `0486e6ea` · implementation `211e66f4` · staging `apnmoevmvihfzcnttctx` · Spark hosted verdict (operator-triggered only) · Cursor cleanup complete  
 **Parent accepted proposal:** [`SERVICE_COVERAGE_AUTO_GENERATION_SCHEDULER_PROPOSAL.md`](./SERVICE_COVERAGE_AUTO_GENERATION_SCHEDULER_PROPOSAL.md) (B-SCHED-1 · B-SCHED-2)  
 **Local / staging records:** [`SERVICE_COVERAGE_AUTO_GENERATION_LOCAL_PASS.md`](./SERVICE_COVERAGE_AUTO_GENERATION_LOCAL_PASS.md) · [`READY_FOR_SCHEDULER_STAGING_VERIFICATION.md`](./READY_FOR_SCHEDULER_STAGING_VERIFICATION.md) · [`SERVICE_COVERAGE_SCHEDULER_STAGING_APPLY_RECORD.md`](./SERVICE_COVERAGE_SCHEDULER_STAGING_APPLY_RECORD.md)  
