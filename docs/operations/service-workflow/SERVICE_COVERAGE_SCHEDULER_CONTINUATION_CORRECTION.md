@@ -2,7 +2,7 @@
 
 **Status:** **LOCAL PASS** · **not** staging/production apply · **not** merge · **not** pg_cron activation  
 **Base freeze:** `211e66f4e8667449af816e80bffad735f2e37544`  
-**Correction SHA:** `PENDING_STAMP`  
+**Correction SHA:** `0486e6ea966b3a149f6be1a71c09a151b0085df4`  
 **Proposal tip:** `c1cb0b62180f7b5cc0ff0c5989d94411907d0098` (stamp `64bcf94b`)
 
 ## Rule (narrow)
