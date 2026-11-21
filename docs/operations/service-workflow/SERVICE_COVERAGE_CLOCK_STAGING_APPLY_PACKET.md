@@ -1,9 +1,10 @@
 # Clock-triggered wake — staging apply packet
 
-**Status:** **READY** for bounded staging apply + Spark CLK-01…08 · **not** standing cron · **not** standing `enabled=true` · **not** production · **not** merge · **not** FR-1  
+**Status:** Migration **APPLIED** · fixtures seeded · see [`SERVICE_COVERAGE_CLOCK_STAGING_APPLY_RECORD.md`](./SERVICE_COVERAGE_CLOCK_STAGING_APPLY_RECORD.md) · **READY for Spark CLK-01…08** · **not** standing cron · **not** standing `enabled=true` · **not** production · **not** merge · **not** FR-1  
 **Proposal tip:** `16e18496`  
 **Local PASS:** [`SERVICE_COVERAGE_CLOCK_LOCAL_PASS.md`](./SERVICE_COVERAGE_CLOCK_LOCAL_PASS.md)  
 **Frozen implementation SHA:** `93790801306303d00cc3415a71bc816f6baf01d0`  
+**Live stamp:** `20261121211208` `service_coverage_clock_triggered_wake_host`  
 **Target DB:** `apnmoevmvihfzcnttctx` only · production `shfsebdncjnncqqnewfj` **forbidden**  
 **Parent scheduler:** already on staging @ `211e66f4` + continuation `0486e6ea` — **do not reopen**
 

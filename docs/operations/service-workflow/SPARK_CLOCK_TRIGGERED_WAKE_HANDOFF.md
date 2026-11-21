@@ -1,11 +1,12 @@
 # Spark — Clock-triggered wake staging handoff (CLK-01…08)
 
-**Status:** Implementation frozen for Spark independent verification · Cursor **stops**  
+**Status:** Staging apply + AG-CLK fixtures **READY** · Spark owns CLK-01…08  
 **Proposal tip:** `16e18496`  
 **Frozen implementation SHA:** `93790801306303d00cc3415a71bc816f6baf01d0`  
 **Local PASS:** [`SERVICE_COVERAGE_CLOCK_LOCAL_PASS.md`](./SERVICE_COVERAGE_CLOCK_LOCAL_PASS.md)  
-**Apply packet:** [`SERVICE_COVERAGE_CLOCK_STAGING_APPLY_PACKET.md`](./SERVICE_COVERAGE_CLOCK_STAGING_APPLY_PACKET.md)  
-**Staging:** `apnmoevmvihfzcnttctx` only · production forbidden
+**Apply packet / record:** [`SERVICE_COVERAGE_CLOCK_STAGING_APPLY_PACKET.md`](./SERVICE_COVERAGE_CLOCK_STAGING_APPLY_PACKET.md) · [`SERVICE_COVERAGE_CLOCK_STAGING_APPLY_RECORD.md`](./SERVICE_COVERAGE_CLOCK_STAGING_APPLY_RECORD.md)  
+**Staging:** `apnmoevmvihfzcnttctx` only · production forbidden  
+**Secure handoff:** `C:\projects\_almona_handoff\clock-staging-verification\`
 
 ## Authority split
 
