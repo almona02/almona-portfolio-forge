@@ -15,7 +15,7 @@
 | Persistent / standing scheduler | **Not authorized** — `enabled=false`; **no** pg_cron / Vercel cron |
 | Verification wakes | **Operator-triggered only** inside the bounded window below |
 | Durable verification runner | `scripts/service-workflow/coverage_generation_wake_runner.py` (per-slice commits). Staff UI may use `invoke_coverage_generation_wake` (single-txn). |
-| Preview | Protected staff UI for run ledger + enable/disable + resume/full (see handoff) |
+| Preview | `https://almona-portfolio-forge-j70ejmpu9.vercel.app` · `dpl_7DFW27Stx48Sa8u4x8osPayge5bj` @ `bf5fe0ad` (share secret in handoff only) |
 | Fixtures | Fresh AG-SCHED-prefixed synthetic population only |
 | Cleanup | Cursor operator owns cleanup after Spark finishes |
 

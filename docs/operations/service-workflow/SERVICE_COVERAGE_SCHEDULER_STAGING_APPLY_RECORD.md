@@ -69,6 +69,19 @@ Before any enable / operator wake during verification:
 2. If any **unrelated** active coverage exists → **STOP**. Do not enable. Do not wake. Pause or remove unrelated actives first.  
 3. The durable runner / `invoke_*` processes **all** active coverages — there is no per-coverage safe mode on the wake path.
 
+## Frontend preview (staff ledger / controls)
+
+| Field | Value |
+|-------|-------|
+| Deployment id | `dpl_7DFW27Stx48Sa8u4x8osPayge5bj` |
+| Source revision | `bf5fe0ad13c309c4c30a2edc4ab9b024861df7ff` (contains UI + READY docs; runtime `211e66f4` + correction `0486e6ea`) |
+| Preview URL | `https://almona-portfolio-forge-j70ejmpu9.vercel.app` |
+| Protection | SSO on; shareable `_vercel_share` TTL → **2026-11-28T15:42:08Z** (secret only in out-of-git handoff) |
+| Staff surface | `/admin` service-coverage panel — enable/disable, refresh runs, resume/full wake |
+| Env binding | Branch preview `VITE_SUPABASE_*` → staging `apnmoevmvihfzcnttctx` |
+
+Secure handoff: `C:\projects\_almona_handoff\scheduler-staging-verification\`
+
 ## Explicit non-goals
 
 No production apply. No merge. No standing pg_cron / Vercel cron. No FR-1. No machines grant broadening.
