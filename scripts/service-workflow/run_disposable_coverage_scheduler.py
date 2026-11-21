@@ -23,6 +23,7 @@ MIG_B = ROOT / "supabase/migrations/20261117190000_service_routines_lane_b_job_p
 MIG_CR = ROOT / "supabase/migrations/20261118210000_service_coverage_recurrence.sql"
 MIG_CAP = ROOT / "supabase/migrations/20261118220000_service_coverage_f_cov_cap_1.sql"
 MIG_AG = ROOT / "supabase/migrations/20261121003000_service_coverage_auto_generation_scheduler.sql"
+MIG_CONT = ROOT / "supabase/migrations/20261121003100_service_coverage_scheduler_continuation_selection.sql"
 OUT_DIR = ROOT / ".artifacts/slice0/service-workflow"
 OUT = OUT_DIR / "disposable_coverage_scheduler_results.json"
 PGBIN = Path(r"C:\Program Files\PostgreSQL\17\bin")
@@ -743,6 +744,7 @@ def main() -> int:
             (MIG_CR, "coverage recurrence"),
             (MIG_CAP, "F-COV-CAP-1"),
             (MIG_AG, "auto-generation scheduler"),
+            (MIG_CONT, "continuation selection correction"),
         ]:
             print(f"applying {label}…", flush=True)
             apply(DB, path, label)

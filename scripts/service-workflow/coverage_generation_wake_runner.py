@@ -1,11 +1,16 @@
 #!/usr/bin/env python3
 """
-Canonical durable coverage auto-generation wake (B-SCHED-1).
+Supported durable coverage auto-generation wake (B-SCHED-1).
 
-PostgreSQL rejects COMMIT inside SECURITY DEFINER procedures; staff UI uses
-invoke_coverage_generation_wake (single transaction). This runner holds a
-session advisory lock and commits after run-open / each slice / terminal so
-crash successors can recover.
+This is the only path that commits after run-open / each slice / terminal so
+crash successors can recover. SQL `run_coverage_generation_wake` and
+`invoke_coverage_generation_wake` share the same lock, ledger, and continuation
+selection rule but do **not** provide this per-slice durability.
+
+Continuation: `admin_private.coverage_scheduler_last_continuation()` — resume
+only when the latest relevant ledger run is still unfinished; after `complete`,
+wakes are cursor-free (older incompletes never revive consumed cursors).
+`overlap_skipped` / `disabled_skipped` are skipped when selecting.
 
 Local/cron only. Does not enable the scheduler. Stop after isolated fixture tests.
 """
