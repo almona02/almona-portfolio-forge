@@ -1,10 +1,12 @@
 # Proposal — Cairo clock-triggered coverage generation wake (planning only)
 
-**Status:** Planning only · **PROPOSAL_READY** · **not** authorized for cron install, standing `enabled=true`, merge, production, or FR-1  
+**Status:** Thin host **implemented** · local CLK PASS recorded · staging apply packet ready · **Spark owns CLK-01…08** · **not** standing cron · **not** standing `enabled=true` · **not** merge · **not** production · **not** FR-1  
 **Milestone name:** Cairo clock-triggered (unattended) coverage generation  
 **Why this is the smallest unfinished customer-facing milestone:** DO-3 customer daily-ops workspace is **closed**; the bounded **operator-triggered** scheduler journey is **PASS** @ `0486e6ea` with cleanup complete. The only unfinished slice of the accepted auto-generation contract is the **daily clock wake** that creates preventive occurrences (and thus tickets customers see on `/portal`) **without** a staff Generate click. Scheduler UI remains Admin/Support-only; the customer-facing outcome is unattended population of owned-machine service work.
 
-**Base tip (this proposal commit):** `cbab9274c7218860d260ec8120b4dffebce9a4bf`  
+**Proposal tip (stamped):** `16e184968f5abf58b41f5807b4f18f852e7c2fe8`  
+**Base tip (proposal body):** `cbab9274c7218860d260ec8120b4dffebce9a4bf`  
+**Local PASS / apply / Spark handoff:** [`SERVICE_COVERAGE_CLOCK_LOCAL_PASS.md`](./SERVICE_COVERAGE_CLOCK_LOCAL_PASS.md) · [`SERVICE_COVERAGE_CLOCK_STAGING_APPLY_PACKET.md`](./SERVICE_COVERAGE_CLOCK_STAGING_APPLY_PACKET.md) · [`SPARK_CLOCK_TRIGGERED_WAKE_HANDOFF.md`](./SPARK_CLOCK_TRIGGERED_WAKE_HANDOFF.md)  
 **Operator-triggered PASS:** correction `0486e6ea` · implementation `211e66f4` · staging `apnmoevmvihfzcnttctx` · Spark hosted verdict (operator-triggered only) · Cursor cleanup complete  
 **Parent accepted proposal:** [`SERVICE_COVERAGE_AUTO_GENERATION_SCHEDULER_PROPOSAL.md`](./SERVICE_COVERAGE_AUTO_GENERATION_SCHEDULER_PROPOSAL.md) (B-SCHED-1 · B-SCHED-2)  
 **Local / staging records:** [`SERVICE_COVERAGE_AUTO_GENERATION_LOCAL_PASS.md`](./SERVICE_COVERAGE_AUTO_GENERATION_LOCAL_PASS.md) · [`READY_FOR_SCHEDULER_STAGING_VERIFICATION.md`](./READY_FOR_SCHEDULER_STAGING_VERIFICATION.md) · [`SERVICE_COVERAGE_SCHEDULER_STAGING_APPLY_RECORD.md`](./SERVICE_COVERAGE_SCHEDULER_STAGING_APPLY_RECORD.md)  
@@ -96,4 +98,4 @@ Staff continue to own enable/disable, run list, and manual resume/full. **No** c
 
 - This proposal alone does **not** authorize cron install, standing enable, merge, production, or FR-1.  
 - Operator-triggered staging PASS remains valid and closed for its scope.  
-- Clock-triggered remains **untested** until a separate authorization packet and Spark verdict say otherwise.
+- Clock-triggered thin host is implemented and locally evidenced; staging Spark CLK-01…08 remains required before any PASS claim. Standing cron / standing enable remain unauthorized.

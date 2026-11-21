@@ -1,6 +1,6 @@
 # READY_FOR_SCHEDULER_STAGING_VERIFICATION
 
-**Status:** Operator-triggered verification **PASS** @ `0486e6ea` · cleanup **COMPLETE** · **not** standing cron · clock-triggered **untested** (see [`SERVICE_COVERAGE_CLOCK_TRIGGERED_WAKE_PROPOSAL.md`](./SERVICE_COVERAGE_CLOCK_TRIGGERED_WAKE_PROPOSAL.md)) · **not** production · **not** merge  
+**Status:** Operator-triggered verification **PASS** @ `0486e6ea` · cleanup **COMPLETE** · **not** standing cron · clock-triggered thin host **implemented** / local PASS / Spark staging pending ([`SERVICE_COVERAGE_CLOCK_STAGING_APPLY_PACKET.md`](./SERVICE_COVERAGE_CLOCK_STAGING_APPLY_PACKET.md)) · **not** production · **not** merge  
 **Closeout:** [`SCHEDULER_OPERATOR_TRIGGERED_STAGING_CLOSEOUT.md`](./SCHEDULER_OPERATOR_TRIGGERED_STAGING_CLOSEOUT.md)  
 **Local PASS:** [`SERVICE_COVERAGE_AUTO_GENERATION_LOCAL_PASS.md`](./SERVICE_COVERAGE_AUTO_GENERATION_LOCAL_PASS.md)  
 **Apply record:** [`SERVICE_COVERAGE_SCHEDULER_STAGING_APPLY_RECORD.md`](./SERVICE_COVERAGE_SCHEDULER_STAGING_APPLY_RECORD.md)  
