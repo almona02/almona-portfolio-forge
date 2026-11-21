@@ -3,7 +3,7 @@
 **Status:** **READY** for bounded staging apply + Spark CLK-01…08 · **not** standing cron · **not** standing `enabled=true` · **not** production · **not** merge · **not** FR-1  
 **Proposal tip:** `16e18496`  
 **Local PASS:** [`SERVICE_COVERAGE_CLOCK_LOCAL_PASS.md`](./SERVICE_COVERAGE_CLOCK_LOCAL_PASS.md)  
-**Frozen implementation SHA:** *(fill at freeze commit)*  
+**Frozen implementation SHA:** `93790801306303d00cc3415a71bc816f6baf01d0`  
 **Target DB:** `apnmoevmvihfzcnttctx` only · production `shfsebdncjnncqqnewfj` **forbidden**  
 **Parent scheduler:** already on staging @ `211e66f4` + continuation `0486e6ea` — **do not reopen**
 

@@ -2,7 +2,7 @@
 
 **Status:** **LOCAL PASS** · staging verification separately authorized · **not** standing cron · **not** `enabled=true` standing · **not** production · **not** merge · **not** FR-1  
 **Proposal tip:** `16e184968f5abf58b41f5807b4f18f852e7c2fe8` ([`SERVICE_COVERAGE_CLOCK_TRIGGERED_WAKE_PROPOSAL.md`](./SERVICE_COVERAGE_CLOCK_TRIGGERED_WAKE_PROPOSAL.md) §3)  
-**Frozen implementation SHA:** *(fill at freeze commit)*  
+**Frozen implementation SHA:** `93790801306303d00cc3415a71bc816f6baf01d0`  
 **Operator-triggered parent:** PASS @ `0486e6ea` — **not reopened**
 
 ## Artifacts (LF sha256)

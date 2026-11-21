@@ -6,6 +6,7 @@
 
 **Proposal tip (stamped):** `16e184968f5abf58b41f5807b4f18f852e7c2fe8`  
 **Base tip (proposal body):** `cbab9274c7218860d260ec8120b4dffebce9a4bf`  
+**Frozen implementation SHA:** `93790801306303d00cc3415a71bc816f6baf01d0`  
 **Local PASS / apply / Spark handoff:** [`SERVICE_COVERAGE_CLOCK_LOCAL_PASS.md`](./SERVICE_COVERAGE_CLOCK_LOCAL_PASS.md) · [`SERVICE_COVERAGE_CLOCK_STAGING_APPLY_PACKET.md`](./SERVICE_COVERAGE_CLOCK_STAGING_APPLY_PACKET.md) · [`SPARK_CLOCK_TRIGGERED_WAKE_HANDOFF.md`](./SPARK_CLOCK_TRIGGERED_WAKE_HANDOFF.md)  
 **Operator-triggered PASS:** correction `0486e6ea` · implementation `211e66f4` · staging `apnmoevmvihfzcnttctx` · Spark hosted verdict (operator-triggered only) · Cursor cleanup complete  
 **Parent accepted proposal:** [`SERVICE_COVERAGE_AUTO_GENERATION_SCHEDULER_PROPOSAL.md`](./SERVICE_COVERAGE_AUTO_GENERATION_SCHEDULER_PROPOSAL.md) (B-SCHED-1 · B-SCHED-2)  

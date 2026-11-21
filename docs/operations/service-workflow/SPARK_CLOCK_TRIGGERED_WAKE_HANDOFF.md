@@ -2,7 +2,7 @@
 
 **Status:** Implementation frozen for Spark independent verification · Cursor **stops**  
 **Proposal tip:** `16e18496`  
-**Frozen implementation SHA:** *(fill at freeze commit)*  
+**Frozen implementation SHA:** `93790801306303d00cc3415a71bc816f6baf01d0`  
 **Local PASS:** [`SERVICE_COVERAGE_CLOCK_LOCAL_PASS.md`](./SERVICE_COVERAGE_CLOCK_LOCAL_PASS.md)  
 **Apply packet:** [`SERVICE_COVERAGE_CLOCK_STAGING_APPLY_PACKET.md`](./SERVICE_COVERAGE_CLOCK_STAGING_APPLY_PACKET.md)  
 **Staging:** `apnmoevmvihfzcnttctx` only · production forbidden
