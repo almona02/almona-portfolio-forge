@@ -1,6 +1,7 @@
 # Proposal — automatic coverage occurrence generation (planning only)
 
-**Status:** Amended proposal (B-SCHED-1 · B-SCHED-2) **accepted** · **local implementation recorded** ([`SERVICE_COVERAGE_AUTO_GENERATION_LOCAL_ACCEPTANCE.md`](./SERVICE_COVERAGE_AUTO_GENERATION_LOCAL_ACCEPTANCE.md)) · **not** staging/production apply · **not** merge · **not** pg_cron activation · **not** FR-1  
+**Status:** Amended proposal (B-SCHED-1 · B-SCHED-2) **accepted** · local + **operator-triggered staging PASS** @ `0486e6ea` ([`SCHEDULER_OPERATOR_TRIGGERED_STAGING_CLOSEOUT.md`](./SCHEDULER_OPERATOR_TRIGGERED_STAGING_CLOSEOUT.md)) · **clock-triggered still open** ([`SERVICE_COVERAGE_CLOCK_TRIGGERED_WAKE_PROPOSAL.md`](./SERVICE_COVERAGE_CLOCK_TRIGGERED_WAKE_PROPOSAL.md)) · **not** merge · **not** standing cron / production enable · **not** FR-1  
+
 **Frozen implementation SHA:** `211e66f4e8667449af816e80bffad735f2e37544`  
 **Continuation selection correction:** see [`SERVICE_COVERAGE_SCHEDULER_CONTINUATION_CORRECTION.md`](./SERVICE_COVERAGE_SCHEDULER_CONTINUATION_CORRECTION.md)  
 **Amended tip:** `c1cb0b62180f7b5cc0ff0c5989d94411907d0098`  
