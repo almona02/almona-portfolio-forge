@@ -51,6 +51,11 @@ Defaults: **`enabled=false`**; no cron installed.
 | CONT-03 | Behind-cursor failure not required on cursor-holding resume; retried on next fresh scan after complete |
 | CONT-04 | Python runner, `invoke_*`, and PROCEDURE share the corrected selection rule |
 
+## Spark SP-29 / SP-43
+
+Scenario mapping (docs only; Spark targeted PASS preserved separately):  
+[`SERVICE_COVERAGE_SCHEDULER_SP29_SP43_EVIDENCE_MAPPING.md`](./SERVICE_COVERAGE_SCHEDULER_SP29_SP43_EVIDENCE_MAPPING.md)
+
 ## Out of scope
 
 Staging apply · merge · production · pg_cron activation · reopen of AG-01…AG-16 full battery as a substitute for this targeted packet · FR-1.
