@@ -91,7 +91,7 @@ Wait `max(2 min, 2 × measured_pickup_latency_pause)` after step 4, run Decision
 | **N5** | Unauthenticated | `GET https://slice0-api-staging.up.railway.app/health` | Railway deployment state confirmed `REMOVED` **and** `/health` returns non-200 (`404`/`502`) |
 | **N6a** | Valid `STG-ADMIN-1` JWT (`list` verified `200` first) | `POST /functions/v1/admin-users` (`operation: 'change-role'`) | **HTTP `503`** (`"Role change failed..."`) **paired with `postgres_logs` / `N6b` confirming SQLSTATE `25006`** on `admin_change_user_role`; `profiles.role` & `admin_audit_log` delta = `0` |
 | **N6b** | Valid `service_role` key (`GET` verified `200` first) | `POST /rest/v1/service_tickets` (`REHEARSAL-N6b`) | **HTTP `405`**, `"code": "25006"` (proves `service_role` PostgREST is blocked); `0` rows |
-| **N6c** | Valid `service_role` key | Storage upload to `reports` (`REHEARSAL-N6c.txt`) | If **Check R-1.B ACCEPTED**: rejected with `25006` `"ALMONA maintenance: storage writes are paused"` & `0` objects. If **Check R-1.B REFUSED**: record refusal SQLSTATE, delete test object, document W5 reliance on L4 + L6 |
+| **N6c** | Valid `service_role` key | Storage upload to `ticket-attachments` or `profile-thumbnails` on staging (`REHEARSAL-N6c.txt`; `reports` on prod — `reports` does not exist on staging `apnmoevmvihfzcnttctx`) | If **Check R-1.B ACCEPTED**: rejected with `25006` `"ALMONA maintenance: storage writes are paused"` & `0` objects. If **Check R-1.B REFUSED**: record refusal SQLSTATE, delete test object, document W5 reliance on L4 + L6 |
 | **N7** | Backup verifier (`postgres` in `default_transaction_read_only = on`) | `INSERT INTO public.service_tickets ...` | SQLSTATE **`25006`**: `cannot execute INSERT in a read-only transaction`; `0` rows |
 | **N8a** | S3 Session Token (`project_ref` + `anon` + `STG-CUST-1` JWT) | S3 `PutObject` & `CreateMultipartUpload` to `https://apnmoevmvihfzcnttctx.storage.supabase.co/storage/v1/s3` | Denied (`403 AccessDenied`/RLS or disabled S3 response, **not** `500`/network typo); `storage.objects` & `storage.s3_multipart_uploads` delta = `0` |
 | **N8b** | Static S3 Access Key (ONLY if §0.3 found `s3Protocol.enabled = true` or `>0` keys) | S3 `PutObject` & `CreateMultipartUpload` after T0 key revocation / S3 disable | **HTTP `403`** (`InvalidAccessKeyId` / `AccessDenied`); `storage.objects` & `storage.s3_multipart_uploads` delta = `0` |
@@ -206,8 +206,8 @@ Every file below is applied **file-by-file** via `psql -v ON_ERROR_STOP=1` as `p
 - Verify **deployed objects & state** directly on `apnmoevmvihfzcnttctx`:
   - All `27` service tables (`service_tickets`, `ticket_shares`, `service_jobs`, `service_visits`, `service_reports`, `service_acknowledgments`, `service_routines`, `service_machine_coverages`, `service_coverage_scheduler_settings`, `service_coverage_generation_runs`, etc.) exist with governed RLS enabled.
   - Core routines exist (`public.govern_ticket_transition`, `public.govern_ticket_assign`, `public.record_ticket_share_attachment_access`, `public.admin_change_user_role`, `public.invoke_coverage_generation_wake`, `public.run_coverage_generation_wake` [procedure], `admin_private.coverage_scheduler_clock_wake`).
-  - `S3`: `ticket-attachments`, `machine-photos`, `profile-thumbnails` = `public = false`; `service-visit-photos`, `used-machine-images` = `public = true`.
-  - `S12`: `service_coverage_scheduler_settings.enabled = false`, `execution_actor_id IS NULL`, `0` unintended `generation_runs`, `0` `cron`/`net` schemas.
+  - `S3`: `ticket-attachments`, `machine-photos`, `profile-thumbnails`, `yilmaz-export-artifacts` = `public = false`; `service-visit-photos`, `used-machine-images` = `public = true` (`reports` bucket is prod-only and absent on staging).
+  - `S12`: `service_coverage_scheduler_settings.enabled = false`, retained `execution_actor_id = 'b5000000-a611-4000-8000-00000000a611'` preserved unchanged (do not clear retained staging fixture; Track A / prod expects `IS NULL`), `0` unintended `generation_runs`, `0` `cron`/`net` schemas.
 - Capture **Q-f** (Appendix B) on staging `apnmoevmvihfzcnttctx` as the pre-R-4 baseline.
 
 ---
@@ -237,7 +237,7 @@ Exercise the exact T3 → T4 sequence against **staging** targets (never product
      - Non-allow-listed staging user `POST /rest/v1/service_tickets` → **HTTP `405`**, `"code": "25006"`.
      - Allow-listed `STG-ADMIN-1` calls `admin-users` (`change-role`) → **HTTP `503`** (paired with Postgres `25006` log) **and** direct `service_role` `POST /rest/v1/rpc/govern_ticket_assign` → **HTTP `405` `25006`** (proves `service_role` is blocked outside normalized `rpc/record_ticket_share_attachment_access`).
      - `POST /auth/v1/signup` → rejected (L3 still OFF).
-     - `service_coverage_scheduler_settings.enabled` = `false`, `execution_actor_id IS NULL`, `service_coverage_generation_runs` untouched (L5/S12).
+     - `service_coverage_scheduler_settings.enabled` = `false`, retained staging `execution_actor_id = 'b5000000-a611-4000-8000-00000000a611'` unchanged (or `IS NULL` on prod/Track A), `service_coverage_generation_runs` untouched (L5/S12).
 
 ---
 
