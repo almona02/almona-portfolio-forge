@@ -318,7 +318,157 @@ Needed from the approver, none of which is done here:
 
 Only after G-1 through G-8 are closed does a separate, explicit **production go** apply. This document does not grant it.
 
-## 11. References
+## 11. Reading guide
+
+Section 12 holds the evidence and gate dispositions added after the RC was minted. Where it disagrees with §1–§10, section 12 wins.
+
+---
+
+## 12. RC evidence and gate disposition (2026-12-02)
+
+§1–§10 are preserved as proposed (`3123f899`). Nothing here authorizes a merge, production apply, scheduler activation or deployment-setting change.
+
+### 12.1 RC identity
+
+| Item | Value |
+|------|-------|
+| RC branch / commit | `release/first-pilot-rc` · `c8027db7a8bd69ed85f9618da613b8b1d066fb01` |
+| Parents | `e7a960f3…` (`main`, pinned, unmoved) + `afe45cfa…` (service lineage) |
+| Tree | `f2f9d87b247f3c7b9bced0eb09e6a3cdd055bc93` (equals the tree pre-computed in §1.1) |
+| Draft PR | [#159](https://github.com/almona02/almona-portfolio-forge/pull/159), base `main`, **draft** |
+| Relationship | Supersedes #155/#156 (both are ancestors; no dependency). Merge path is #159 only. #158 untouched. |
+
+### 12.2 Publishing the RC cannot deliver to production
+
+Observed after pushing both branches: `main` still `e7a960f3`; no tags created; latest Vercel **production** deployments are still from `main@e7a960f3`; latest Railway **production** deployment is still `998f6b23` (`main@e7a960f3`). Reasons it cannot: Railway production source branch is `main` (`checkSuites: true`); every deploy workflow triggers only on `main`, `v*` tags, or `develop`/`preview` pushes (neither branch name used); Vercel production deployments come from `main`; the PR's "Supabase Preview" check is `skipping`.
+
+Residual, not verified: a Vercel **preview** for a brand-new branch name may take the generic Preview environment, not the staging-bound per-branch overrides that exist for `feat/service-*`. Previews are SSO-protected and are not production delivery, but their database binding was not inspected.
+
+### 12.3 CI on the exact RC head: **not green**
+
+Run on PR #159 for `c8027db7` (CI evaluates the PR merge ref, whose tree equals the RC tree). 23 success, 5 failure, 5 skipped.
+
+| Failing check | Cause (from job logs) |
+|---------------|-----------------------|
+| Linux app tsc base vs head; Constitutional Validation; Frontend Build & Test; Vite production build | The same app type-check delta: `main` 0 errors, RC 9 new errors. New signatures: `ServiceJobAssignmentPanel.laneB.test.tsx` (TS6133), `StaffDailyOpsStrip.test.tsx` (TS2304, TS6133), `StaffDailyOpsStrip.tsx` (TS6133), `staffDailyOpsApi.test.ts` (TS2304), `TicketDetailPage.do2.focus.test.tsx` (TS6133), `TicketDetailPage.do3.focus.test.tsx` (TS6133). |
+| Backend Tests & Security (Safety step) | `pip-audit` reports dnspython 2.9.0 (CVE-2026-128089, fix 2.9.2) and opentelemetry-api 1.45.1 (CVE-2026-126360, fix 1.45.2). `requirements*.txt` are byte-identical to `main`, so the RC diff did not introduce them. This was **not** re-run on `main`. |
+
+Green: Supabase Migrations (version-format, approval-replay, marketplace-replay), Constitutional Compliance, Security Pipeline, Hardening Validation, CI/CD, Lighthouse, Signup Default, Marketplace reliability, Technical Visibility, YDT tests.
+Skipped: `smoke`, `drafting-test-coverage`, Docker build, Pipeline Summary, Supabase Preview. Because the type-check step fails first, the frontend unit tests were **not reached** in CI for this head.
+The CI "Supabase Migrations" job does **not** replay the 43-migration chain.
+
+Fixing the type errors changes source files, so it would mint a new RC SHA and require CI and review again. It was not done here.
+
+### 12.4 Migration replay: **partial, not production-shaped**
+
+Disposable local PG17 with test-only Supabase stand-ins. Production was only read (SELECT).
+
+| Phase | Result |
+|-------|--------|
+| 80 production-set migrations from the RC tree | 80/80 applied |
+| 43 RC-only migrations + package B inserted after #1 | 44/44 applied |
+| Fidelity of the base vs production (read-only fingerprint) | **Low.** Production has 217 public/storage tables, the replay base 81. The 157 policies, 20 triggers and 62 of 67 functions that exist in both are identical. Production's `machines` table was absent from the base, so the chain **created** it. That means migration C was not tested against production's `machines` (serial UNIQUE, NOT NULL). |
+
+So the 44/44 shows only that the chain applies cleanly on an empty-ish stand-in. It is **not** evidence that it applies to production. Not done: seed the production-only objects named in 12.5 and replay again.
+
+### 12.5 Package B pin and production policy comparison (read-only)
+
+**Package B** `docs/operations/slice0/staging_service_tickets_rls.sql`: lf_sha256 `3d1ebb991d7c9364293d4fb7e9bf298f8d050394bbb63f8cbcced2e905ea526f`, git blob `62dd91dcb22d763de67e09de0fb93fb21c1f64cf`, 112 lines, 3798 bytes, unchanged since `06ff513b`, identical in the RC tree. Applied immediately after migration #1.
+
+Production vs the Spark-accepted staging reference, on the surface this release touches (`service_tickets`, `ticket_messages`, `profiles`, `machines`, `storage.objects`): the 11 policies that exist in both are textually identical. Production **additionally** carries policies and objects the chain neither replaces nor drops:
+
+| # | Production-only finding | Why it matters |
+|---|-------------------------|----------------|
+| P1 | `service_tickets` SELECT policy `service_ticket_select`: any non-anonymous authenticated user, no ownership or role test. | Permissive policies are OR-ed, so it keeps every ticket readable to every logged-in user after the scoped policies are added. This is already true in production today. |
+| P2 | Legacy `service_tickets` policies not dropped: `Staff can view all tickets`, `Staff can create tickets`, `Staff can update tickets (FSM enforced by trigger)`, `Users can update own ticket contact fields only`, `allow_service_ticket_insert_roles`, `service_ticket_update_roles`, `service_ticket_delete_roles` | Staff roles (including technician, sales_rep) retain broad write paths that the scoped policies were meant to narrow. |
+| P3 | `service_tickets` column types `status`, `priority`, `type`, `category` and `ticket_messages.message_type` are **enums** (`ticket_status`, …) in production but **text** on staging. The chain assigns text parameters (for example `SET status = p_to_status`) with no enum cast and never alters the type. | Static finding only, not executed. A text-to-enum assignment inside the RPCs would fail at runtime on production. Spark's staging acceptance cannot have exercised this. |
+| P4 | Production-only triggers on `service_tickets`: `enforce_ticket_production_boundary_trigger` (FSM and SLA immutability), `handle_new_ticket_trigger` (assigns `ticket_number` via `generate_ticket_number()`), `trg_set_digital_twin_code`. | `handle_new_ticket_trigger` fires before and pre-empts the sequence-based `ticket_number` trigger in migration #4. The FSM trigger calls `is_valid_ticket_status_transition`, which the chain redefines. Never exercised on staging. |
+| P5 | `profile_thumbnails_public_read` and `layout_thumbnails_public_read` SELECT policies (role `public`); `profile-thumbnails` bucket is flipped private by the chain. | The bucket flag and the policy disagree. The policy keeps reads open through the storage API. |
+| P6 | `profiles` legacy policies (`Admins can view all profiles`, `Users can update/view their own profile`). | Overlap the chain's own profile policies. Needs a reviewed disposition, lower severity than P1–P3. |
+
+The chain **does** drop `machines_manage_own`, `Users can view/insert ticket messages` and `ticket-attachments-public-read`/`-upload`.
+
+### 12.6 Railway start command
+
+| Question | Answer |
+|----------|--------|
+| Unchanged since staging acceptance? | **Yes.** `python_backend/railway.json` is byte-identical from `7f59871f` to the RC. Staging deployment `64673eff` ran `96f1d833`, which contains `7f59871f`. |
+| Changed versus production? | **Yes, textually.** `main` has `uvicorn … --port $PORT …`; the RC has `/bin/bash -lc 'exec uvicorn … --port "${PORT:-8080}" …'`. |
+| Effective change on production? | **Unproven; probably none.** Production service: root directory `/`, builder Dockerfile `python_backend/Dockerfile.realistic`, no dashboard `startCommand`, no visible config-file path, and no `railway.json` at the repo root. The Dockerfile `CMD` binds port 8000, which matches production's service-domain and TCP-proxy port 8000. The subdirectory `railway.json` is therefore likely not read, but the Railway tooling does not expose that setting. Staging's dashboard also hard-codes `--port 8080`, so staging acceptance does not prove the file was what ran. |
+| Recommendation | Drop this hunk (restore `main`'s version) in a re-minted RC, because it is staging-motivated, of unproven effect, and the only deploy-descriptor delta. If kept: confirm `/health` 200 at T4 and roll back to `998f6b23`. Either way needs your decision. |
+
+### 12.7 Backup and recovery readiness: **unverified**
+
+- Supabase MCP exposes no backup or PITR inventory. The Supabase CLI has no access token in this environment (`AccessTokenRequiredError`), so `supabase backups list` could not run. Nothing was changed.
+- Therefore **no restore point is claimed, and recovery is not proven.**
+- Rollback targets recorded now: Vercel production `dpl_FQywRsnbkWjoxQRhkkuQEHfzi4tW` (`main@e7a960f3`, rollback candidate); Railway production `998f6b23-2e16-4b06-9f57-4bec5d1939ad` (`main@e7a960f3`, can roll back).
+
+**Prepared restore procedure (not executed).**
+
+1. Before T2, the backup verifier records one of: PITR enabled with the intended restore-to timestamp; or a fresh dashboard backup ID and timestamp.
+2. Also take a logical dump: `pg_dump --format=custom --no-owner --file prod_pre_rc_<UTC>.dump <prod DSN from the vault>`. Record its sha256 and store it off the machine. No DSN is placed in the repo or ticket.
+3. Prove restorability **before** the window: `pg_restore` that dump into a disposable database and compare table counts with the T1 export. Only after this may anyone write "recovery verified".
+4. If recovery is needed: stop writes; restore in the dashboard to the recorded timestamp, or to a new project for non-destructive inspection; then roll Vercel and Railway back to the IDs above; confirm `schema_migrations` shows the 80 original versions, buckets and counts match the T1 export, and logins work; re-run the smoke checks that apply; reopen writes only after the observer agrees.
+5. A database restore does not return storage object files. The chain deletes no files, but objects uploaded after the restore point become orphans.
+
+### 12.8 Recommended write-pause window and sequence
+
+No app flag exists, and none is added. Recommended: **Friday 07:00–10:00 Cairo (UTC+2)**, on a date the release owner sets only after the gates below close. Staff stop work at T-30 min. Quiescence is confirmed at T0 and again before T2 by comparing `max(updated_at)` and row counts on `service_tickets`, `ticket_messages`, `machines`, the share tables and `storage.objects`. Stronger alternatives (scaling the backend to zero, or revoking write grants for the window) change deployment or database settings and need your explicit choice.
+
+| Step | Action |
+|------|--------|
+| T-1 | Record RC SHA and tree, the rollback IDs in 12.7, backup proof, package B hash. Confirm the roster. |
+| T0 | Start the pause; quiescence check. |
+| T1 | Backup gate; dump and restore proof already done; re-measure counts. |
+| T2 | Apply, in order: migration #1, package B, **the reviewed legacy-policy and type disposition (P1–P6, not yet written)**, then #2–#43. Record versions and hashes. |
+| T3 | Deploy edge `ticket-share-attachment` v2. |
+| T4 | Merge #159. **First resolve G-9.** |
+| T5 | Smoke checks S1–S12 in §6, plus: a customer cannot read another customer's ticket through the REST API (P1), and a technician cannot update an unassigned ticket (P2). |
+| T6 | Lift the pause; monitor 30–60 min. |
+| Rollback | §5.2 and 12.7. Restore the database and roll back both apps together. |
+
+### 12.9 Gate disposition (G-1 … G-8, plus G-9)
+
+| Gate | Status | Evidence / what is outstanding |
+|------|--------|--------------------------------|
+| G-1 Backup/PITR | **Open** | 12.7: not verifiable with available tooling. Procedure prepared, restore not proven. Needs the backup verifier's recorded proof. |
+| G-2 CI on RC head | **Open** | 12.3: 5 failures: 9 new TS errors (RC code), and 2 dependency advisories (not from the RC diff). Needs a decision on whether to fix and re-mint the RC. |
+| G-3 Production-shaped replay | **Open (partial)** | 12.4: 80/80 and 44/44 on a low-fidelity base. Needs a replay seeded with the production-only objects in 12.5. |
+| G-4 Policy comparison + package B | **Package B pinned. Comparison done; blocker found.** | 12.5: P1–P6. The release is unsafe as the chain stands. Needs a reviewed disposition migration or ops step, then replay. |
+| G-5 Write-pause | **Recommendation ready; decision needed** | 12.8. |
+| G-6 Railway start command | **Dispositioned; decision needed** | 12.6. Recommend dropping the hunk. |
+| G-7 Independent review | **Open** | No Spark verdict is bound to `c8027db7`. Existing verdicts are per lane at earlier SHAs (B7 staging acceptance `78372312`, lane/DO/scheduler closeouts, `SPARK_CLOCK_WINDOW_VERDICT_20261201.md` sha256 `cde711e1…` and closeout confirmation `a56f1aec…`). The RC's second parent `afe45cfa` contains that accepted lineage, but none of those reviews covered production shape, P1–P6 or the integrated cutover. |
+| G-8 Roster / owner | **Open: your decision** | 12.10. |
+| G-9 (new) Supabase GitHub integration | **Open** | The PR's "Supabase Preview" check links to the **production** project (`shfsebdncjnncqqnewfj`) integration settings and reports `skipping`. Whether "deploy to production on merge to `main`" is enabled could not be determined from here. Production's 80 stamped versions equal the repo's versions, which is consistent with an integration or CLI push. If it is on, merging #159 would apply all 43 migrations at merge time, outside the T2→T4 ordering. Must be checked in the dashboard before any merge. |
+
+### 12.10 Decisions needed from you
+
+| Decision | Options / recommendation |
+|----------|--------------------------|
+| Go on the single-RC approach | Yes, but only after P1–P6 are dispositioned. Otherwise fall back to a narrower scope. |
+| Fix the type errors and re-mint the RC | Recommended: yes. One RC SHA, then CI and Spark review on it. |
+| Drop the `railway.json` hunk in that re-mint | Recommended: yes. |
+| Authorize the P1–P6 disposition work | A reviewed pre-step that drops or replaces the named legacy policies and settles the enum-versus-text question. This is new implementation and needs explicit approval. |
+| Authorize the production-shaped replay | After the step above, replay on a disposable database seeded with production's objects. |
+| Check G-9 | Release owner checks the Supabase dashboard for the production GitHub integration; disable "deploy to production" before merging, or accept merge-time apply knowingly. |
+| Backup proof (G-1) | Backup verifier records PITR or backup ID plus the restore rehearsal result. |
+| Window date | Release owner, after gates close. |
+
+**Roster slots to fill (names are your input; none exist in the evidence):**
+
+| Slot | Count | Responsibility |
+|------|------:|----------------|
+| Release owner (admin) | 1 | Go/no-go on the day; owns T-1…T6; holds production access; records backup proof, rollback IDs, versions and hashes; can stop the pilot |
+| Approver | 1 | Signs the release decision; may be the same person only if explicitly stated |
+| Backup verifier | 1 | Independently confirms the restore point and rehearsal; not the release owner |
+| Support / manager | 1 | Assigns, reviews, closes; daily pilot review |
+| Technicians | 2 | Execute visits, reports, checklists |
+| Customers | 2–3 consenting | Create and follow pilot tickets and shares |
+| Independent observer | 1 | Spark or designee; runs smoke S1–S12 and the extra T5 checks; written verdict bound to the final RC SHA |
+
+---
+
+## 13. References
 
 [`B7_RELEASE_READINESS_PACKET.md`](./B7_RELEASE_READINESS_PACKET.md) · [`../slice0/PRODUCTION_RELEASE_RUNBOOK.md`](../slice0/PRODUCTION_RELEASE_RUNBOOK.md) · [`CORE_SERVICE_PROGRAM_STAGING_CLOSED.md`](./CORE_SERVICE_PROGRAM_STAGING_CLOSED.md) · [`SCHEDULER_OPERATOR_TRIGGERED_STAGING_CLOSEOUT.md`](./SCHEDULER_OPERATOR_TRIGGERED_STAGING_CLOSEOUT.md) · [`SERVICE_COVERAGE_CLOCK_STAGING_APPLY_RECORD.md`](./SERVICE_COVERAGE_CLOCK_STAGING_APPLY_RECORD.md) · [`COVERAGE_STAGING_CLOSEOUT.md`](./COVERAGE_STAGING_CLOSEOUT.md) · [`JOURNEY_CLOSE_STAGING_ACCEPTANCE.md`](./JOURNEY_CLOSE_STAGING_ACCEPTANCE.md) · [`TICKET_RLS_TECHNICIAN_ROUTE_ACCESS_GAP.md`](./TICKET_RLS_TECHNICIAN_ROUTE_ACCESS_GAP.md) · [`applied-sql/README.md`](./applied-sql/README.md)
 
