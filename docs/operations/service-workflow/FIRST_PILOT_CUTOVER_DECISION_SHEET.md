@@ -297,6 +297,8 @@ Names are intentionally blank; approver fills them before T-1. Release owner, ap
 
 ## Appendix A — Gate SQL (draft; staging rehearsal P-3 required; not executed)
 
+> **Known defect `R1-F1` (staging R-1):** as written, the L2b trigger below blocks Storage's internal post-upload row write in `smoke` mode, so every Storage upload fails there, including allow-listed users. Closed mode is unaffected. A narrow correction is **proposed, not adopted**, in [`FIRST_PILOT_CUTOVER_STORAGE_FINALIZATION_PROPOSAL.md`](./FIRST_PILOT_CUTOVER_STORAGE_FINALIZATION_PROPOSAL.md); this Appendix is unchanged pending review.
+
 ```sql
 -- PAUSE (T0), release owner as postgres
 BEGIN;
