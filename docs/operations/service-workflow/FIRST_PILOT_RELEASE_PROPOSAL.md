@@ -320,7 +320,7 @@ Only after G-1 through G-8 are closed does a separate, explicit **production go*
 
 ## 11. Reading guide
 
-Section 12 holds the evidence and gate dispositions added after the RC was minted. Where it disagrees with §1–§10, section 12 wins.
+Section 13 holds the latest remediated RC evidence, P1 standalone emergency containment proposal, production-shaped replay proof, and updated gate dispositions. Where sections disagree, the highest-numbered evidence section wins.
 
 ---
 
@@ -468,7 +468,170 @@ No app flag exists, and none is added. Recommended: **Friday 07:00–10:00 Cairo
 
 ---
 
-## 13. References
+## 13. RC remediation, production-shaped replay evidence, P1 containment & updated gates (2026-12-02)
+
+§1–§12 remain preserved as historical record. Nothing in this section authorizes production modification, integration-setting changes, merging [#159](https://github.com/almona02/almona-portfolio-forge/pull/159), scheduler activation, credential rotation, or accessing the RC preview with credentials.
+
+### 13.1 New frozen RC identity
+
+| Item | Value |
+|------|-------|
+| Branch / commit | `release/first-pilot-rc` · `fbced95d9ba1bc71a9496324676501b2b46b4cf6` |
+| Tree | `1c11ff75e9f5e600dfa526f3a0a90b66ae6a53f2` |
+| Parent | `c8027db7a8bd69ed85f9618da613b8b1d066fb01` (`main@e7a960f3` + `afe45cfa`) |
+| Draft PR | [#159](https://github.com/almona02/almona-portfolio-forge/pull/159), base `main`, **draft**, `MERGEABLE`, sole merge path |
+| Remediation scope (`fbced95d`, 14 files) | Compatibility migration `#44` (`supabase/migrations/20261121230000_service_prod_compatibility_p1_p6.sql`); 9 TS fixes across 6 files + 4 stale frontend test suites uncovered once `tsc` cleared + 1 `do3.focus.test.tsx` microtask-race fix; `python_backend/railway.json` restored to `origin/main`; Python CVE fixes in `python_backend/requirements-prod.txt` and `python_backend/requirements.txt` |
+
+### 13.2 P1 standalone emergency containment proposal (NOT applied to production)
+
+**Observed production evidence (`shfsebdncjnncqqnewfj`, read-only):**
+- `public.service_tickets` has `relrowsecurity = true`, `relforcerowsecurity = false`, `14` rows across `4` distinct `user_id` owners (`max_ticket_number = TKT-2026-273720T6`, numeric max `2026` = `2`, `2025` = `39890068`).
+- `service_ticket_select` (`TO authenticated`) allows any non-anonymous authenticated caller (`COALESCE(((SELECT auth.jwt()) ->> 'is_anonymous')::boolean, false) = false`) to `SELECT` every row in `public.service_tickets` regardless of `user_id` or role.
+- `"Staff can view all tickets"` (`TO public`) already grants `SELECT` to `{admin, technician, sales_rep, support}`.
+- `public.ticket_messages` policies (`"Users can view ticket messages"`, `"Users can insert ticket messages"`) already filter by `st.user_id = auth.uid() OR admin_private.is_admin()`.
+- **Hidden ticket-number trigger hazard (`BEFORE INSERT`):** `handle_new_ticket_trigger` (`SECURITY INVOKER`) calls `handle_new_ticket()` -> `generate_ticket_number()` (`SECURITY INVOKER`), which executes `SELECT COALESCE(MAX(...), 0) + 1 FROM public.service_tickets WHERE ticket_number ~ ('^TKT-' || current_year || '-\d+$')`. Under `service_ticket_select`, that query sees all rows globally. **If `service_ticket_select` is dropped and replaced with an ownership policy without hardening `generate_ticket_number()`, any customer with `0` tickets in the current year gets `TKT-YYYY-000001` and crashes on `service_tickets_ticket_number_key` (`SQLSTATE 23505`).** Confirmed empirically on disposable prod-shaped PG17 (`rc=1`, `duplicate key value violates unique constraint "service_tickets_ticket_number_key"`).
+
+**Proposed exact-policy containment SQL (separate emergency action; do not run under this authorization):**
+
+```sql
+BEGIN;
+
+DROP POLICY IF EXISTS service_ticket_select ON public.service_tickets;
+DROP POLICY IF EXISTS service_tickets_select_own ON public.service_tickets;
+
+CREATE POLICY service_tickets_select_own
+  ON public.service_tickets
+  FOR SELECT
+  TO authenticated
+  USING (
+    (COALESCE((((SELECT auth.jwt()) ->> 'is_anonymous')::boolean), false) = false)
+    AND (user_id = (SELECT auth.uid()))
+  );
+
+-- Prevent SQLSTATE 23505 ticket_number collisions when caller RLS hides other customers' rows.
+ALTER FUNCTION public.generate_ticket_number()
+  SECURITY DEFINER
+  SET search_path = public, pg_temp;
+REVOKE ALL ON FUNCTION public.generate_ticket_number() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.generate_ticket_number() TO authenticated, service_role;
+
+-- Close unused anon table grant on service_tickets (zero anonymous app callers exist).
+REVOKE ALL ON TABLE public.service_tickets FROM anon;
+
+COMMIT;
+```
+
+**Pre-flight / post-flight probes & role impact:**
+
+| Actor | Pre-containment | Post-containment | Impact / note |
+|-------|----------------|------------------|---------------|
+| `customer` (owner) | Sees all 14 tickets across all owners | Sees only `user_id = auth.uid()`; can `INSERT` (gets next global `TKT-YYYY-NNNNNN`), `UPDATE` open/awaiting_customer contact fields, read/insert own `ticket_messages` | **Stops cross-tenant leak with zero regression on own-ticket create/read/reply** |
+| `customer` (no prior 2026 tickets) | Inserts via leaky `SELECT` | Inserts cleanly (`TKT-2026-000003+`) via `SECURITY DEFINER` `generate_ticket_number()` | **Requires the `SECURITY DEFINER` companion clause; policy-only drop breaks inserts (`23505`)** |
+| `admin`, `support`, `technician`, `sales_rep` | Sees all tickets via `"Staff can view all tickets"` | Unchanged: sees all tickets via `"Staff can view all tickets"` | No staff workflow breakage before cutover |
+| `anon` | Sees `0` rows (policies fail `auth.uid()`/`is_anonymous`) | Denied at table privilege layer (`42501`) | Matches `src/` (no anonymous `service_tickets` callers) |
+| Subsequent RC cutover | Applies `#1 -> B -> #2..#44` | Replays `#1 -> B -> #2..#44` cleanly (`45/45`) on top; `#44` drops `service_tickets_select_own` & `handle_new_ticket_trigger` | **Fully forward-compatible with RC cutover** |
+
+**Rollback SQL (if ever needed before RC):**
+```sql
+BEGIN;
+DROP POLICY IF EXISTS service_tickets_select_own ON public.service_tickets;
+CREATE POLICY service_ticket_select
+  ON public.service_tickets
+  FOR SELECT
+  TO authenticated
+  USING (COALESCE((((SELECT auth.jwt()) ->> 'is_anonymous')::boolean), false) = false);
+ALTER FUNCTION public.generate_ticket_number() SECURITY INVOKER RESET search_path;
+GRANT EXECUTE ON FUNCTION public.generate_ticket_number() TO PUBLIC;
+GRANT ALL ON TABLE public.service_tickets TO anon;
+COMMIT;
+```
+**Disposable PG17 proof (`verify_p1_containment.py`):** `16/16` checks PASS (pre-containment leak `count=2`, naive policy-only insert crash `23505`, contained per-role isolation + `TKT-2026-000003` creation, staff visibility preserved, `anon` denied, rollback verified, and full RC chain `45/45` replayed cleanly on top).
+
+### 13.3 Compatibility migration `#44` (`P1–P6`) & schema preservation
+
+Added `supabase/migrations/20261121230000_service_prod_compatibility_p1_p6.sql` (`lf_sha256` `86f684bd43beae4570b4ded254204d5d710f036fd81517adb2b0f8716d3075f0`, git blob `60fa2356ebeffc20153ee6f5f78eb94950dd72d5`, canonical 14-digit check across 124 migrations: PASS).
+
+**Preserved production objects (not dropped or altered):**
+- Production enums (`ticket_status`, `ticket_priority`, `ticket_type`, `ticket_category`, `message_type`, `user_role`, `sector_type`) and all 3 production views (`sla_performance`, `ticket_summary`, `unified_ticket_overview`).
+- Required production business triggers (`enforce_ticket_production_boundary_trigger`, `trg_set_digital_twin_code`, `admin_audit_ticket_change`).
+- Non-target storage buckets and policies (`layout-thumbnails`, `service-visit-photos`, `used-machine-images`, `reports`, `yilmaz-export-artifacts`).
+
+**Targeted fixes inside `#44`:**
+- **P1 + P2:** Explicitly drops exact legacy `public.service_tickets` policies (`service_ticket_select`, `service_tickets_select_own`, `"Staff can view all tickets"`, `"Staff can create tickets"`, `allow_service_ticket_insert_roles`, `"Users can create their own tickets"`, `"Staff can update tickets (FSM enforced by trigger)"`, `"Users can update own ticket contact fields only"`, `service_ticket_update_roles`, `service_ticket_delete_roles`), keeping strictly the 3 governed policies (`service_tickets_select_own_or_staff`, `service_tickets_insert_own`, `service_tickets_update_scoped`). Fixes migration `#1`'s missed `authenticated` revoke (`REVOKE ALL ON TABLE public.service_tickets FROM PUBLIC, anon, authenticated; GRANT SELECT, INSERT, UPDATE ... TO authenticated`) and revokes `anon` grants on `ticket_messages`, `machines`, `profiles`.
+- **P3:** Dynamically inspects `pg_attribute` on `service_tickets.status` and `priority` so on enum-typed production `govern_ticket_transition`, `govern_ticket_assign`, and `govern_ticket_set_priority` cast `text` parameters (`::public.ticket_status` / `::public.ticket_priority`) while remaining staging-safe on `text` columns. Also fixes a hidden runtime defect uncovered during replay: `admin_private.create_coverage_preventive_ticket` passed `v_ticket.status` (enum `ticket_status` in prod) to `admin_private.workflow_audit(..., text, ...)`, failing until cast to `v_ticket.status::text`.
+- **P4:** Drops `handle_new_ticket_trigger` (`SECURITY INVOKER` `MAX+1` allocator that pre-empted `#4`'s `service_tickets_assign_ticket_number_bi` and collided under customer RLS) and synchronizes `public.service_ticket_number_seq` past the highest existing `TKT-YYYY-NNNNNN` row (`39890068` on prod, producing `TKT-2026-39890069+`).
+- **P5 (with known non-service follow-up impact):** Drops `profile_thumbnails_public_read` and `profile_thumbnails_auth_upload` left open after `#4` while ensuring `ticket-attachments`, `machine-photos`, `profile-thumbnails` have `public = false` (`12` existing objects across those 3 buckets). **Known non-service impact:** `6` of `381` `public.fabricator_profiles` rows store `/object/public/profile-thumbnails/...` URLs and `src/components/fabricator/tuning/ProfileTuningStudio.tsx`, `src/components/fabricator/ProfileDefinitionWizard.tsx`, and `src/utils/profileImport.ts` call `.getPublicUrl()` on `profile-thumbnails`. Making `profile-thumbnails` private as required by `PRODUCTION_RELEASE_RUNBOOK.md` §4.8 will block anonymous/public loads of those 6 fabricator profile thumbnails until a separate signed-URL follow-up lands.
+- **P6:** Drops legacy `TO public` policies on `public.profiles` (`"Admins can view all profiles"`, `"Users can view their own profile"`, `"Users can update their own profile"`) and recreates `profiles_update_own` (`TO authenticated`, `id = (SELECT auth.uid())`), preserving self-profile updates under `protect_profile_privileges`.
+
+### 13.4 Railway hunk removed (`python_backend/railway.json`)
+
+Restored `python_backend/railway.json` to `origin/main` (`"startCommand": "uvicorn apis.main:app --host 0.0.0.0 --port $PORT --workers 1"`; `git diff origin/main -- python_backend/railway.json` is empty). **Rationale:** staging `slice0-api` overrides `startCommand` in the Railway dashboard (`--port 8080`), while production `almona-portfolio-forge` configures `rootDirectory: "/"`, `builder: DOCKERFILE`, `dockerfilePath: "/python_backend/Dockerfile.realistic"` (whose `CMD` binds port `8000`, matching the production service domain and TCP proxy port `8000`) with no dashboard override. Carrying a shell-wrapped `${PORT:-8080}` descriptor diff in the RC was staging-motivated and unnecessary for this release.
+
+### 13.5 Type errors, frontend tests & CI checks on `fbced95d`
+
+- **TypeScript (9 errors fixed across 6 files):** removed unused `React` imports in `ServiceJobAssignmentPanel.laneB.test.tsx`, `StaffDailyOpsStrip.test.tsx`, `TicketDetailPage.do2.focus.test.tsx`, `TicketDetailPage.do3.focus.test.tsx`; added missing `vitest` imports in `StaffDailyOpsStrip.test.tsx` and `staffDailyOpsApi.test.ts`; prefixed unused parameter `_key` in `StaffDailyOpsStrip.tsx`.
+- **Stale/racy frontend tests uncovered once `tsc` cleared (5 files fixed):** `TicketDetailPage.b5.route.test.tsx` (scoped `/returned/i` assertion to `customer-issued-revision-1` outside B6's helper copy); `ServiceJobAssignmentPanel.b2.test.tsx` & `ServiceJobAssignmentPanel.spark.test.tsx` (mocked B3 `useAuth` and Lane B `ServiceJobRoutinePinPanel`); `TechnicianDashboard.b2.test.tsx` (wrapped render in `QueryClientProvider` and mocked DO-2 `TechnicianDailyOpsStrip`); `TicketDetailPage.do3.focus.test.tsx` (eliminated async render race by asserting `data-focused` absence and zero `scrollIntoView` calls on safe fallback).
+- **Local verification on `fbced95d`:**
+  - `npm run type-check`: **PASS** (`tsconfig.node.json` clean + `tsconfig.app.json` type-clean, 0 errors).
+  - `npm run lint -- --quiet`: **PASS** (0 errors).
+  - `npx vitest run`: **PASS** — **413 passed | 2 skipped** (`415` test files; `2473` passed | `4` expected fail | `14` skipped; the 2 skipped files are live-Supabase integration/perf suites gated on `SUPABASE_INTEGRATION_TESTS=true`).
+  - `npm run build` (`vite build --mode production`, `render-public-catalogue`, `retain-release-assets`): **PASS** (`✓ built in 48.07s`, `94` machine documents rendered; run locally with `NODE_OPTIONS="--experimental-strip-types"` on host Node `22.17.0`, matching Node `22.22.2` default behavior in CI).
+  - `node --test scripts/theme-palettes.test.mjs` (`6/6`), `node scripts/check-migration-version-format.mjs` (`124` canonical), `npm run security:gate1`, `npm run validate:manifest`, `npm run validate:constitutional`: **ALL PASS**.
+  - Python local (`python_backend/`): `pytest -q --ignore=tests/test_api.py` (**278 passed, 11 skipped**; `test_api.py` health test skipped/expected offline without remote Redis/Postgres per `AGENTS.md`), `bandit -r . -q -lll` (**0 issues**), `pip-audit -r requirements-ci.txt` & `pip-audit -r requirements-prod.txt` (**`No known vulnerabilities found`**, even without `--ignore-vuln PYSEC-2026-1325`).
+- **GitHub Actions CI on PR [#159](https://github.com/almona02/almona-portfolio-forge/pull/159) (`fbced95d`):** **30 passing, 3 skipping (`Supabase Preview`, `drafting-test-coverage`, `smoke`), 0 failing**. Previously failing `Frontend Build & Test` (`7m27s`), `Backend Tests & Security` (`4m2s`), `Linux app tsc base vs head` (`3m25s`), `Vite production build` (`1m55s`), `constitutional-validation` (`1m34s`), plus `Build & Scan Docker Image` (`5m27s`), `Pipeline Summary` (`3s`), `version-format`, `approval-replay`, `marketplace-replay`, `dependency-scan`, `Security Audit`, `acceptance`, `audit`, `lighthouse`, `frontend-lint`, `build-and-scan` are all **GREEN**.
+
+### 13.6 Production-shaped & staging-shaped PG17 replay evidence
+
+- **Before `#44` (`#1 -> B -> #2..#43` on prod-shaped PG17):** migrations applied `44/44`, yet **failed functional verification** (P1 cross-tenant leak `count=2`; P2 customer `user_id` spoofing succeeded; P2 unassigned tech `UPDATE 1` succeeded; P3 `govern_ticket_assign`/`set_priority`/`transition` failed with `42804`; P3 `create_coverage_preventive_ticket` failed calling `workflow_audit(..., ticket_status)`).
+- **After `#44` (`fbced95d`, `base 80/80 -> prod_shape_patch [with relrowsecurity=true] -> #1 -> B -> #2..#44`):**
+  - Migrations applied: **`45/45`** (`OK`).
+  - Functional test harness (`verify_prod_replay.py`): **`58 passed, 0 failed`**, verifying:
+    - Schema preservation (`ticket_status` enum preserved, 3 views preserved, prod triggers preserved, `handle_new_ticket_trigger` dropped, strictly 3 governed policies on `service_tickets`, `anon` table grants removed on `service_tickets`/`ticket_messages`/`machines`/`profiles`).
+    - Role authorization (`anon`, 2 customers, `sales_rep`, assigned/unassigned techs, `support`, `admin`, `profiles_update_own` + `protect_profile_privileges` escalation block).
+    - Ticket-number sequence allocation across multiple customers (`TKT-2026-000004`, `TKT-2026-000005`, zero `23505`).
+    - Machine registration (valid serial, missing-serial plate evidence, duplicate privacy, `trg_set_digital_twin_code` on null-serial machine).
+    - Full workflow B1–B7 + Lane A/B/C state transitions (`open -> assigned -> in_progress -> resolved -> in_progress [add-back] -> resolved -> closed`), internal-note & share-token isolation, preventive coverage ticket generation (`created=1, failed=0`), DO-1/2/3 & tech header RPCs, and storage bucket privacy (`ticket-attachments`, `machine-photos`, `profile-thumbnails` private; `layout-thumbnails`, `service-visit-photos` preserved public; cross-tenant read/upload denied).
+- **Staging-shaped clean replay (`base 80/80 -> #1 -> B -> #2..#44`, no `prod_shape_patch`):** **`45/45` OK**.
+- Local PG17 stopped cleanly after verification.
+
+### 13.7 Dependency advisory audit & disposition (`main` vs `fbced95d`)
+
+| Package / Ecosystem | Advisory | Severity / Status on `main` | Applicability to Pilot Runtime | Disposition in RC (`fbced95d`) |
+|---------------------|----------|-----------------------------|------------------------------|--------------------------------|
+| `dnspython` (`2.9.0 -> 2.9.2`, pip) | `CVE-2026-128089` | High (`requirements-prod.txt`, `-ci.txt`, `-dev.txt`) | **Applicable**: `email_validator` dependency in `python_backend` runtime (`Dockerfile.realistic`) | **Fixed**: pinned `dnspython==2.9.2` in `requirements-prod.txt` (inherited by `-ci.txt` & `-dev.txt`) |
+| `opentelemetry-*` (`1.45.1/0.66b1 -> 1.45.3/0.66b3`, pip) | `CVE-2026-126360` | Medium (`requirements-prod.txt`, `-ci.txt`, `-dev.txt`, `requirements.txt`) | **Directly applicable**: `python_backend/core/monitoring.py` instruments FastAPI, Requests, Psycopg2, Logging, Prometheus | **Fixed**: bumped to `1.45.3` / `0.66b3` in `requirements-prod.txt` and `requirements.txt` |
+| `ecdsa` (`PYSEC-2026-1325`, pip) | `CVE-2024-23342` | Ignored in `full-pipeline.yml` (`--ignore-vuln PYSEC-2026-1325`) | **Not applicable**: `ecdsa` already removed from `requirements-prod.txt`; `pip-audit` passes without `--ignore-vuln` | **Verified clean** (`pip-audit -r requirements-ci.txt` & `-prod.txt`: `0` vulns) |
+| `requirements.txt` residuals (`h11==0.14.0`, `protobuf==4.25.9`, pip) | Dependabot / Trivy GPU image only | Pre-existing on `main` (`Dockerfile.gpu` only) | **Not shipped**: prod uses `Dockerfile.realistic` (`requirements-prod.txt`), which already pins `h11==0.16.0` & `protobuf==5.29.6` | **Explicit non-prod disposition**: defer GPU `requirements.txt` cleanup post-pilot |
+| `react-router` / `react-router-dom` (`7.18.3`, npm) | `GHSA-mjj8-rxh9-q8f5` (`CVE-2026-139994`), `GHSA-2rq8-3rm6-2w8f`, `GHSA-qhgm-jj2j-75wj` | High/Mod on `main` (lockfile unchanged in RC) | **Low / mostly N/A**: client-only Vite SPA (`BrowserRouter`); no React Router SSR or `turbo-stream` server rendering | **Dispositioned / tracked follow-up**: defer `7.18.7` lockfile churn to dedicated `main` PR post-RC |
+| `zod` (`3.25.76`), `i18next` (`25.7.3`) | `GHSA-mrhx-c7xc-m3w5`, `GHSA-6jcc-5g8w-32mx` | High / Mod on `main` (semver major `v4` / `v27`) | Bounded form/client schema & localization usage; semver-major upgrades carry breaking API risk | **Explicit waiver for RC**: keep `main` major versions pinned; schedule post-pilot major upgrade PR |
+| `cross-spawn`, `ws`, `minimatch`, `glob`, `terser` (npm root) | `GHSA-ghv9-86vm-4v8m` (Crit), `GHSA-37g9-w4hg-h9qr` (High), etc. | Pre-existing on `main` (CLI/build/Node tooling) | **Not in browser/prod runtime**: build/test/CLI dependencies (`cross-spawn` Windows batch exec, `terser` build minifier, `glob`/`minimatch`/`ws` Node tooling) | **Explicit disposition**: no runtime exposure; update in `main` maintenance PR |
+| `fabricator-mobile/` (`tar`, `node-forge`, `minimatch`, `glob`) | 8 Dependabot alerts on `main` | Pre-existing in `fabricator-mobile/package-lock.json` | **Not built or deployed**: standalone Android React Native package excluded from Vercel/Railway/Vite builds | **Explicit disposition**: out of scope for web/API RC |
+
+### 13.8 G-9 & RC preview database binding (read-only)
+
+- **G-9 (`shfsebdncjnncqqnewfj` Supabase GitHub integration):** `list_branches` returns only the default branch `main` (`status: FUNCTIONS_DEPLOYED`). PR [#159](https://github.com/almona02/almona-portfolio-forge/pull/159)'s `Supabase Preview` check (`skipping`) only shows PR preview branching is off; **it does NOT prove automatic "Deploy to production" on push to `main` is disabled.** If enabled, merging [#159](https://github.com/almona02/almona-portfolio-forge/pull/159) would auto-apply `supabase/migrations/**` out of sequence before Package B and outside T2 -> T4. **G-9 remains BLOCKED until verified & disabled in Supabase Dashboard (`Settings -> Integrations`) prior to any merge.**
+- **RC Vercel preview DB bindings (read-only metadata inspection; previews NOT opened with credentials):**
+  - `almona-portfolio-forge` (`dpl_BPTytneiHvjTneS2pEhbE3sRS5Tp` on `fbced95d`, SSO-protected): `filter_project_envs(gitBranch="release/first-pilot-rc")` returns `[]` (no branch override). Generic `Preview` inherits the shared `Production, Preview, Development` `VITE_SUPABASE_URL` / `VITE_SUPABASE_KEY` / `VITE_API_URL` / `VITE_API_BASE_URL` entries created 347–493 days ago (i.e., **production-bound**, unlike the 4 explicit staging branch overrides `feat/service-routines-authoring`, `feat/service-workflow-b1-planning`, `feat/service-slice0-security`, `staging/final-goal-dual-head`).
+  - `almona-slice0` (`dpl_7SaHjjmri2UbCyg96JudM3PvuWcj` on `fbced95d`, SSO-protected): `filter_project_envs` returns `[]` (`0` env vars configured -> falls back to `https://placeholder.supabase.co`).
+  - **Rule enforced:** Neither RC preview has staging DB binding; **do not use either preview with credentials**, and **do not change Vercel/Supabase integration settings under this authorization.**
+
+### 13.9 Updated gate disposition (`G-1` … `G-9`)
+
+| Gate | Status | Evidence / remaining requirement |
+|------|--------|----------------------------------|
+| **G-1** Backup / PITR & restore rehearsal | **OPEN (BLOCKED)** | Unverifiable via MCP/CLI (no access token). Hard gate: backup verifier records PITR restore timestamp or backup ID + off-machine `pg_dump`/`pg_restore` count verification before T2. |
+| **G-2** CI & local gates on frozen RC head | **CLOSED (GREEN on `fbced95d`)** | All 30 active PR checks green on `fbced95d` (`Frontend Build & Test`, `Backend Tests & Security`, `Linux app tsc base vs head`, `Vite production build`, `Build & Scan Docker Image`, `constitutional-validation`, `Security Audit`, `dependency-scan`, etc.); local `413` Vitest suites / `2473` tests + `278` pytest + `pip-audit` (0 vulns) pass. Pre-existing `main` npm/GPU advisories explicitly dispositioned (§13.7). |
+| **G-3** Production-shaped & staging-shaped replay | **CLOSED (GREEN on `fbced95d`)** | `base 80/80 -> prod_shape_patch (relrowsecurity=true) -> #1 -> B -> #2..#44 (45/45)` + `58/58` functional checks PASS (`verify_prod_replay.py`); staging-shaped `45/45` PASS; P1 containment `16/16` PASS (`verify_p1_containment.py`). |
+| **G-4** Policy/trigger comparison, Package B pin & P1–P6 migration | **CLOSED (GREEN in `#44`; T1 re-measure still required)** | Package B pinned (`3d1ebb99...`); compatibility migration `#44` (`86f684bd...`) closes P1–P6 while preserving production enums, views, business triggers, and non-target buckets. Known non-service `profile-thumbnails` `.getPublicUrl()` follow-up documented (§13.3). Re-verify counts at T1. |
+| **G-5** Write-pause mechanism | **OPEN (decision needed)** | Recommended: Friday 07:00–10:00 Cairo (UTC+2) maintenance window with quiescence probes (`max(updated_at)` & counts) at T0 and pre-T2 (§12.8). Requires approver sign-off. |
+| **G-6** Railway `railway.json` start command | **CLOSED (REMEDIATED in `fbced95d`)** | Staging-only `railway.json` hunk removed (`0` diff vs `origin/main`). Production uses `Dockerfile.realistic` (`CMD` port `8000`) with zero descriptor change. |
+| **G-7** Independent review on frozen RC | **OPEN (ready for review)** | Independent review (`Spark`) now needs binding to the new frozen RC SHA `fbced95d9ba1bc71a9496324676501b2b46b4cf6` and this updated cutover/replay record. |
+| **G-8** Named pilot roster & release owner | **OPEN (input needed)** | Approver must fill §12.10 roster slots (release owner, approver, independent backup verifier, support, 2 technicians, 2–3 customers, observer). |
+| **G-9** Supabase GitHub integration ("Deploy to production") | **OPEN (BLOCKED)** | Read-only tooling cannot prove "Deploy to production" on push to `main` is disabled (§13.8). Release owner must verify & disable it in Supabase Dashboard (`Settings -> Integrations`) before merging [#159](https://github.com/almona02/almona-portfolio-forge/pull/159), so T2 (`A -> B -> #2..#44`) executes strictly before T4 (`merge #159`). |
+
+---
+
+## 14. References
 
 [`B7_RELEASE_READINESS_PACKET.md`](./B7_RELEASE_READINESS_PACKET.md) · [`../slice0/PRODUCTION_RELEASE_RUNBOOK.md`](../slice0/PRODUCTION_RELEASE_RUNBOOK.md) · [`CORE_SERVICE_PROGRAM_STAGING_CLOSED.md`](./CORE_SERVICE_PROGRAM_STAGING_CLOSED.md) · [`SCHEDULER_OPERATOR_TRIGGERED_STAGING_CLOSEOUT.md`](./SCHEDULER_OPERATOR_TRIGGERED_STAGING_CLOSEOUT.md) · [`SERVICE_COVERAGE_CLOCK_STAGING_APPLY_RECORD.md`](./SERVICE_COVERAGE_CLOCK_STAGING_APPLY_RECORD.md) · [`COVERAGE_STAGING_CLOSEOUT.md`](./COVERAGE_STAGING_CLOSEOUT.md) · [`JOURNEY_CLOSE_STAGING_ACCEPTANCE.md`](./JOURNEY_CLOSE_STAGING_ACCEPTANCE.md) · [`TICKET_RLS_TECHNICIAN_ROUTE_ACCESS_GAP.md`](./TICKET_RLS_TECHNICIAN_ROUTE_ACCESS_GAP.md) · [`applied-sql/README.md`](./applied-sql/README.md)
 
