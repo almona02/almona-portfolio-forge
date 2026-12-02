@@ -4,6 +4,7 @@
 .env.preview
 .env.production
 .env.*.local
+.env.staging.service_role
 .env.rotation.publishable
 .env.rotation.secret
 python_backend/.env
@@ -39,6 +40,8 @@ htmlcov/
 !docs/ci/typecheck-app-baseline.json
 !docs/ci/typecheck-app-baseline.win32.json
 !docs/ci/typecheck-app-baseline.linux.json
+!docs/operations/service-workflow/spark-probes/
+!docs/operations/service-workflow/spark-probes/**
 !vertical_almona/manifest.json
 !vertical_tmg_shield/manifest.json
 !docs/ci/README.md
@@ -174,6 +177,12 @@ batch1-release*/
 
 # Local analysis output belongs under .artifacts/, not the repository root.
 /.artifacts/
+.env.lane-a.local
+.env.lane-a*.local
+scripts/service-workflow/lane-a-supabase/supabase/.branches/
+scripts/service-workflow/lane-a-supabase/supabase/.temp/
+scripts/service-workflow/lane-c-checklist-supabase/supabase/.branches/
+scripts/service-workflow/lane-c-checklist-supabase/supabase/.temp/
 # Local agent execution evidence and editor planning output
 /.lint-wave-provenance/
 /.cursor/analysis/
@@ -323,3 +332,5 @@ batch1-release*/
 /public/images/hero01 (3).png
 /public/images/hero01 (4).png
 /public/images/factory .png
+.vercel
+.env*
