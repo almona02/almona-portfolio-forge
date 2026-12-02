@@ -59,7 +59,7 @@ function rowTitle(key: StaffDailyOpsQueueKey, item: Record<string, unknown>): st
   return String(item.ticket_title ?? item.ticket_number ?? 'Ticket')
 }
 
-function rowHref(key: StaffDailyOpsQueueKey, item: Record<string, unknown>): string {
+function rowHref(_key: StaffDailyOpsQueueKey, item: Record<string, unknown>): string {
   const ticketId = String(item.ticket_id ?? '')
   return `/support/tickets/${ticketId}`
 }

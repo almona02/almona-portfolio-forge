@@ -1,4 +1,3 @@
-import React from 'react'
 import { render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -155,7 +154,9 @@ describe('TicketDetailPage DO-3 issued focus', () => {
     await waitFor(() => expect(resolveCustomerFocus).toHaveBeenCalled())
     expect(resolveTechFocus).not.toHaveBeenCalled()
     await waitFor(() => expect(screen.getByTestId('customer-issued-reports-card')).toBeTruthy())
-    await waitFor(() => expect(screen.getByTestId('customer-issued-revision-2')).toBeTruthy())
+    await waitFor(() =>
+      expect(screen.getByTestId('customer-issued-revision-2').getAttribute('data-focused')).toBe('true'),
+    )
     expect(Element.prototype.scrollIntoView).toHaveBeenCalled()
   })
 
@@ -163,7 +164,8 @@ describe('TicketDetailPage DO-3 issued focus', () => {
     resolveCustomerFocus.mockResolvedValue({ focused: false })
     wrap('/support/tickets/t1?visit=foreign&panel=issued&revision=old')
     await waitFor(() => expect(resolveCustomerFocus).toHaveBeenCalled())
-    await waitFor(() => expect(screen.getByTestId('customer-issued-reports-card')).toBeTruthy())
-    expect(screen.queryByTestId('customer-issued-revision-2')).toBeNull()
+    const revEl = await screen.findByTestId('customer-issued-revision-2')
+    expect(revEl.getAttribute('data-focused')).toBeNull()
+    expect(Element.prototype.scrollIntoView).not.toHaveBeenCalled()
   })
 })

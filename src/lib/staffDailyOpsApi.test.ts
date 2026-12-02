@@ -1,3 +1,5 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
 const rpc = vi.fn()
 
 vi.mock('@/lib/supabase', () => ({

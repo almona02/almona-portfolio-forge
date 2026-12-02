@@ -29,6 +29,12 @@ vi.mock('@/lib/ticketGovernanceApi', () => ({
   declineServiceJob: vi.fn(),
   listServiceVisitsForJob: vi.fn().mockResolvedValue([]),
 }))
+vi.mock('@/context/AuthContext', () => ({
+  useAuth: () => ({ user: { id: 'viewer-1' } }),
+}))
+vi.mock('@/components/support/ServiceJobRoutinePinPanel', () => ({
+  ServiceJobRoutinePinPanel: () => null,
+}))
 vi.mock('sonner', () => ({
   toast: { success: vi.fn(), error: vi.fn() },
 }))

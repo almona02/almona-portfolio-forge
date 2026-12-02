@@ -3,6 +3,7 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest'
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import TechnicianDashboard from './TechnicianDashboard'
 import type { ServiceJobRow } from '@/lib/ticketGovernanceApi'
 
@@ -32,6 +33,9 @@ vi.mock('@/lib/ticketMessageApi', () => ({
 }))
 vi.mock('@/hooks/use-toast', () => ({
   useToast: vi.fn(),
+}))
+vi.mock('@/components/technician/TechnicianDailyOpsStrip', () => ({
+  TechnicianDailyOpsStrip: () => null,
 }))
 vi.mock('@/lib/ticketGovernanceApi', () => ({
   declineServiceJob: vi.fn(),
@@ -79,7 +83,14 @@ function setup(jobs: ServiceJobRow[] | Error = JOBS) {
   fromMock.mockReturnValue(ticketsChain())
   if (jobs instanceof Error) listMock.mockRejectedValue(jobs)
   else listMock.mockResolvedValue(jobs)
-  render(<TechnicianDashboard />)
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  })
+  render(
+    <QueryClientProvider client={queryClient}>
+      <TechnicianDashboard />
+    </QueryClientProvider>,
+  )
   return { user: userEvent.setup(), toast: toastMock }
 }
 
