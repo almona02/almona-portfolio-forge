@@ -629,6 +629,8 @@ Restored `python_backend/railway.json` to `origin/main` (`"startCommand": "uvico
 | **G-8** Named pilot roster & release owner | **OPEN (input needed)** | Approver must fill §12.10 roster slots (release owner, approver, independent backup verifier, support, 2 technicians, 2–3 customers, observer). |
 | **G-9** Supabase GitHub integration ("Deploy to production") | **OPEN (BLOCKED)** | Read-only tooling cannot prove "Deploy to production" on push to `main` is disabled (§13.8). Release owner must verify & disable it in Supabase Dashboard (`Settings -> Integrations`) before merging [#159](https://github.com/almona02/almona-portfolio-forge/pull/159), so T2 (`A -> B -> #2..#44`) executes strictly before T4 (`merge #159`). |
 
+The cutover plan for `fbced95d` (G-5 enforced write pause, G-8 role checklist, T1 recovery set replacing PITR, checkpoints, rollback triggers, deployment order and stop authority) is in [`FIRST_PILOT_CUTOVER_DECISION_SHEET.md`](./FIRST_PILOT_CUTOVER_DECISION_SHEET.md), and the bounded staging rehearsal package is in [`FIRST_PILOT_CUTOVER_REHEARSAL_PACKAGE.md`](./FIRST_PILOT_CUTOVER_REHEARSAL_PACKAGE.md). Together they supersede §4.1 and §5.1 for the cutover; the gate rows above record status as of their evidence date.
+
 ---
 
 ## 14. References
