@@ -1,6 +1,6 @@
 # First-Pilot Cutover — Decision Amendment D-1: Storage Smoke Under `R1-F1`
 
-**Status: Option P is RECORDED AS THE PREFERRED CUTOVER DESIGN, PENDING SPARK REVIEW. It is NOT authorized for execution.** This revision (against `5b4a9166`) closes findings B1–B6 and applies Spark's amendments A1–A9; the map is in §6. The Decision Sheet carries the same changes, each marked "Amendment D-1, pending Spark review, not authorized". No staging run, production change, merge, or permission relaxation follows. PR #160 stays draft. RC `fbced95d`, Appendix A's SQL and Appendix A.1 are unchanged; **A.1 stays recorded as FAILED** (§1) and **A.2 stays parked** (§3).
+**Status: Option P is RECORDED AS THE PREFERRED CUTOVER DESIGN, PENDING SPARK REVIEW AND ITS OPEN ITEMS. It is NOT authorized for production execution.** The bounded staging rehearsal has run (2026-12-03, §9): Spark confirmed **rehearsal conduct and restoration PASS, X-7 FAIL, attested boundaries preserved**; X-7 is not relabeled and is **not** closed (disposition: `FIRST_PILOT_CUTOVER_X7_DISPOSITION.md`, awaiting the approver). The T5R/GO-5R, rollback-table and RO-1 `mode='closed'` changes below are **accepted as documentation**; they take effect only if Option P is adopted. CB-1 stays open (§8; revised proposal in `FIRST_PILOT_CUTOVER_CB1_SUPPRESSION_PROPOSAL.md`), as do P-6, C-3 and the production-health disposition. Earlier revision text (against `5b4a9166`) closes findings B1–B6 and applies Spark's amendments A1–A9; the map is in §6. The Decision Sheet carries the same changes. No production change, merge, test push, `P-4`, new rehearsal or permission relaxation follows. PR #160 stays draft. RC `fbced95d`, Appendix A's SQL and Appendix A.1 are unchanged; **A.1 stays recorded as FAILED** (§1) and **A.2 stays parked** (§3).
 
 **Terms used below.** *Ordinary users* are `anon` and `authenticated` callers, constrained by RLS and the allow-list. *Privileged writers* are everything that bypasses RLS or runs with service credentials: `service_role` holders (Railway `almona-portfolio-forge`, any script or person holding the service key), S3 static access keys, Edge Functions using the service key, and direct `postgres` SQL. The allow-list constrains ordinary users only; it never applies to privileged writers.
 
@@ -50,7 +50,7 @@ Privileged Storage writers, above all Railway `almona-portfolio-forge`, **stay s
 | **T6 / R2** | reset | dropped (R2 step 3) | **dropped (R2 step 3)** | running | all, per the normal open state |
 | Re-close on any smoke failure | `closed` | installed | re-`CREATE TRIGGER` | **still stopped** | none |
 
-`mode` returns to `closed` at RO-1 with the single statement `UPDATE cutover_ops.write_gate SET mode = 'closed', changed_at = now();`. That statement is not in Appendix A's text (Appendix A is unchanged by this amendment); it restores the exact value PAUSE inserts, so that Q-h's "no unexplained write" reading is not confounded by allow-listed smoke users. It must be rehearsed (§2.9) before adoption.
+`mode` returns to `closed` at RO-1 with the single statement `UPDATE cutover_ops.write_gate SET mode = 'closed', changed_at = now();`. That statement is not in Appendix A's pinned SQL block (which is unchanged; the statement sits in a separate fenced addendum after it); it restores the exact value PAUSE inserts, so that Q-h's "no unexplained write" reading is not confounded by allow-listed smoke users. **Accepted and rehearsed:** it ran at RO-1 on staging (2026-12-03), Q-h0 read `gate_mode = 'closed'`, `storage_gate_trigger = 1`, `storage_gate_policies = 3` (`quiescence_Qh0.json`), and the service-role REST probe was refused `405 / 25006` (`ro1_n3b_service_role_rest.json`). The acceptance is documentation only and applies only if Option P is adopted.
 
 **Claim wording that stays in force.** Ordinary-user isolation through L2a during SR-open is conditional on live proof (SR-6). Privileged writers are kept stopped operationally and audited; the DB does not block them during SR-open.
 
@@ -99,7 +99,8 @@ Privileged Storage writers, above all Railway `almona-portfolio-forge`, **stay s
 
 | Writer | Control | Enforcement | Status |
 |---|---|---|---|
-| **Ordinary users** (`anon`, `authenticated`) not on the allow-list: HTTP | **L2a** `AS RESTRICTIVE` policies, evaluated by Storage's caller-claim probe before every row write (`uploader.ts:281`; the pre-upload probe runs the same check) | DB-enforced | **Conditional on SR-6.** R-1 and the recheck always had L2b installed; the L2a-alone cases (`X-1`, `X-2`, `X-5`, `O-2`) must be re-run with L2b dropped. Until then it is a source-based expectation |
+| **Ordinary users** (`anon`, `authenticated`) not on the allow-list: HTTP | **L2a** `AS RESTRICTIVE` policies, evaluated by Storage's caller-claim probe before every row write (`uploader.ts:281`; the pre-upload probe runs the same check) | DB-enforced | **Rehearsed 2026-12-03 with L2b dropped (§9):** `X-1`, `X-2`, `X-5`, `O-2` refused with RLS 403 and data unchanged (PASS). **Exception: signed-upload redemption (X-7) is not covered by L2a and FAILED** (next row) |
+| **Ordinary users, signed-upload token minted before PAUSE** (`PUT /object/upload/sign/…`) | **None.** Redemption verifies the token signature, scope, path and expiry only, then writes with Storage's own elevated claims, so L2a is never evaluated (X-7 rehearsal: `200`, object written during SR-open) | **not DB-enforced** | **X-7 FAIL, open.** Proposed control: SR-1c, no unexpired signed-upload mint at SR-open, shown by two log sources (`FIRST_PILOT_CUTOVER_X7_DISPOSITION.md` §4). Not a DB denial. Awaits the approver's decision |
 | **Ordinary users:** S3 session-token | L2a (when S3 is enabled); S3 protocol disabled (control plane) | DB-enforced if enabled; control-plane if disabled | **Conditional on SR-6a** (denial attributed to RLS or to the disabled endpoint) |
 | **Ordinary users:** TUS | L2a through the caller probe, **unverified** | DB-enforced if the probe path is shared | **Conditional on SR-6b**, or an explicit coverage limitation |
 | **Privileged:** S3 static access keys (bypass `storage.objects` RLS) | `s3Protocol.enabled = false` **or** 0 access keys, freshly re-read at SR-1 | control-plane, not DB | hard precondition; L2b previously also covered this |
@@ -107,7 +108,7 @@ Privileged Storage writers, above all Railway `almona-portfolio-forge`, **stay s
 | **Privileged**, detective | At SR-close: list `storage.objects` rows with `created_at`/`updated_at ≥ t_SR-open` whose `owner_id` is `NULL` or not in `smoke_allowlist`; compare the pre-existing rows (§2.6) and `storage_logs` write/delete requests to the observer ledger | detects, does not prevent | required for GO-5; any hit is a binding FAIL |
 | **Privileged:** direct SQL (`postgres`) | release owner only | process | unchanged |
 
-**Claim allowed under Option P.** During T0→T4 all Storage writes, privileged ones included, are blocked by the DB. During SR-open, **ordinary users** outside the allow-list are blocked by L2a, once SR-6 has shown it with L2b absent; where SR-6a or SR-6b records a limitation, that surface is excluded from the claim. **Privileged writers are kept stopped by L4/L6 and the inventory and are audited; the DB does not block them.** Allow-list isolation is claimed for ordinary users only.
+**Claim allowed under Option P.** During T0→T4 all Storage writes, privileged ones included, are blocked by the DB. During SR-open, **ordinary users** outside the allow-list are blocked by L2a for direct REST/Storage writes, as shown on staging with L2b absent (§9: `X-1`, `X-2`, `X-5`, `O-2`; SR-6a and SR-6b passed); **the claim excludes signed-upload redemption** (X-7 FAIL), for which the claim is limited to what the approver accepts in the X-7 disposition (no unexpired token at SR-open, not "DB-denied"). Where a limitation is recorded, that surface is excluded from the claim. **Privileged writers are kept stopped by L4/L6 and the inventory and are audited; the DB does not block them.** Allow-list isolation is claimed for ordinary users only.
 
 ### 2.5 Writer inventory (A6, B5) — required at T-1 (Decision Sheet T-1.11)
 
@@ -123,7 +124,7 @@ Privileged Storage writers, above all Railway `almona-portfolio-forge`, **stay s
 | Edge Functions (`list_edge_functions`) | each function and whether it writes DB or Storage | only `ticket-share-attachment` touches Storage (`createSignedUrl`); writes through the allowed RPC only in `smoke` |
 | Vercel functions and crons | `0` crons, `0` drains, no service key in client env | §1.2 and T-1.6 |
 | Supabase platform workers, Auth hooks, Database webhooks | `pg_cron`/`pg_net` uninstalled, `supabase_functions` schema absent | §1.2 |
-| GitHub workflows with secrets | none reference secrets | §1.2 |
+| GitHub workflows with secrets | **Corrected 2026-12-03:** the earlier "none reference secrets" was imprecise. `production.yml` and `vercel-deploy.yml` run on `main` pushes and reference `DOCKER_*` and `VERCEL_*` repository secrets (Docker Hub push, Vercel production deploy). Neither reaches the database or Railway (the backend step only prints instructions); they are covered by the T4 Vercel controls, not Railway. See CB-1 proposal §4.3 | §1.2 |
 
 Any writer with **no** verified covering control is **NO-GO for SR-open** (and for T0).
 
@@ -157,11 +158,11 @@ There is no expiry on any retained class above: the observer package is kept for
 2. **Divergence after SR-open is bounded to smoke objects and the retained evidence rows (§2.7).** A DB restore from the T1 set removes the rows; backing bytes of smoke objects not yet removed remain unreachable orphans and are recorded in the rollback record (file-byte recovery is the existing Decision Sheet scope bound).
 3. **Re-close is idempotent** (re-create the trigger in `closed`). Delete or ledger any smoke objects **before** re-closing or reinstating L2b, because in closed mode deletes are refused.
 4. **Failed upload leaves no row:** observed in the recheck (`ObjectAdminDelete … COMPLETED`, 0 rows, 0 multipart).
-5. **Time bounds.** SR-open lasts only T5. The new T5R (RO-1 to RO-5) and T6 must finish by `T_rollback_latest` (Decision Sheet §4.1). **No duration for T5R is supplied or measured.** Candidate deploy/start/health (`D_cand`) and fallback restoration (`D_fb`): **TBD — measure during rehearsal.** The 180-minute example in the Decision Sheet no longer fits once `D_T5R > 0` and must be recomputed (§2.10). **Window-fit confirmation is a subsequent cutover gate (Decision Sheet P-6)** and does not close with this amendment.
+5. **Time bounds.** SR-open lasts only T5. The new T5R (RO-1 to RO-5) and T6 must finish by `T_rollback_latest` (Decision Sheet §4.1). Staging durations were measured in the 2026-12-03 rehearsal (§2.10, §9.2). The 180-minute example in the Decision Sheet **does not fit** with them (§2.10). **Window-fit confirmation is a subsequent cutover gate (Decision Sheet P-6)** and stays **OPEN**.
 
 ### 2.9 What Option P still has to prove on staging before adoption (A8, B2)
 
-One bounded rehearsal, **not authorized by this amendment**. It adds to the existing R-1…R-6 package; the staging backend `slice0-api` is returned to its recorded baseline deployment at the end.
+One bounded rehearsal, **not authorized by this amendment** (authorized separately at `3d90f090` and **executed 2026-12-03; results in §9**). It adds to the existing R-1…R-6 package; the staging backend `slice0-api` is returned to its recorded baseline deployment at the end.
 
 1. **Storage cases:** closed-mode `N3`/`N6c`/`N8a` (already passing); with L2b dropped and the staging backend stopped: `U-1`, `U-2`, `U-4`, `O-1`…`O-3`, `D-1`…`D-3`, `X-1`, `X-2`, `X-5`, `X-7`, `F-1`, `F-2`; **SR-1 to SR-6b** (S3 posture re-read, non-allow-listed S3 session-token write, TUS denial or limitation); the Edge-function `U-3` (RPC, 60 s signed URL, byte-equal download, post-expiry refusal); one deliberate staging-only `service_role` canary upload showing the detective query catches it (`owner_id IS NULL`), then ledgered removal; the full pre-existing-row comparison with reads, listing and signing so the permitted-change table (§2.6) is **observed, not assumed**.
 2. **PILOT evidence handling (`REHEARSAL-` stand-in):** ledger, retained append-only rows listed by ID, share revocation with the replay attempt refused, object cleanup with the ledgered exception, "baseline plus enumerated retained evidence rows".
@@ -170,20 +171,29 @@ One bounded rehearsal, **not authorized by this amendment**. It adds to the exis
 5. **Railway start behaviour:** whether a merge-style trigger would start the backend at T4, and whether Railway can build without starting (§2.2 item 7).
 6. **Health results are recorded, never silently waived.** A candidate boot with a degraded or unhealthy check is a **finding to be dispositioned (fix or named per-check waiver)**, not a pass and not ignorable because the baseline already had it (N-2).
 
-### 2.10 Window budget (A5) — measured durations: none supplied
+### 2.10 Window budget (A5) — measured on staging, 2026-12-03
 
-No measured duration for the candidate deploy, start, health, or fallback restoration is available. They are **TBD — measure during rehearsal** and are not estimated here.
+The 2026-12-03 rehearsal measured the quantities below on **staging** (production build and start times may differ, and observer/human latency is not included). Raw timestamps: `timings.json`; arithmetic: `optionp-followup/p6_calc.mjs` and `p6_window_fit_calc.json` (kept outside git by the release owner). P-6 stays **OPEN** (see the result below).
 
-| Quantity | Meaning | Value |
+| Quantity | Meaning | Measured (staging) |
 |---|---|---|
-| `D_L2b` | RO-1 reinstatement plus its probes and Q-h0 | **TBD — measure during rehearsal** |
-| `D_cand` | candidate Railway deploy, start and `/health` `200` (RO-2, RO-3) | **TBD — measure during rehearsal** |
-| `D_soak` | RO-4 soak, then Q-h | **TBD — measure during rehearsal** (not less than 5 minutes) |
-| `D_fb` | restore the prior Railway deployment and re-pass `S1b` and Q-h | **TBD — measure during rehearsal** |
-| `D_T5R_worst` | `D_L2b + D_cand + D_soak + D_fb` | **TBD** |
-| Measured and already recorded | R-1 staging request-pickup bounds from `NOTIFY` to the first all-expected sweep: **7.37 s (pause)**, **3.91 s (resume)** (erratum 2); staging observations, not production | wait rules stay `max(2 min, 2 × measured_pickup_latency)` and `max(30 s, 2 × measured_pickup_latency)` |
+| `D_L2b` | RO-1 start (16:29:39.1) to the RO-2 candidate connect call (16:30:26.7): reinstatement, probes, Q-h0 | **47.6 s** (the packet's "about 40 s" is the RO-1 step alone; the packet is unchanged) |
+| `D_cand` | candidate connect call to first `/health` `200` (RO-2, RO-3) | **234.2 s** (226 s from deployment created) |
+| `D_RO3` | first `/health` `200` to the soak start (S1b and the representative endpoint) | **14.1 s** |
+| `D_soak` | soak start (16:34:35) to Q-h read (16:39:56.8) | **321.8 s** (policy minimum 5 minutes) |
+| `D_fb` | redeploy call to the first observed healthy baseline instance | **at most 50.4 s** (container start at 37 s; the poll started after the swap, so this is an upper bound), plus a 10 s allowance for the S1b and Q-h reads = **60.4 s technical**; **378.3 s** end to end as observed (includes about 5 minutes of idle polling before Q-h) |
+| `D_T5R_worst` (technical) | `D_L2b + D_cand + D_RO3 + D_soak + D_fb(technical)` | **678.2 s = 11.3 min** |
+| `D_T5R_worst` (observed envelope) | same with `D_fb` = 378.3 s | **996 s = 16.6 min** |
+| Earlier recorded | R-1 request-pickup bounds from `NOTIFY` to the first all-expected sweep: 7.37 s (pause), 3.91 s (resume); this rehearsal: 0.40 s pause pickup | wait rules stay `max(2 min, 2 × measured_pickup_latency)` and `max(30 s, 2 × measured_pickup_latency)` |
 
-Consequences for the Decision Sheet budget: `T2_start_latest = W_end − (75 min + D_T5R_worst + R_total)`; the T5R slot is inserted between GO-5 and T6; and with the sheet's 180-minute example (`R_total = 45 min`, T6 ending at `W + 135`) there is **no slack** for any `D_T5R_worst > 0`, so the window length or the T5 duration must change once `D_T5R_worst` is known (Decision Sheet P-6, C-3).
+**P-6 computation (Decision Sheet P-6, W = 180 min example).** `T_cutover_est (135) + D_T5R_worst + R_total (45, the sheet's floor; P-4 is not run and R_total is unmeasured) ≤ W`:
+
+| Basis | Left side | Fits 180 min? | Latest `T2` start (`W − (75 + D_T5R_worst + R_total)`) | `T_rollback_latest` | GO-5 due (`T_rollback_latest − (D_T5R_worst + 10 min)`) |
+|---|---|---|---|---|---|
+| technical | 135 + 11.3 + 45 = **191.3 min** | **No** (11.3 min short) | W + 48.7 min | W + 135 min | W + 113.7 min |
+| observed envelope | 135 + 16.6 + 45 = **196.6 min** | **No** (16.6 min short) | W + 43.4 min | W + 135 min | W + 108.4 min |
+
+**Result: the 180-minute window cannot accommodate Option P's reopening validation and rollback at these durations, so P-6 stays OPEN.** A window of at least about 191 to 197 minutes (plus observer latency and an `R_total` that has not been measured) would be needed, or `T5`/`T6` or the rollback allowance must shrink; none of those is decided here. The X-7 correction (SR-1c) can add a wait of up to one signed-upload token lifetime before SR-open if a mint is found (X-7 disposition §4.1); that wait is not in this computation. The T5R slot sits between GO-5 and T6.
 
 ## 3. A.2 alternative: owner/allow-list-based finalization
 
@@ -192,7 +202,7 @@ Consequences for the Decision Sheet budget: `T2_start_latest = W_end − (75 min
 | Path | `owner_id` source | Can a service-key holder set an allowed owner? |
 |---|---|---|
 | HTTP upload, upsert, overwrite | `request.owner` = verified JWT `sub` (`jwt.ts:57`) | No: the service key has no `sub`, so `owner_id` is `NULL`. An overwrite writes `owner_id = EXCLUDED.owner_id` (`pg.ts` upsert), i.e. `NULL`; it does not preserve the prior owner. |
-| Signed upload URL | `owner` embedded by whoever called `getSignedUploadURL` (`getSignedUploadURL.ts:72`); redeemed by any holder | A service-key signer embeds none. A token signed by an allow-listed user carries that user; redemption is still gated by the redeemer's caller probe. (Redeemed by anon or a non-allow-listed user: expected refused, not tested in the recheck; X-7 tested the reverse.) |
+| Signed upload URL | `owner` embedded by whoever called `getSignedUploadURL` (`getSignedUploadURL.ts:72`); redeemed by any holder | A service-key signer embeds none. A token signed by an allow-listed user carries that user. **Correction (2026-12-03):** redemption is **not** gated by the redeemer's caller probe; Storage verifies only the token (signature, scope, path, expiry) and then writes with its own elevated claims. The Option P rehearsal showed a token minted by a non-allow-listed user and redeemed during SR-open writes an object (X-7 FAIL, `FIRST_PILOT_CUTOVER_X7_DISPOSITION.md`). The same route applies to any allow-list design that relies on the redeemer's probe, so A.2 stays parked with this added defect. |
 | TUS / S3 session token | caller `sub` stored on the upload record / session | No (same reason) |
 | S3 static access keys | claims stored with the key (`signature-v4.ts:215-231`) | Depends on the key; staging has 0 keys; control is key absence |
 | Anyone holding the project JWT secret/JWKS | can mint any `sub` | **Yes**; this is impersonation of that user and also defeats the caller branch under every design |
@@ -271,11 +281,15 @@ Production, merge, un-drafting PR #160, new staging runs, `P-4`, S3 toggles, `L3
 | Item | State |
 |---|---|
 | Production-health disposition (`redis`, `railway_services`) | **OPEN.** Fix or named per-check waiver required before GO-0 (T-1.12); none recorded; none implied |
-| `D_cand`, `D_fb`, `D_T5R_worst`, window fit | **TBD — measure during rehearsal**; window-fit confirmation is a subsequent gate (P-6) |
-| New Vercel app and schema with the prior Railway deployment | Not established (§2.2 item 4) |
-| Railway start trigger on merge; build without start | Not established (§2.2 item 7) |
-| Permitted access-metadata changes on pre-existing Storage rows | Candidate `last_accessed_at` only; set empty until observed (§2.6) |
-| TUS and S3 session-token denial with L2b absent | Unproven until SR-6 is rehearsed |
+| `D_cand`, `D_fb`, `D_T5R_worst`, window fit (**P-6**, **C-3**) | Durations measured on staging (§2.10); at W = 180 min the window does **not** fit (191.3 min technical, 196.6 min envelope, `R_total` floor 45 min unmeasured). **OPEN**; window-fit confirmation stays a subsequent gate |
+| **X-7 (signed-upload redemption)** | **FAIL, not relabeled.** Disposition proposed (`FIRST_PILOT_CUTOVER_X7_DISPOSITION.md`: SR-1c precondition, a non-DB control); awaits the approver. Verification needs its own staging authorization and a new key deposit |
+| **CB-1** (production Railway auto-start on merge) | **OPEN blocker.** Revised proposal for review in `FIRST_PILOT_CUTOVER_CB1_SUPPRESSION_PROPOSAL.md`; the watch-pattern proposal (§8.1) is not accepted; no execution requested |
+| New Vercel app and schema with the prior Railway deployment | Not established (§2.2 item 4); Spark's compatibility finding stands; the rehearsal did not test it |
+| Direct-backend ticket authorization on service-key paths | Caveat preserved: S1b and Q-h show health and absence of unexplained writes, not ticket authorization |
+| Railway start trigger on merge; build without start | Start trigger established by §7.2 (merge starts the backend); suppression is CB-1 (open). Build without start: not established |
+| Permitted access-metadata changes on pre-existing Storage rows | **Observed empty** in the rehearsal (§9.1): reads, listing and signing changed no row (SR-3 identical to SR-close) |
+| TUS and S3 session-token denial with L2b absent | **Observed (staging):** SR-6a S3 PutObject and CreateMultipartUpload `403`; SR-6b TUS create refused `403` (§9.1) |
+| T5R/GO-5R, rollback-table entries, Appendix A RO-1 `mode='closed'` | **Accepted as documentation** (approver, 2026-12-03); effective only if Option P is adopted |
 | A.1 | **FAILED**, unchanged. **A.2** parked, unchanged |
 
 ## 7. Rehearsal authorization record (2026-12-03, before execution)
@@ -307,7 +321,7 @@ Candidate boot consequence for staging: booting `fbced95d` requires changing the
 
 ## 8. Open cutover blocker CB-1: production Railway auto-start suppression
 
-**Status: OPEN. This is a cutover blocker, not a rehearsal item.** Basis is §7.2: production `almona-portfolio-forge` tracks `main`, waits for check suites, has no watch patterns, and every recent deployment was created within seconds of a `main` merge. Merging #159 at T4 would start the backend, ending L4 before SR-open and putting a privileged Storage writer in front of the smoke. No production setting is changed or tested by this section, and the mechanism below must **not** be tested through a merge.
+**Status: OPEN. This is a cutover blocker, not a rehearsal item.** **Revised proposal (2026-12-03, for review, execution not requested): `FIRST_PILOT_CUTOVER_CB1_SUPPRESSION_PROPOSAL.md`** — a commit-pin hold with the four uncertainties below mapped to resolutions and a separately scoped staging test. The watch-pattern hold in §8.1 is **not accepted and not authorized for production**; it is kept below unchanged as the recorded earlier proposal. Basis is §7.2: production `almona-portfolio-forge` tracks `main`, waits for check suites, has no watch patterns, and every recent deployment was created within seconds of a `main` merge. Merging #159 at T4 would start the backend, ending L4 before SR-open and putting a privileged Storage writer in front of the smoke. No production setting is changed or tested by this section, and the mechanism below must **not** be tested through a merge.
 
 ### 8.1 Proposed mechanism: watch-pattern hold, explicit candidate deploy, exact-original restore
 
@@ -340,3 +354,43 @@ Rationale: Railway records a push that matches no `watchPatterns` entry as a dep
 ### 8.4 Required before CB-1 can close (none done)
 
 (a) Spark's review of the mechanism; (b) a bounded **staging** rehearsal of H-1 to H-4 on a scratch branch tracked by a disposable staging service or by `slice0-api` with an approved test push (this needs its own authorization: the 2026-12-03 authorization forbids a test push and any production change); (c) the approver's written authorization of the production configuration change in H-1 and H-3; (d) the §2.5 inventory entry (T-1.11) pointing at H-0.
+
+## 9. Rehearsal result record (staging, 2026-12-03)
+
+Authorization `3d90f090` (§7); candidate = frozen RC `fbced95d9ba1bc71a9496324676501b2b46b4cf6`; staging only (Supabase `apnmoevmvihfzcnttctx`, Railway `almona-slice0-staging`); no production action, merge, test push, `P-4` or suppression experiment. The evidence packet is kept outside git by the release owner: `optionp-staging-rehearsal/OPTION_P_REHEARSAL_EVIDENCE_PACKET.md` with `MANIFEST_SHA256.txt` (SHA-256 `08b6a3d40b6f369c612faebe90ad42f1b191770d4bccc740083c25299d552da5`). That folder is preserved and was not modified for this record; follow-up work is in `optionp-followup/` with its own manifest.
+
+**Spark's confirmation (relayed by the approver; recorded, not relabeled):** rehearsal conduct and restoration **PASS**; **X-7 FAIL**; attested boundaries preserved. The rehearsal did not produce an all-pass result.
+
+### 9.1 Results
+
+| Area | Result |
+|---|---|
+| Staging key binding before mutation; T0 install and pickup | PASS (16/16 concurrent REST writes denied `405 / 25006`, 0.40 s after NOTIFY) |
+| Quiescence Q-a, Q-s, Q-h0, Q-h | PASS; Q-b FAIL-as-written, explained by F-4 |
+| Storage cases | 30 records: 21 pass, 7 `pass:false`, 2 informational. **X-7: genuine FAIL.** Six first-run results were harness-invalid and are kept beside their re-runs (all pass) |
+| `X-1`, `X-2`, `X-5`, `O-2` (L2a alone, L2b dropped) | PASS, RLS 403, data unchanged |
+| SR-6a (S3), SR-6b (TUS) | PASS (denied) |
+| Edge `U-3`, expiry, share revoke and replay | PASS |
+| `service_role` canary during SR-open | Write **succeeded** (expected Option P limit, F-2); detective query caught it; ledgered cleanup removed it |
+| Pre-existing `storage.objects` rows | Unchanged; permitted-change set observed empty |
+| RO-1 `mode='closed'`, Q-h0 | PASS (`gate_mode='closed'`, trigger 1, policies 3) |
+| Candidate boot (RO-2 to RO-4) | RC `fbced95d` booted, deployment `5ae768ba`, `SUCCESS`; per-check health identical to baseline (`degraded` / `redis` degraded / `railway_services` unhealthy, **not** relabeled); Q-h clean |
+| Restoration | Source config restored with no diff; baseline build `3f2e86d2` redeployed as `1022a30d`; S1b and Q-h re-passed |
+| R2 / R-6 teardown, credential retirement | PASS (Appendix A order; six fixture users logged out, passwords rotated; deposited key and secure files deleted; non-test users untouched) |
+
+### 9.2 Findings (none waived)
+
+| # | Finding | Disposition |
+|---|---|---|
+| F-1 | **X-7 FAIL:** a signed-upload token minted before PAUSE by a non-allow-listed user was redeemed during SR-open and wrote an object; neither L1 nor L2a covers redemption (and L2b is dropped at SR-open by design) | **OPEN.** `FIRST_PILOT_CUTOVER_X7_DISPOSITION.md`: cause is a design assumption; smallest correction SR-1c (no unexpired mint at SR-open), a non-DB control that narrows the claim; approver decision A/B/C requested; verification V-1 to V-5 needs its own authorization |
+| F-2 | Privileged `service_role` writes are not DB-enforced during SR-open | Documented Option P posture (§2.4); now measured; unchanged |
+| F-3 | CDN staleness on plain downloads | Recorded as a smoke-procedure note: byte comparisons after overwrite or delete must use a cache-bust or object `info`; not otherwise acted on |
+| F-4 | Appendix B `is_permitted_internal_ro` regex omits `postgres_exporter`'s idle `set statement_timeout` query | **Recorded, not waived.** Appendix B is unchanged; fix to be decided with the Spark review |
+| F-5 | `can_read_ticket_attachment` needs a referencing non-internal message | Smoke order must create the message before the read check |
+| F-6 | `redis` health message text varied between captures; statuses and details identical | Cause not established; no status change |
+
+Durations: §2.10 (P-6 computed, **OPEN**). Not run, by scope: S2–S12 and `SB-*` smoke, L3 and S3 toggles, L2b-closed storage cases, anything on production.
+
+### 9.3 Items that remain open
+
+X-7 disposition (approver); CB-1 (§8); P-6 and C-3 (§2.10); production-health disposition (N-2: `redis` degraded, `railway_services` unhealthy); `P-4`; Spark's compatibility finding on the prior backend; the direct-backend ticket-authorization caveat; Option P adoption itself. A.1 stays **FAILED** and A.2 **parked**. PR #160 stays draft; RC `fbced95d` stays frozen.
