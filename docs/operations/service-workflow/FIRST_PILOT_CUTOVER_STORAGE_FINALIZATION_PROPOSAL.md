@@ -33,7 +33,7 @@ In the bounded staging R-1 completion run, **Appendix A as written blocks every 
 
 | Evidence file | SHA-256 |
 |---|---|
-| `MANIFEST.json` (original, 30 files) | `81a82af8c7ebc7177fc9f3cddd1d58f14d302a4ebccb57022d5dfa7b26b16f94` |
+| `MANIFEST.json` (original, 30 files) | LF-normalized: `81a82af8c7ebc7177fc9f3cddd1d58f14d302a4ebccb57022d5dfa7b26b16f94`; on-disk (CRLF) bytes: `2957532dee351bd8651f98661bfdcac022437861f17d7fc5138cbf6b3c03fb1d`. Correction: the value first recorded here was the LF-normalized hash; the Windows working-directory file has CRLF line endings. Same content, different newline encoding; the manifest never contains its own hash. See `MANIFEST_CORRECTION_01.json` in the evidence handoff. |
 | `R1_COMPLETION_EVIDENCE.md` | `01f44aeff3c9bdbb285a290987c1b62a1f57bdecdeb1a2645e2652c59492f78e` |
 | `smoke_phase1_sb1_sb5.json` | `f5efbd1078bb150e4d1f09f4da8c0875cb23e67f0b76da456f3f0c91780e9224` |
 | `smoke_s5b_end_to_end.json` | `89981f07f428d6914f27f4fb45d40b155afd2c1098b62ba3776f5b11fc511269` |
