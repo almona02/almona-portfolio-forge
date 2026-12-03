@@ -304,3 +304,39 @@ Sources: Railway MCP `describe-service` and `list-deployments` (configuration an
 | **Production ingress to note for the §2.5 inventory:** the production service has a public TCP proxy (`yamanote.proxy.rlwy.net:57928 → 8000`) in addition to its domain; it serves only while a deployment runs | `describe-service` |
 
 Candidate boot consequence for staging: booting `fbced95d` requires changing the staging service source from branch `feat/service-workflow-b1-planning` @ `96f1d833` to `release/first-pilot-rc` @ `fbced95d`, which is a **persistent service-configuration change** that must be reverted (source branch and commit pin) and re-verified in the restoration step, in addition to redeploying the baseline. No push to any branch is needed or permitted for this.
+
+## 8. Open cutover blocker CB-1: production Railway auto-start suppression
+
+**Status: OPEN. This is a cutover blocker, not a rehearsal item.** Basis is §7.2: production `almona-portfolio-forge` tracks `main`, waits for check suites, has no watch patterns, and every recent deployment was created within seconds of a `main` merge. Merging #159 at T4 would start the backend, ending L4 before SR-open and putting a privileged Storage writer in front of the smoke. No production setting is changed or tested by this section, and the mechanism below must **not** be tested through a merge.
+
+### 8.1 Proposed mechanism: watch-pattern hold, explicit candidate deploy, exact-original restore
+
+Rationale: Railway records a push that matches no `watchPatterns` entry as a deployment with status `SKIPPED` and builds nothing. That outcome is already visible in both histories (production `b1282cbc`, staging `0ba2cfa8`), and the listing marks the skipped staging deployment "can redeploy". It needs no new branch, no source disconnect (which would drop the service's source settings) and no change to `main`.
+
+| Step | When | Action | Verification |
+|---|---|---|---|
+| H-0 | T-1 | Record the **exact original** production service source and build config (§7.2: branch `main`, `checkSuites: true`, `watchPatterns` **absent**, Dockerfile path), the live deployment ID, and a hash of the recorded config JSON. | `describe-service` JSON saved with SHA-256; observer witnesses |
+| H-1 | after T0 pause and L4, **before** the T4 merge; a recorded production configuration change by the release owner | Set `build.watchPatterns` to a single path that no commit touches (for example `/.cutover-hold/**`). Apply without redeploying the running state (a config change applies on the next deployment). | `describe-service` shows exactly the hold pattern and no other difference from H-0; `list-deployments` shows no new deployment; `N5` still non-200 |
+| H-2 | T4, immediately after the merge | Observe the deployment the merge produced. | Within the Railway event window (target: 2 minutes, to be fixed in rehearsal) `list-deployments` shows the merge commit with status **`SKIPPED`**; **no** `QUEUED`, `INITIALIZING`, `BUILDING`, `DEPLOYING` or `SUCCESS` deployment exists; `N5` non-200; Railway `http` and `network-flow` logs show no traffic. Any other status is the T4 rollback trigger (§7 of the Decision Sheet) and the deployment is removed at once |
+| H-3 | RO-2 | Remove the hold (restore H-0 exactly), then deploy the **merge commit** explicitly by redeploying the `SKIPPED` deployment from H-2. Record the new deployment ID and its commit SHA. | new deployment `SUCCESS`; its commit SHA equals the merge commit; `describe-service` config equals H-0 byte-for-byte (watch patterns absent again) |
+| H-4 | any abort before RO-2 | Remove the hold (restore H-0) and leave the service on the T-1 deployment per the rollback rows. | config equals H-0; live deployment equals the T-1 ID |
+
+**Suppression-and-restoration verification summary.** Before: config diff against H-0 is exactly the hold. After the merge: `SKIPPED`, no running deployment. After restoration: config diff against H-0 is empty and the deployed commit is the merge commit. All three are read-only reads that the observer can repeat.
+
+### 8.2 What is unproven (and so makes this a blocker)
+
+1. That the Railway control plane accepts a hold pattern and **removes it again to the original "absent" state** (the original has no `watchPatterns` key; if the API can only set an empty list or a default, the restored config differs from H-0 and the "exact original" claim fails).
+2. That `SKIPPED` is produced for a push whose files match no pattern when `checkSuites: true`, and that a `SKIPPED` deployment can be **redeployed to build its own commit** rather than a prior build. The production history's one `SKIPPED` deployment (`09921ea`) and the staging `SKIPPED` deployment (`cf94d79`) show the status but not why it was assigned or what a redeploy builds.
+3. That the config change does not itself trigger a deployment, and that the event window in H-2 is long enough to see the outcome.
+4. That check-suite waiting does not delay the decision past the point where an unwanted deployment could start (a deployment starting after H-2 passes would defeat the check).
+
+### 8.3 Alternatives considered and not proposed
+
+- **Disconnect the repository source:** drops branch, root directory and `checkSuites`; restoring it re-creates a service source rather than the original, and reconnecting builds immediately. Higher risk, harder to verify.
+- **Change the source branch to a hold branch:** requires creating a branch in the shared repository (a push) and changes more settings than the hold pattern.
+- **Rely on removal of the running deployment (L4) alone:** L4 does not stop a new deployment created by the merge. This is the failure the section exists to prevent.
+- **Delay the merge until after SR-close:** moves the start of the backend after the smoke by sequence, but T4 must precede the smoke (the Vercel app and DB are validated by it), so the merge cannot move.
+
+### 8.4 Required before CB-1 can close (none done)
+
+(a) Spark's review of the mechanism; (b) a bounded **staging** rehearsal of H-1 to H-4 on a scratch branch tracked by a disposable staging service or by `slice0-api` with an approved test push (this needs its own authorization: the 2026-12-03 authorization forbids a test push and any production change); (c) the approver's written authorization of the production configuration change in H-1 and H-3; (d) the §2.5 inventory entry (T-1.11) pointing at H-0.
