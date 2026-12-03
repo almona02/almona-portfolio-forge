@@ -208,7 +208,7 @@ Short and role-based, using clearly labeled pilot tickets, not production custom
 
 | # | Check | Pass |
 |--:|-------|------|
-| S1 | Frontend loads; Railway `/health` returns 200 on the new start command | 200 / app renders |
+| S1 | **S1a:** frontend loads. **S1b:** Railway `/health` returns 200 on the new start command, with the per-check table recorded and each non-healthy check dispositioned (Decision Sheet Amendment D-1, pending Spark review: S1b runs at the reopening point RO-3, after GO-5, because Railway stays stopped through the Storage smoke) | 200 / app renders |
 | S2 | `schema_migrations` lists all 43 versions; none staged-only or missing | exact match |
 | S3 | Buckets `ticket-attachments`, `machine-photos`, `profile-thumbnails` are `public = false`; an unauthenticated object URL fails | private |
 | S4 | Customer creates a ticket and adds a message; sees only their own ticket; cannot read internal notes (F-B7-01/02 probes) | scoped |

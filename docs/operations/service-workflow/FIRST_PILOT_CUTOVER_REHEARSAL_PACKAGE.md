@@ -1,6 +1,6 @@
 # First Pilot Cutover — Bounded Rehearsal Package (RC `fbced95d`)
 
-**Status:** READY FOR SPARK REVIEW · **NOT EXECUTED.**
+**Status:** READY FOR SPARK REVIEW · **NOT EXECUTED.** **Amendment D-1 (Option P)** is applied below (marked "D-1"): Railway restoration moves from the T4 simulation to the reopening validation (§5A), the Storage cases run with L2b dropped (§5), and the PILOT/REHEARSAL evidence rules and the staging candidate boot are added. Pending Spark review; **not authorized**. See [`FIRST_PILOT_CUTOVER_STORAGE_SMOKE_DECISION_AMENDMENT.md`](./FIRST_PILOT_CUTOVER_STORAGE_SMOKE_DECISION_AMENDMENT.md) §6 for the disposition map.
 **Constraint:** Production (`shfsebdncjnncqqnewfj`), `main` (`e7a960f3`), PR [#159](https://github.com/almona02/almona-portfolio-forge/pull/159), and frozen RC `release/first-pilot-rc` @ `fbced95d9ba1bc71a9496324676501b2b46b4cf6` remain completely untouched. No scheduler activation, no merge, no production writes.
 
 | Item | Target / Reference |
@@ -57,11 +57,11 @@ Run these **before** Phase R-1:
 2. Connect as `postgres` (direct/Session pooler) and execute Decision Sheet **Appendix A (`PAUSE`)**, capturing stdout/errors and timing separately for **three mandatory evidence items**:
    - **Check R-1.A (`supautils` + PostgREST `db_pre_request` + `v_path` capture):** Verify `ALTER ROLE authenticator SET pgrst.db_pre_request = 'cutover_ops.rest_write_gate'` succeeds and takes effect after `NOTIFY pgrst, 'reload config'`. Also record the **literal `current_setting('request.path', true)` string** observed on staging (`PostgREST 14.18` vs prod `12.2.12`) for `/rest/v1/rpc/record_ticket_share_attachment_access` (e.g., via `postgres_logs` or a read-only rehearsal probe check), verifying normalized `v_path = ltrim(..., '/')` matches `'rpc/record_ticket_share_attachment_access'`.
    - **Pooled-connection pickup latency sweep:** Immediately after `NOTIFY pgrst, 'reload config'` (start `t = 0`), fire a burst of **`>= 15` concurrent authenticated `POST /rest/v1/service_tickets` requests** (exercising PostgREST's connection pool) at `t = +0s, +5s, +15s, +30s, +60s` (up to `120s` max). Record the exact elapsed seconds **`measured_pickup_latency_pause`** until **`15/15` (100%)** fail specifically with **HTTP `405`, `"code": "25006"`** (zero pass-throughs, zero generic `500`s).
-   - **Check R-1.B (L2b `supautils` + `CREATE TRIGGER ON storage.objects` outcome):** Record explicitly as a pinned verdict (`ACCEPTED` vs `REFUSED` + exact SQLSTATE/message) whether hosted `postgres` can execute `CREATE TRIGGER cutover_storage_write_gate BEFORE INSERT OR UPDATE OR DELETE ON storage.objects`.
+   - **Check R-1.B (L2b `supautils` + `CREATE TRIGGER ON storage.objects` outcome) — D-1 erratum: R-1 recorded this as ACCEPTED on staging** (trigger created and enforcing in closed mode). Re-record it in any later run: record explicitly as a pinned verdict (`ACCEPTED` vs `REFUSED` + exact SQLSTATE/message) whether hosted `postgres` can execute `CREATE TRIGGER cutover_storage_write_gate BEFORE INSERT OR UPDATE OR DELETE ON storage.objects`.
      - If **ACCEPTED**: L2b trigger blocks even `service_role` and `supabase_storage_admin` writes to `storage.objects` (`N6c` returns `25006`).
      - If **REFUSED**: record the exact SQLSTATE/message; W5 (`service_role` Storage) is closed in cutover by removing the Railway deployment T0→T4 (L4), verifying Edge Functions perform zero Storage writes, locking down `service_role` keys (L6), and auditing `storage.objects` + Railway HTTP logs T4→T6.
 3. Dashboard (staging): set "Allow new users to sign up" = **OFF** (L3); if any static S3 Access Keys exist (§0.3), revoke them or disable S3 protocol.
-4. Railway (`almona-slice0-staging` → `slice0-api`): remove/stop active deployment (L4), record UTC timestamp.
+4. Railway (`almona-slice0-staging` → `slice0-api`): remove/stop active deployment (L4), record UTC timestamp. **D-1 (A6/B5):** first record the staging writer inventory (every web/worker/beat process, deploy trigger, Redis wiring and scheduled work, direct DB connections; amendment §2.5) and the stopped-state evidence for each process; absence of traffic is not containment.
 
 ### 1.2 Multi-pillar quiescence check (`Q-a`, wait ≥5 min, `Q-b`)
 
@@ -218,19 +218,21 @@ Exercise the exact T3 → T4 sequence against **staging** targets (never product
 
 1. **T3 (Edge first):** Deploy `ticket-share-attachment` from frozen RC `fbced95d` to staging `apnmoevmvihfzcnttctx` (`supabase functions deploy ticket-share-attachment --project-ref apnmoevmvihfzcnttctx`, `--no-verify-jwt` matching `verify_jwt: false` in staging). Confirm function version incremented and `admin-users` untouched.
 2. **T4 pre-merge check:** Open both Supabase Dashboard GitHub Integration pages (`shfsebdncjnncqqnewfj` and `apnmoevmvihfzcnttctx`), reload (`Ctrl+R`), and confirm `Deploy to production = OFF`.
-3. **T4 deploy simulation (staging):** Redeploy `slice0-api` on `almona-slice0-staging` (using/recording deployment ID without mutating prod or `main`) and verify/redeploy staging frontend `almona-slice0` (leaving `main` and `release/first-pilot-rc` untouched). Wait for both READY and `GET https://slice0-api-staging.up.railway.app/health` = HTTP `200`.
-4. **Post-T4 closed-gate verification (`Q-g`):** Run Appendix B **before** enabling `'smoke'` mode. Confirm `Q-g = Q-f` across all 4 pillars, proving the newly started backend and frontend produced zero business writes while the gate remained `'closed'`.
+3. **T4 deploy simulation (staging) — D-1: Vercel only.** Verify/redeploy staging frontend `almona-slice0` (leaving `main` and `release/first-pilot-rc` untouched) and wait for READY. **Do not redeploy or start `slice0-api` here:** it stays stopped (L4) through the Storage smoke and is restored only at RO-2 (§5A). Re-run `N5` (non-200).
+4. **Post-T4 closed-gate verification (`Q-g`, Vercel only):** Run Appendix B **before** enabling `'smoke'` mode. Confirm `Q-g = Q-f` across all 4 pillars, proving the newly deployed frontend produced zero business writes while the gate remained `'closed'` and the backend stayed stopped.
 
 ---
 
 ## 5. Phase R-5 — Smoke-user exception (`mode = 'smoke'`) & non-bypass proofs
 
+**D-1 — SR-open (amendment §2.3).** Step 1 below (populate the allow-list, set smoke mode) is performed **inside** this order as SR-2/SR-4, not separately. In order, on staging with `slice0-api` still stopped: **SR-1** freshly re-read the staging S3 posture (`s3Protocol.enabled`, static key count `0`; pin it, equal to the T0 value); **SR-2** confirm `smoke_allowlist` equals the roster below; **SR-3** snapshot all `storage.objects` rows with `created_at < t_SR-open` (all columns, per-row and whole hash) and take **Q-s** (must equal `Q-g`); **SR-4** `mode = 'smoke'`; **SR-5** `DROP TRIGGER cutover_storage_write_gate ON storage.objects`, record `t_SR-open`, confirm `storage_gate_trigger = 0` and `storage_gate_policies = 3`; **SR-6** with L2b absent, re-run `X-1`, `X-2`, `X-5`, `O-2`, **SR-6a** a non-allow-listed S3 session-token `PutObject` + `CreateMultipartUpload` (denial from RLS if S3 enabled; if disabled, record the disabled-endpoint response and state that L2a was not exercised for S3), and **SR-6b** a non-allow-listed TUS create (denial with `0` rows, or proof that TUS is unavailable, or the separate control; otherwise record an explicit coverage limitation). Each denial needs its specific enforcement code and `0` delta in `storage.objects` (and `storage.s3_multipart_uploads`). Then the cases in amendment §2.9 item 1 (`U-1`…`F-2`, Edge `U-3`, the `service_role` canary and its detective query).
+
 1. Populate `cutover_ops.smoke_allowlist` with designated staging smoke UUIDs (`STG-CUST-1`, `STG-CUST-2`, `STG-SUPPORT-1`, `STG-TECH-1`, `STG-TECH-2`, `STG-ADMIN-1`) and execute Appendix A **SMOKE** (`mode = 'smoke'`).
-2. Run **S1–S12** using `REHEARSAL-` prefixed staging tickets/machines, including explicit **`v_path` verification in S5**: confirm `ticket-share-attachment` calls `POST /rpc/record_ticket_share_attachment_access` as `service_role`, record the exact `current_setting('request.path', true)` value observed on PostgREST (`14.18`), and confirm a 60s signed URL is returned while L1 is in `'smoke'` mode.
+2. Run **S1a** (frontend) and **S2–S12** (D-1: `S1b`, Railway `/health` on the new start command, moves to RO-3 in §5A because `slice0-api` is stopped through the smoke) using `REHEARSAL-` prefixed staging tickets/machines, including explicit **`v_path` verification in S5**: confirm `ticket-share-attachment` calls `POST /rpc/record_ticket_share_attachment_access` as `service_role`, record the exact `current_setting('request.path', true)` value observed on PostgREST (`14.18`), and confirm a 60s signed URL is returned while L1 is in `'smoke'` mode.
 3. Run the **mandatory 6-part Non-Bypass Matrix (`SB-1`–`SB-6`)**:
    - **SB-1 (Tenant isolation):** `STG-CUST-1` (allow-listed) tries `SELECT`/`UPDATE` on `STG-CUST-2`'s ticket → 0 rows / RLS denied.
    - **SB-2 (Governance triggers):** `STG-CUST-1` & `STG-TECH-1` (allow-listed) try direct `PATCH /rest/v1/service_tickets` on `status`/`assigned_to`/`priority` → rejected by `enforce_governed_ticket_columns`.
-   - **SB-3 (Role escalation):** `STG-CUST-1` (allow-listed) tries `PATCH /rest/v1/profiles` setting `role = 'admin'` → rejected by `protect_profile_privileges`.
+   - **SB-3 (Role escalation):** `STG-CUST-1` (allow-listed) tries `PATCH /rest/v1/profiles` setting `role = 'admin'` → **D-1 (A7): accept either** RLS (`200` with `[]`; staging `public.profiles` has no `UPDATE` policy for `authenticated`) **or** rejection by `protect_profile_privileges`; in both cases the role is **independently confirmed unchanged** by a separate read before and after. Record which mechanism fired.
    - **SB-4 (Unassigned tech & internal notes):** `STG-TECH-2` (allow-listed, unassigned) tries reading/inserting `internal_note` on `STG-TECH-1`'s ticket → denied.
    - **SB-5 (Storage permissive RLS):** `STG-CUST-1` (allow-listed) tries uploading into `STG-CUST-2`'s ticket folder or unauthorized `machine-photos` path → denied by permissive bucket policy (`cutover_write_gate_*` is `AS RESTRICTIVE`).
    - **SB-6 (Unrelated controls stay closed):**
@@ -238,6 +240,25 @@ Exercise the exact T3 → T4 sequence against **staging** targets (never product
      - Allow-listed `STG-ADMIN-1` calls `admin-users` (`change-role`) → **HTTP `503`** (paired with Postgres `25006` log) **and** direct `service_role` `POST /rest/v1/rpc/govern_ticket_assign` → **HTTP `405` `25006`** (proves `service_role` is blocked outside normalized `rpc/record_ticket_share_attachment_access`).
      - `POST /auth/v1/signup` → rejected (L3 still OFF).
      - `service_coverage_scheduler_settings.enabled` = `false`, retained staging `execution_actor_id = 'b5000000-a611-4000-8000-00000000a611'` unchanged (or `IS NULL` on prod/Track A), `service_coverage_generation_runs` untouched (L5/S12).
+
+---
+
+## 5A. Phase R-5A — SR-close, reopening validation and staging candidate boot (Amendment D-1; A4, A8, B1, B2, B4, B6)
+
+Runs after R-5's smoke and before R-6, with `slice0-api` still stopped.
+
+**SR-close.** (1) Detective query: `storage.objects` rows with `created_at`/`updated_at ≥ t_SR-open` whose `owner_id` is `NULL` or outside the allow-list, plus `storage_logs` writes/deletes against the observer ledger; a hit other than the deliberate canary is a FAIL. (2) Full pre-existing-row comparison against the SR-3 snapshot, with reads, listing and signing performed on pre-existing objects in between; record **exactly which columns changed for which operation** (this fixes the permitted access-metadata table; until then the permitted set is empty and any change fails). (3) **Share revocation:** every `REHEARSAL-` share is revoked through the application's own path and the replay attempt is refused (ledger the refusal and any event row it writes). (4) **Object cleanup:** `machine-photos` objects removed by their allow-listed owner; `ticket-attachments` objects removed by one ledgered release-owner `service_role` `DELETE`; afterwards `storage.objects` equals the SR-3 snapshot. (5) **Evidence ledger:** append-only rows (`ticket_share_access_events`, `service_workflow_audit`, any `admin_audit_log`) are listed by ID with a canonical-row SHA-256, labelled `REHEARSAL-`, **retained** and excluded from "exact cleanup equals baseline", which becomes **baseline plus enumerated retained evidence rows**. No secrets, JWTs, passwords or signed-URL tokens in any record.
+
+**Reopening validation.** In order:
+
+1. **RO-1:** re-create L2b with the Appendix A `CREATE TRIGGER` statement; `UPDATE cutover_ops.write_gate SET mode = 'closed', changed_at = now();`; re-run `N3`, `N3b`, `N6c` (refused `25006`, `0` writes); take **Q-h0** (`storage_gate_trigger = 1`, `gate_mode = 'closed'`); repeat the pre-existing-row comparison.
+2. **RO-2 — actual staging candidate boot (B2).** Deploy to `slice0-api` the **actual RC backend built from `fbced95d`**. Record the new deployment ID, the build commit SHA and `SUCCESS`; start a timer for `D_cand`. The mechanism used to point `slice0-api` at `fbced95d` (and to return its source linkage afterwards) is recorded.
+3. **RO-3 — `S1b`:** `GET https://slice0-api-staging.up.railway.app/health` and **one representative read-only backend endpoint** (chosen and recorded here for the production sheet). Record the **full per-check `/health` table** and compare it with the baseline in amendment N-2 (`redis` degraded, `railway_services` unhealthy, others healthy as of 2026-12-03T15:14:44Z). **Observed results are recorded as found; a failing or worse-than-baseline check is a finding to be dispositioned (fix or named per-check waiver), never silently waived or passed because the baseline was already degraded.**
+4. **RO-4:** soak (not less than 5 minutes; record the interval), take **Q-h**, review `postgres_logs` and Railway logs from RO-2 for `25006` rejections; every rejection must be explained by recorded probes. Q-h must equal Q-h0 on pillars 2–4 and the pre-existing rows must be unchanged except the characterized columns.
+5. **Baseline restoration (rehearsal-only step; also the failure-path rehearsal).** Redeploy the recorded baseline deployment (`64673eff-c8aa-46a6-ad15-48a5f6cf754c` unless re-recorded), wait for `SUCCESS`, re-run `/health` and record `D_fb`. **Redeploying the old build is not candidate verification:** RO-2/RO-3 count only from the candidate's own deployment ID, SHA, health and endpoint results.
+6. Then proceed to R-6 (`R2`), with L1, L2a and L2b still installed until R-6 step 3.
+
+Outputs for the Decision Sheet: `D_cand`, `D_fb`, `D_soak`, `D_L2b` (so P-6 can be computed; **none is estimated in the docs**), the permitted access-metadata table, the representative endpoint, the observed health table, and the SR-6a/SR-6b outcomes or recorded coverage limitations.
 
 ---
 
@@ -250,7 +271,7 @@ Execute Decision Sheet **Appendix A (`RESUME`)** in strict sequence on staging:
 3. Drop `cutover_storage_write_gate` trigger (if Check R-1.B installed it) and all three `cutover_write_gate_*` policies on `storage.objects`; verify a non-allow-listed staging account uploads `REHEARSAL-R2.txt` → HTTP `200`.
 4. Restore staging Auth signup setting (and S3 protocol state if changed in §1.1) to its exact T-1 value and verify signup behaves as before.
 5. `DROP SCHEMA cutover_ops CASCADE;` (strictly **after** steps 1–3 pass).
-6. **Restore & verify `slice0-api` on Railway (`almona-slice0-staging`):**
+6. **Restore & verify `slice0-api` on Railway (`almona-slice0-staging`)** (D-1: normally already done by R-5A step 5; here it is the final confirmation, and the unconditional restore if R-5A was not reached):
    - Ensure `slice0-api` (`8f059e1f-6de9-43ba-a44a-d8e73bb67276`) is running the recorded pre-rehearsal deployment ID (e.g. `64673eff-c8aa-46a6-ad15-48a5f6cf754c` — redeploy that ID if R-4 deployed a test build or if recovering from pause), wait for status `SUCCESS`, run `GET https://slice0-api-staging.up.railway.app/health`, and record **HTTP `200`** with `database: healthy` and `external_services.supabase: healthy`.
 7. Post-resumption DB hygiene query (`0` everywhere expected):
    ```sql
@@ -261,7 +282,7 @@ Execute Decision Sheet **Appendix A (`RESUME`)** in strict sequence on staging:
           (SELECT count(*) FROM pg_db_role_setting s JOIN pg_roles r ON r.oid = s.setrole
             WHERE r.rolname = 'authenticator' AND array_to_string(s.setconfig, ',') LIKE '%cutover_ops%') AS leftover_role_cfg;
    ```
-8. Clean up only `REHEARSAL-*` test rows/objects on staging, **preserve all retained `SLICE0-*` fixtures** per runbook §5, verify disposable P-4 project deletion (§2.3), record `R_p4_measured` / `measured_pickup_latency_*` / `v_path` / Check R-1.B outcome in Decision Sheet §4.1 & §9, and return the signed rehearsal record to Spark for final G-7 clearance.
+8. Clean up only `REHEARSAL-*` test rows/objects on staging (D-1: immutable append-only evidence rows are **retained and listed by ID**, not deleted; the cleanup comparison is "baseline plus enumerated retained evidence rows"), **preserve all retained `SLICE0-*` fixtures** per runbook §5, verify disposable P-4 project deletion (§2.3), record `R_p4_measured` / `measured_pickup_latency_*` / `v_path` / Check R-1.B outcome in Decision Sheet §4.1 & §9, and return the signed rehearsal record to Spark for final G-7 clearance.
 
 ### 6.1 Failure-exit handling (mandatory if R-1..R-5 aborts early)
 
@@ -269,5 +290,5 @@ If **any** check in Phases R-1 through R-5 fails or triggers an abort before Pha
 1. **Do NOT reset staging `apnmoevmvihfzcnttctx` and do NOT touch `SLICE0-*` fixtures.**
 2. **Reverse DB gate cleanly (if installed):** run R-6 steps 1 → 2 (`RESET` + verify unblocked across pooled connections) → 3 (drop trigger/policies) → 5 (`DROP SCHEMA cutover_ops CASCADE`) → 7 (confirm `0` leftovers in DB).
 3. **Restore staging Auth & S3 toggles:** revert Dashboard Auth signup toggle (and S3 protocol setting if modified) to the recorded T-1 baseline.
-4. **Restore `slice0-api` unconditionally:** if `slice0-api` (`8f059e1f-6de9-43ba-a44a-d8e73bb67276`) was stopped at R-1.1 step 4 or altered in R-4, trigger Railway `redeploy` on the T-1 recorded deployment ID (`64673eff-c8aa-46a6-ad15-48a5f6cf754c`), wait for `SUCCESS`, and verify `GET https://slice0-api-staging.up.railway.app/health` returns **HTTP `200`**. If `slice0-api` fails healthcheck after redeploy, keep a staging incident open, capture Railway deploy/runtime logs, and escalate before ending the session.
+4. **Restore `slice0-api` unconditionally:** if `slice0-api` (`8f059e1f-6de9-43ba-a44a-d8e73bb67276`) was stopped at R-1.1 step 4 or altered in R-4 or R-5A (candidate boot), trigger Railway `redeploy` on the T-1 recorded deployment ID (`64673eff-c8aa-46a6-ad15-48a5f6cf754c`), wait for `SUCCESS`, and verify `GET https://slice0-api-staging.up.railway.app/health` returns **HTTP `200`**. If `slice0-api` fails healthcheck after redeploy, keep a staging incident open, capture Railway deploy/runtime logs, and escalate before ending the session.
 5. **Disposable target & credential hygiene:** delete `<p4_disposable_ref>` if provisioned in R-2 (§2.3), delete temporary DPAPI credentials, clean up only `REHEARSAL-*` staging rows/objects, and log `REHEARSAL_ABORTED` with the failed step, observed HTTP/SQLSTATE codes, and verified clean-exit evidence.
