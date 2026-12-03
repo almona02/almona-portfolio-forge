@@ -1,6 +1,6 @@
 # First-Pilot Cutover — Proposed Appendix A.1: Storage Finalization in `smoke` Mode
 
-**Status: A.1 ACCEPTED FOR THE BOUNDED STAGING RECHECK ONLY (§8). NOT ADOPTED into Appendix A; NOT production adoption; NOT merge approval.** Appendix A of [`FIRST_PILOT_CUTOVER_DECISION_SHEET.md`](./FIRST_PILOT_CUTOVER_DECISION_SHEET.md) is unchanged. PR #160 stays draft.
+**Status: A.1 FAILED the bounded staging Layer-2 recheck (2026-12-03; §9). It is NOT adoptable and stays on record as failed.** It was accepted for that recheck only (§8); NOT adopted into Appendix A; NOT production adoption; NOT merge approval. Next step is a decision, not a retry: [`FIRST_PILOT_CUTOVER_STORAGE_SMOKE_DECISION_AMENDMENT.md`](./FIRST_PILOT_CUTOVER_STORAGE_SMOKE_DECISION_AMENDMENT.md). Appendix A of [`FIRST_PILOT_CUTOVER_DECISION_SHEET.md`](./FIRST_PILOT_CUTOVER_DECISION_SHEET.md) is unchanged. PR #160 stays draft.
 
 **Correction commit: `df7c49d3`** (`docs(service): propose Appendix A.1 storage finalization correction`) — the A.1 SQL accepted for the recheck is the fenced SQL block in §3.1 at that commit. Later commits on this branch change prose only; the A.1 block must stay byte-identical to `df7c49d3`. The four commits below it (`3aedc306`, `1e59d2d3`, `15c9cf62`, `a9c00b3c`) are earlier cutover-review documents carried as review context; no history was rewritten.
 
@@ -244,3 +244,17 @@ A.1 adds nothing that survives `RESUME`:
 **Stop rule:** if A.1 fails any case, the run is **not** retried with a wider rule. No exemption is broadened, F1–F7 are not relaxed, and the result is reported as a failure of A.1.
 
 **Out of scope:** full R-1 repeat, new Appendix B `Q` pair, `L3` (signups) or `L4` (Railway) cycle, S3 protocol toggle, `P-4`, any production change, merge, or un-drafting PR #160.
+
+## 9. Result of the bounded recheck: A.1 FAILED
+
+Run on staging `apnmoevmvihfzcnttctx`, 2026-12-03, under the stop rule above (nothing widened, F1–F7 unchanged, staging restored exactly).
+
+| Case group | Result |
+|---|---|
+| Install, closed-mode `N3` / `N6c` / `N8a` | pass |
+| Allow-listed upload, upsert, overwrite (`U-1`, `U-4`, `O-1`) | **fail**: `400 / 503 DatabaseReadOnly` |
+| Unauthorized, cross-tenant, `service_role`, anon, direct SQL, pre-PAUSE token (`X-1`…`X-7`) | pass |
+| `D-1`, `F-1`, `F-2`, `M-1`; `O-2`, `O-3`, `D-2`, `D-3` | not executed / invalid as proof (precondition object never created) |
+| Signed URL | bytes equal and refusal after expiry shown on a pre-existing object only; the specified `U-3` through the Edge Function is **not** proven |
+
+**Actual finalization claim shape (sanitized `DETAIL`):** `op=INSERT session_user=supabase_storage_admin current_user=postgres claims_role=service_role sub_present=f`. F5 refuses `service_role`, so Storage's own finalization is refused. A direct `service_role` upload presents the same `DETAIL`; a claims/session-based trigger cannot separate them. Analysis and the decision request: [`FIRST_PILOT_CUTOVER_STORAGE_SMOKE_DECISION_AMENDMENT.md`](./FIRST_PILOT_CUTOVER_STORAGE_SMOKE_DECISION_AMENDMENT.md). No retry with a wider rule is authorized.
