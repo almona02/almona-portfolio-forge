@@ -1,6 +1,8 @@
 # First-Pilot Cutover — Decision Amendment D-1: Storage Smoke Under `R1-F1`
 
-**Status: DECISION REQUESTED. Nothing here is adopted, executed, or authorized.** No staging run until a decision is recorded. No production change, merge, or permission relaxation. PR #160 stays draft. Appendix A and Appendix A.1 are unchanged; **A.1 is recorded as FAILED** (§1).
+**Status: Option P is RECORDED AS THE PREFERRED CUTOVER DESIGN, PENDING SPARK REVIEW. It is NOT authorized for execution.** Nothing here is adopted into the Decision Sheet or Appendix A, and no staging run, production change, merge, or permission relaxation follows from it. PR #160 stays draft. Appendix A and Appendix A.1 are unchanged; **A.1 stays recorded as FAILED** (§1) and **A.2 stays parked** (§3).
+
+**Terms used below.** *Ordinary users* are `anon` and `authenticated` callers, constrained by RLS and the allow-list. *Privileged writers* are everything that bypasses RLS or runs with service credentials: `service_role` holders (Railway `almona-portfolio-forge`, any script or person holding the service key), S3 static access keys, Edge Functions using the service key, and direct `postgres` SQL. The allow-list constrains ordinary users only; it never applies to privileged writers.
 
 **Scope.** One question only: how does the first-pilot cutover prove a real Storage upload in smoke while L2b (the `storage.objects` trigger) cannot distinguish Storage's finalization write from a service-role write? Not a release review and not new architecture.
 
@@ -28,42 +30,60 @@ A direct `service_role` Storage upload (X-3) produced the same `DETAIL`. The cal
 
 Consequence: by session and claims, Storage's finalization and a service-key write are **indistinguishable**. The only information that differs at the final statement is `owner_id`.
 
-**R-1 erratum 3 (signed download failure) has a likely cause independent of the gate.** The seeded object `ticket-attachments/a2000000-…/pub.jpg` has a `storage.objects` row but no backing bytes (`NoSuchKey`, `404` body of 98 bytes); the R-1 failure body was also 98 bytes. A signed-URL download proven on a *different* pre-existing object (`live-pub.bin`, 35 bytes, SHA-256 equal) succeeded within 60 s and was refused at 66 s. The specified `U-3` (new upload, via the Edge Function) remains unproven.
+**R-1 erratum 3 (signed download failure) stays as recorded: it FAILED.** Hypothesis, not a finding: the seeded object `ticket-attachments/a2000000-…/pub.jpg` has a `storage.objects` row but may have no backing bytes. In the recheck, an authenticated download of that object returned `NoSuchKey` (`404` body, 98 bytes), and the R-1 failure body was also 98 bytes, which is consistent with that explanation but does not establish it (R-1's object identity and request were not re-captured). A signed-URL download on a *different* pre-existing object (`live-pub.bin`, 35 bytes, SHA-256 equal) succeeded within 60 s and was refused at 66 s; that is **not** a replacement PASS for R-1 `S5b` and **not** the specified `U-3`. `U-3` (new upload, via the Edge Function) is unproven.
 
-## 2. Option P (preferred, operational): L2b closed through backup and migrations; controlled Storage reopening for the smoke upload
+## 2. Option P (preferred design, pending Spark review): L2b closed through backup and migrations; controlled Storage reopening for the smoke upload
 
-**Sequence (changes only the lifecycle of the existing L2b trigger; no new SQL, no change to F1–F7, A.1 not used):**
+### 2.1 Phase order (explicit)
 
-| Phase | L1 REST gate | L2a policies | L2b trigger | Storage writes |
-|---|---|---|---|---|
-| T0 → T4 (pause, T1 recovery set, migrations) | closed | installed | **installed, `closed`** | none, including `service_role` (DB-enforced; evidenced in R-1 and the A.1 recheck: N3, N3b, N6c, N8a) |
-| T5 start, after GO-4: **SR-open** (Storage reopening) | `smoke` | installed | **dropped** (`DROP TRIGGER cutover_storage_write_gate ON storage.objects`) | allow-listed users only, enforced by L2a; `service_role` **not** DB-enforced (see below) |
-| T5 end (S1–S12, SB-1…SB-6 pass or fail) | per §2.4 | per §2.4 | absent (RESUME drop is `IF EXISTS`) | per R2 |
-| Re-close on any smoke failure | `closed` | installed | re-`CREATE TRIGGER` (same statement as PAUSE) | none |
+Privileged Storage writers, above all Railway `almona-portfolio-forge`, **stay stopped from T0 through the end of the Storage smoke (T5)**. They are restored only at the approved reopening point (§2.2). Nothing restores them earlier, including a successful T4 build.
 
-**Independent controls during SR-open, and what each actually enforces.**
+| Phase | L1 REST gate | L2a policies | L2b trigger | Railway `almona-portfolio-forge` and other privileged writers | Storage writes permitted |
+|---|---|---|---|---|---|
+| T0 → T4 (pause, T1 recovery set, migrations, edge, Vercel app) | closed | installed | **installed, `closed`** | **stopped** (L4); service key under L6 custody | none by anyone; DB-enforced against privileged writers too (R-1 and the A.1 recheck: N3, N3b, N6c, N8a) |
+| **SR-open + T5 smoke** (starts after GO-4) | `smoke` | installed | **dropped** (`DROP TRIGGER cutover_storage_write_gate ON storage.objects`) | **still stopped**; not DB-enforced, see §2.3 | **Ordinary users:** only allow-listed ones, enforced by L2a. **Privileged writers:** none permitted; held off by L4, L6 and the inventory, and audited, not blocked by the DB. One ledgered release-owner exception for smoke-object cleanup (§2.4). |
+| **Approved reopening point:** GO-5 signed, then R2 steps 1–3 (REST gate reset and pickup verified; Storage gate policies dropped and a non-smoke Storage upload verified) | reset | dropped | absent | **restored here and only here**: Railway redeploy starts (§2.2) | all, per the normal open state |
+| T6 monitoring | open | gone | gone | running; `S1b` and a backend Q-reading | all |
+| Re-close on any smoke failure | `closed` | installed | re-`CREATE TRIGGER` (same statement as PAUSE) | **still stopped** | none |
+
+### 2.2 Reconciliation with the earlier T4 backend redeploy order
+
+The Decision Sheet currently restores Railway at **T4** (§6 item 3.4: "Wait for Railway rebuild/startup (ending L4)"; §5 T4 row and **GO-4**: "Railway `/health` 200"; **Q-g** taken after the Railway/Vercel deploy; W5/W7: Railway "recreated only by T4 merge"). That order puts a running privileged Storage writer in front of the T5 smoke, which is incompatible with Option P. Under Option P:
+
+1. **T4 deploys Vercel only.** Railway is not redeployed or started at T4. `Q-g` is read after the Vercel deploy and must still equal `Q-f`.
+2. **GO-4 loses its Railway clause** (`/health` 200 and the new Railway deployment ID) and keeps: Vercel READY, new Vercel ID, toggle re-read OFF, `Q-g = Q-f`.
+3. **Railway restoration moves to the approved reopening point:** after GO-5 and after R2 steps 1–3 have passed (the Storage verification in step 3 is what makes a privileged Storage writer safe to restore). The new Railway deployment is started there, its ID recorded, `/health` required `200`, and a backend Q-reading (`Q-h`) must show no unexplained writes before the window closes. (Whether it falls before or after R2 step 5, `DROP SCHEMA cutover_ops`, is for the reviewer to fix; this amendment only fixes that it is after step 3.)
+4. **Smoke `S1` splits.** `S1a` (frontend loads) stays in T5. `S1b` (Railway `/health` 200 on the new start command) runs at the reopening point, not in T5, because Railway is stopped through the smoke. Any other smoke or `SB-*` check that needs the backend must be listed by the reviewer; if there is one that cannot move, Option P does not hold for it.
+5. **Rollback ordering is already consistent.** T2 and T4 rollbacks in Decision Sheet §7 already run `R2` before the Railway redeploy of the T-1 ID. Option P adds only that Railway is never restored ahead of `R2` step 3 on any path, success or rollback.
+6. **New exposure to name:** the new backend is first started after the window is effectively open, so a bad Railway build is found at the reopening point, not at GO-4. Containment is the existing Railway redeploy of the T-1 deployment ID. Whether the new Vercel app works with the old Railway deployment is **not established** here and is a reviewer question; whether Railway can build without starting is **unverified**.
+
+Decision Sheet edits needed if approved (not made now): §2.1 W5 and W7, §2.4 (R2 gains the Railway restoration step), §2.3 (`Q-g`, new `Q-h`), §5 (T4 and T6 rows, `GO-4`, `S1`), §6 item 3, §7 (T4 and T6 rows), §2.1 W3 and the L2b description, and the rehearsal package's post-T4 `Q-g` verification step.
+
+### 2.3 Independent controls during SR-open and what each actually enforces
 
 | Writer | Control | Enforcement | Status |
 |---|---|---|---|
-| `anon` / `authenticated`, not allow-listed (HTTP, TUS, S3 session-token) | **L2a** `AS RESTRICTIVE` policies, evaluated by Storage's caller-claim probe before every row write (`uploader.ts:281`; the pre-upload probe runs the same check) | DB-enforced | **Not yet proven with the trigger absent.** R-1 and the recheck always had L2b installed; the Layer-2 cases X-1, X-2, X-5 and O-2 must be re-run with L2b dropped. Until then this is a source-based expectation, not evidence. |
-| S3 static access keys (bypass `storage.objects` RLS) | `s3Protocol.enabled = false` **or** 0 access keys, proven immediately before SR-open (Decision Sheet §1.4, T-1.10) | control-plane, not DB | hard precondition; L2b previously also covered this |
-| `service_role` via Storage API (`python_backend`, any holder of the service key) | **L4** (Railway stopped), **Edge-function inventory** (only `ticket-share-attachment` touches Storage and only calls `createSignedUrl`; `admin-users` does not), **L6** (key custody) | operational, **not DB-enforced** | residual risk during SR-open |
-| `service_role`, detective | After S1–S12 and before R2: list `storage.objects` rows with `created_at`/`updated_at ≥ t_SR-open` whose `owner_id` is `NULL` or not in `smoke_allowlist`, and compare the pre-existing object-id fingerprint plus `storage_logs` write/delete requests to the observer ledger | detects, does not prevent | required for GO-5; any hit is a binding FAIL |
-| Direct SQL (`postgres`) | release owner only | process | unchanged |
+| **Ordinary users** (`anon`, `authenticated`) not on the allow-list (HTTP, TUS, S3 session-token) | **L2a** `AS RESTRICTIVE` policies, evaluated by Storage's caller-claim probe before every row write (`uploader.ts:281`; the pre-upload probe runs the same check) | DB-enforced | **Not yet proven with the trigger absent.** R-1 and the recheck always had L2b installed; X-1, X-2, X-5 and O-2 must be re-run with L2b dropped. Until then it is a source-based expectation, not evidence. |
+| **Privileged:** S3 static access keys (bypass `storage.objects` RLS) | `s3Protocol.enabled = false` **or** 0 access keys, proven immediately before SR-open (Decision Sheet §1.4, T-1.10) | control-plane, not DB | hard precondition; L2b previously also covered this |
+| **Privileged:** `service_role` via Storage API (`python_backend` `scan_profile` and `report_tasks`, any holder of the service key) | **L4** (Railway stopped through T5, §2.1), **Edge-function inventory** (only `ticket-share-attachment` touches Storage, and only `createSignedUrl`; `admin-users` does not), **L6** (key custody) | operational, **not DB-enforced** | residual risk during SR-open |
+| **Privileged**, detective | After S1–S12 and before the reopening point: list `storage.objects` rows with `created_at`/`updated_at ≥ t_SR-open` whose `owner_id` is `NULL` or not in `smoke_allowlist`, and compare the pre-existing object-id fingerprint plus `storage_logs` write/delete requests to the observer ledger | detects, does not prevent | required for GO-5; any hit is a binding FAIL |
+| **Privileged:** direct SQL (`postgres`) | release owner only | process | unchanged |
 
-**Claim allowed under Option P.** During T0→T4 all Storage writes, including service-role writes, are blocked by the DB. During SR-open, anon/authenticated non-smoke writes are blocked by L2a (once proven, above); **service-role writers are controlled by L4/L6/inventory and audited, not blocked by the DB.** Allow-list isolation is **not** claimed for service-role writers.
+**Claim allowed under Option P.** During T0→T4 all Storage writes, privileged ones included, are blocked by the DB. During SR-open, **ordinary users** outside the allow-list are blocked by L2a (once proven, above). **Privileged writers are kept stopped by L4/L6 and the inventory and are audited; the DB does not block them.** Allow-list isolation is claimed for ordinary users only, and only after the L2a-alone proof; it is **not** claimed for privileged writers.
 
-**Rollback and data-consistency consequences.**
+### 2.4 Rollback and data-consistency consequences
 
 1. **Recovery set stays valid.** Storage is DB-closed at T1 (Decision Sheet §4 steps 3-5), so the `storage.objects` ↔ Storage consistency check and Q-c/Q-d are taken in a frozen state. SR-open starts after migrations, so no backup is taken across it.
 2. **Divergence after SR-open is bounded to smoke objects.** Every smoke object is named `PILOT-…` and recorded by the observer in a ledger (bucket, path, version, SHA-256). A DB restore from the T1 set removes the rows; backing bytes remain unreachable orphans and are recorded in the rollback record (file-byte recovery is the existing Decision Sheet scope bound).
-3. **Cleanup needs a ledgered exception.** `ticket-attachments` has no user `DELETE` policy, so the S4a object can only be removed by a release-owner `service_role` Storage `DELETE` inside the SR-open window, before re-close or R2. That one call is a recorded exception to L6, not a silent one. `machine-photos` smoke objects are removed by their allow-listed owner.
+3. **Cleanup needs a ledgered exception.** `ticket-attachments` has no user `DELETE` policy, so the S4a object can only be removed by a release-owner `service_role` Storage `DELETE` inside the SR-open window, before re-close or the reopening point. That one call is a recorded exception to L6, not a silent one. `machine-photos` smoke objects are removed by their allow-listed owner.
 4. **Re-close is idempotent** (re-create the trigger in `closed`). Delete or ledger any smoke objects **before** re-closing, because in closed mode deletes are refused.
 5. **Failed upload leaves no row:** observed in the recheck (`ObjectAdminDelete … COMPLETED`, 0 rows, 0 multipart).
-6. **Time bound.** SR-open lasts only T5 (W+85 → W+125) and ends by `T_rollback_latest` per Decision Sheet §4.1.
-7. **Share/ticket evidence rows from the Edge path persist** and are not deleted (§4, note N-1).
+6. **Time bound.** SR-open lasts only T5 (W+85 → W+125) and ends by `T_rollback_latest` per Decision Sheet §4.1. The backend restoration at the reopening point must also fit inside the window; its duration is unmeasured and is a P-3/P-4 measurement item.
+7. **Share/ticket evidence rows from the Edge path persist** and are not deleted (note N-1).
 
-**What Option P still has to prove on staging before adoption (one bounded rehearsal, not authorized by this amendment):** closed-mode N3/N6c/N8a (already passing); with L2b dropped: U-1, U-2, U-4, O-1…O-3, D-1…D-3, X-1, X-2, X-5, X-7, F-1, F-2, the Edge-function `U-3`, and one deliberate staging-only `service_role` canary upload showing the detective query catches it (`owner_id IS NULL`), then ledgered removal.
+### 2.5 What Option P still has to prove on staging before adoption
+
+One bounded rehearsal, **not authorized by this amendment**: closed-mode N3/N6c/N8a (already passing); with L2b dropped and the staging backend stopped: U-1, U-2, U-4, O-1…O-3, D-1…D-3, X-1, X-2, X-5, X-7, F-1, F-2, the Edge-function `U-3`, and one deliberate staging-only `service_role` canary upload showing the detective query catches it (`owner_id IS NULL`), then ledgered removal; then the reopening-point order (R2 steps 1–3, then backend restore, `S1b`, `Q-h`).
 
 ## 3. A.2 alternative: owner/allow-list-based finalization
 
@@ -86,15 +106,13 @@ Consequence: by session and claims, Storage's finalization and a service-key wri
 - `owner_id` separates them only because Storage v1.100.1 sets it from the verified `sub` and a service key has none. The trigger cannot verify that provenance: `owner_id` is a column the writing process chooses. The guarantee would therefore be a **conditional inference about hosted Storage internals**, pinned to one version that Supabase upgrades on its own schedule, plus secret custody.
 - Verification cost: new SQL, a Layer-1 extension, a Layer-2 rerun, review, and an explicit approval to relax F5. None is authorized.
 
-## 4. Recommendation
+## 4. Recommendation and disposition
 
-**Adopt Option P as the smallest defensible path.** It adds no SQL and relaxes no guard (F1–F7 and A.1 stay as recorded). It keeps the strong DB-level block exactly where backup and migrations need it, and it states plainly that during the short reopening phase service-role writers are controlled operationally and audited, not blocked. A.2 is **parked, not rejected**: it buys a DB-level service-role block during SR-open only by trusting unverifiable Storage internals, and it needs a full new review cycle.
+**Recorded: Option P is the preferred cutover design, pending Spark review. It is not authorized for execution** (no staging rehearsal, no production step, no Decision Sheet or Appendix A edit). It is the smallest defensible option: it adds no SQL and relaxes no guard (F1–F7 and A.1 stay as recorded). It keeps the DB-level block exactly where backup and migrations need it. It states plainly that during SR-open ordinary users are constrained by L2a (once proven) while privileged writers are kept stopped operationally and audited, not blocked by the DB. It requires one ordering change, the move of the Railway restoration from T4 to the approved reopening point (§2.2). A.2 is **parked, not rejected**: it would give a DB-level service-role block during SR-open only by trusting unverifiable Storage internals, and needs a full new review cycle.
 
-Decisions requested:
+Spark review should settle: (1) the exact reopening point for Railway restoration relative to R2 step 5; (2) whether any smoke or non-bypass check besides `S1b` needs the backend; (3) whether the new Vercel app works with the old Railway deployment if the backend restoration fails; (4) the release-health position in note N-2.
 
-1. Option P, A.2, or neither.
-2. If P: authorize one bounded staging rehearsal limited to §2 "must prove" (no production, no merge).
-3. Keep Appendix A unchanged until the P rehearsal passes; fold P into the Decision Sheet (§2.1 W3/W5, §2.4 R1) only afterward.
+Not yet requested or granted: authorization of the §2.5 staging rehearsal, and folding Option P into the Decision Sheet (§2.1 W3/W5/W7, §2.3, §2.4, §5, §6, §7). Both wait for the review outcome.
 
 ### Operational notes carried with this amendment
 

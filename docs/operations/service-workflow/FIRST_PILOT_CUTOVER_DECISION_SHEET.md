@@ -297,7 +297,7 @@ Names are intentionally blank; approver fills them before T-1. Release owner, ap
 
 ## Appendix A — Gate SQL (draft; staging rehearsal P-3 required; not executed)
 
-> **Known defect `R1-F1` (staging R-1):** as written, the L2b trigger below blocks Storage's internal post-upload row write in `smoke` mode, so every Storage upload fails there, including allow-listed users. Closed mode is unaffected. The proposed correction A.1 **FAILED** its bounded staging recheck ([`FIRST_PILOT_CUTOVER_STORAGE_FINALIZATION_PROPOSAL.md`](./FIRST_PILOT_CUTOVER_STORAGE_FINALIZATION_PROPOSAL.md) §9) and is not adopted. The open decision is in [`FIRST_PILOT_CUTOVER_STORAGE_SMOKE_DECISION_AMENDMENT.md`](./FIRST_PILOT_CUTOVER_STORAGE_SMOKE_DECISION_AMENDMENT.md); this Appendix is unchanged.
+> **Known defect `R1-F1` (staging R-1):** as written, the L2b trigger below blocks Storage's internal post-upload row write in `smoke` mode, so every Storage upload fails there, including allow-listed users. Closed mode is unaffected. The proposed correction A.1 **FAILED** its bounded staging recheck ([`FIRST_PILOT_CUTOVER_STORAGE_FINALIZATION_PROPOSAL.md`](./FIRST_PILOT_CUTOVER_STORAGE_FINALIZATION_PROPOSAL.md) §9) and is not adopted. Option P (L2b closed through backup/migrations, privileged writers including Railway kept stopped through the Storage smoke) is recorded as the preferred design **pending Spark review and not authorized for execution** in [`FIRST_PILOT_CUTOVER_STORAGE_SMOKE_DECISION_AMENDMENT.md`](./FIRST_PILOT_CUTOVER_STORAGE_SMOKE_DECISION_AMENDMENT.md); it would move the Railway redeploy now in §5/§6 (T4) to the reopening point. This Appendix and §5/§6 are unchanged.
 
 ```sql
 -- PAUSE (T0), release owner as postgres
