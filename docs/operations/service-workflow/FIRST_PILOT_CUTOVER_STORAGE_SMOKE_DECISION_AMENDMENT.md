@@ -282,13 +282,14 @@ Production, merge, un-drafting PR #160, new staging runs, `P-4`, S3 toggles, `L3
 |---|---|
 | Production-health disposition (`redis`, `railway_services`) | **OPEN.** Fix or named per-check waiver required before GO-0 (T-1.12); none recorded; none implied |
 | `D_cand`, `D_fb`, `D_T5R_worst`, window fit (**P-6**, **C-3**) | Durations measured on staging (§2.10); at W = 180 min the window does **not** fit (191.3 min technical, 196.6 min envelope, `R_total` floor 45 min unmeasured). **OPEN**; window-fit confirmation stays a subsequent gate |
-| **X-7 (signed-upload redemption)** | **FAIL, not relabeled.** Disposition proposed (`FIRST_PILOT_CUTOVER_X7_DISPOSITION.md`: SR-1c precondition, a non-DB control); awaits the approver. Verification needs its own staging authorization and a new key deposit |
+| **X-7 (signed-upload redemption)** | **FAIL, not relabeled.** Disposition proposed (`FIRST_PILOT_CUTOVER_X7_DISPOSITION.md`: SR-1c precondition, a non-DB control); awaits the approver. **Staging verification V-1…V-5 executed 2026-12-03** (X-7 disposition §5.1): `TTL_hosted = 7200 s`; expiry prevents redemption (V-4); both log sources see mints but `storage_logs` lost a row, so an empty result is not proof of completeness (limitation, not absorbed) |
 | **CB-1** (production Railway auto-start on merge) | **OPEN blocker.** Revised proposal for review in `FIRST_PILOT_CUTOVER_CB1_SUPPRESSION_PROPOSAL.md`; the watch-pattern proposal (§8.1) is not accepted; no execution requested |
 | New Vercel app and schema with the prior Railway deployment | Not established (§2.2 item 4); Spark's compatibility finding stands; the rehearsal did not test it |
 | Direct-backend ticket authorization on service-key paths | Caveat preserved: S1b and Q-h show health and absence of unexplained writes, not ticket authorization |
 | Railway start trigger on merge; build without start | Start trigger established by §7.2 (merge starts the backend); suppression is CB-1 (open). Build without start: not established |
 | Permitted access-metadata changes on pre-existing Storage rows | **Observed empty** in the rehearsal (§9.1): reads, listing and signing changed no row (SR-3 identical to SR-close) |
 | TUS and S3 session-token denial with L2b absent | **Observed (staging):** SR-6a S3 PutObject and CreateMultipartUpload `403`; SR-6b TUS create refused `403` (§9.1) |
+| **F-4** Appendix B `is_permitted_internal_ro` omits `postgres_exporter`'s idle `set statement_timeout` session | **OPEN, pre-GO-0 list** (Decision Sheet GO-0): reviewed Appendix B change or named waiver; not recorded |
 | T5R/GO-5R, rollback-table entries, Appendix A RO-1 `mode='closed'` | **Accepted as documentation** (approver, 2026-12-03); effective only if Option P is adopted |
 | A.1 | **FAILED**, unchanged. **A.2** parked, unchanged |
 
@@ -374,7 +375,7 @@ Authorization `3d90f090` (§7); candidate = frozen RC `fbced95d9ba1bc71a94963246
 | `service_role` canary during SR-open | Write **succeeded** (expected Option P limit, F-2); detective query caught it; ledgered cleanup removed it |
 | Pre-existing `storage.objects` rows | Unchanged; permitted-change set observed empty |
 | RO-1 `mode='closed'`, Q-h0 | PASS (`gate_mode='closed'`, trigger 1, policies 3) |
-| Candidate boot (RO-2 to RO-4) | RC `fbced95d` booted, deployment `5ae768ba`, `SUCCESS`; per-check health identical to baseline (`degraded` / `redis` degraded / `railway_services` unhealthy, **not** relabeled); Q-h clean |
+| Candidate boot (RO-2 to RO-4) | RC `fbced95d` booted, deployment `5ae768ba`, `SUCCESS`; per-check **statuses identical** to the baseline (overall `degraded`, `redis` degraded, `railway_services` unhealthy, **not** relabeled); volatile metrics (uptime, response times, host memory/CPU/disk, `last_check`) differ and are retained in the packet; the `redis` message text differs (F-6: "Redis URL is not configured" vs "Check degraded"); Q-h clean |
 | Restoration | Source config restored with no diff; baseline build `3f2e86d2` redeployed as `1022a30d`; S1b and Q-h re-passed |
 | R2 / R-6 teardown, credential retirement | PASS (Appendix A order; six fixture users logged out, passwords rotated; deposited key and secure files deleted; non-test users untouched) |
 
@@ -382,10 +383,10 @@ Authorization `3d90f090` (§7); candidate = frozen RC `fbced95d9ba1bc71a94963246
 
 | # | Finding | Disposition |
 |---|---|---|
-| F-1 | **X-7 FAIL:** a signed-upload token minted before PAUSE by a non-allow-listed user was redeemed during SR-open and wrote an object; neither L1 nor L2a covers redemption (and L2b is dropped at SR-open by design) | **OPEN.** `FIRST_PILOT_CUTOVER_X7_DISPOSITION.md`: cause is a design assumption; smallest correction SR-1c (no unexpired mint at SR-open), a non-DB control that narrows the claim; approver decision A/B/C requested; verification V-1 to V-5 needs its own authorization |
+| F-1 | **X-7 FAIL:** a signed-upload token minted before PAUSE by a non-allow-listed user was redeemed during SR-open and wrote an object; neither L1 nor L2a covers redemption (and L2b is dropped at SR-open by design) | **OPEN.** `FIRST_PILOT_CUTOVER_X7_DISPOSITION.md`: cause is a design assumption; smallest correction SR-1c (no unexpired mint at SR-open), a non-DB control that narrows the claim; approver decision A/B/C requested; verification V-1 to V-5 executed (disposition §5.1), which weakens A: log completeness is not established |
 | F-2 | Privileged `service_role` writes are not DB-enforced during SR-open | Documented Option P posture (§2.4); now measured; unchanged |
 | F-3 | CDN staleness on plain downloads | Recorded as a smoke-procedure note: byte comparisons after overwrite or delete must use a cache-bust or object `info`; not otherwise acted on |
-| F-4 | Appendix B `is_permitted_internal_ro` regex omits `postgres_exporter`'s idle `set statement_timeout` query | **Recorded, not waived.** Appendix B is unchanged; fix to be decided with the Spark review |
+| F-4 | Appendix B `is_permitted_internal_ro` regex omits `postgres_exporter`'s idle `set statement_timeout` query | **OPEN, on the pre-GO-0 list** (Decision Sheet T-1 / GO-0). Recorded, not waived; Appendix B is unchanged. Disposition: a reviewed Appendix B change or a named waiver |
 | F-5 | `can_read_ticket_attachment` needs a referencing non-internal message | Smoke order must create the message before the read check |
 | F-6 | `redis` health message text varied between captures; statuses and details identical | Cause not established; no status change |
 
@@ -393,4 +394,4 @@ Durations: §2.10 (P-6 computed, **OPEN**). Not run, by scope: S2–S12 and `SB-
 
 ### 9.3 Items that remain open
 
-X-7 disposition (approver); CB-1 (§8); P-6 and C-3 (§2.10); production-health disposition (N-2: `redis` degraded, `railway_services` unhealthy); `P-4`; Spark's compatibility finding on the prior backend; the direct-backend ticket-authorization caveat; Option P adoption itself. A.1 stays **FAILED** and A.2 **parked**. PR #160 stays draft; RC `fbced95d` stays frozen.
+X-7 disposition (approver); **F-4 exporter-gap disposition (pre-GO-0 list)**; CB-1 (§8); P-6 and C-3 (§2.10); production-health disposition (N-2: `redis` degraded, `railway_services` unhealthy); `P-4`; Spark's compatibility finding on the prior backend; the direct-backend ticket-authorization caveat; Option P adoption itself. A.1 stays **FAILED** and A.2 **parked**. PR #160 stays draft; RC `fbced95d` stays frozen.

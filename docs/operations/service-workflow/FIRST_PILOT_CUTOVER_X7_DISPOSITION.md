@@ -74,7 +74,7 @@ Choose one; nothing proceeds on this surface until chosen:
 - **B. Require a DB-enforced guard (Option 2)** and authorize a new design, review and Layer-2 rerun cycle. It will still leave owner-`NULL` tokens to Option 1's precondition.
 - **C. Decline both.** X-7 stays an open FAIL and the Option P Storage-smoke leg stays unadopted.
 
-## 5. Targeted verification (staging only; **not authorized**; needs its own authorization and a new key deposit, because the rehearsal key and fixture credentials were retired)
+## 5. Targeted verification (staging only; executed 2026-12-03, results in 5.1)
 
 For Option 1, none of these needs L1/L2 installed:
 
@@ -90,11 +90,25 @@ Optional, not required for correctness (the SR-1c window already spans T0 → SR
 
 **Effect on previously passing cases.** Option 1 adds no SQL, no trigger and no gate-state change: none of the recorded results (U-1, U-4, X-1, X-2, X-5, O-2, SR-6a, SR-6b, L-1, D-*, F-*, U-3, canary, SR-close, RO-1…RO-4, R2) is altered or needs a rerun. It adds a step (SR-1c) and an inventory line, and can add a wait if a mint exists. If Option 2 were chosen instead, every L2b-absent Storage case (U-1, U-4, O-1/O-1b, O-2, O-3, D-1…D-3, X-1, X-2, X-5, X-7, F-1, F-2, SR-6a/6b, canary), Q-h pillar 1's trigger count, the RO-1 reinstatement text, the R2 teardown and the Appendix A hash would need re-proof.
 
+### 5.1 Results (staging `apnmoevmvihfzcnttctx`, 2026-12-03; no gate installed, no `service_role` key, no replacement tokens)
+
+| # | Result |
+|---|---|
+| V-1 | **PASS.** `TTL_hosted = 7200 s` (`exp − iat` of two fresh tokens). The `60 s` Storage default is not in effect |
+| V-2 | **PASS with caveats.** Mint, valid redemption (`PUT 200`) and second mint appear in both sources. Rows arrive late (edge up to 254 s on the marker traffic; one real mint row 38 to 75 s), so `L_log` is adopted as `600 s`. **`storage_logs` permanently lost one of twelve marker rows** (still absent two hours later); `edge_logs` had all twelve |
+| V-3 | **PASS.** SR-1c returns both fresh mints in both sources. A read taken 20:15:55Z showed the sources disagreeing (each lacked one mint): under the SR-1c rule that is NO-GO, i.e. fail-closed was observed |
+| V-4 | **PASS.** Redemption 70 s after `exp`: `400 InvalidJWT "exp" claim timestamp check failed`; `0` rows in `storage.objects` |
+| V-5 | **Observation valid, completeness not supported.** Last mint in any source 20:15:48.74Z; clean-window time = last mint + 7200 + 600 s = **22:25:48.74Z (00:25:48 Cairo)**; query run 22:26:15Z over `[20:16:15Z, 22:26:15Z]` (= `t − TTL − L_log`) returned `0` in `edge_logs` and `0` in `storage_logs`; a liveness row (`PUT 400`, 22:16:59Z) is present in both. Mints before the window (14:51:23, 14:51:32, 16:17:15 from the rehearsal and A.1, and the two V mints) are outside it because they had **expired** (`exp` = mint + 7200 s), not because they were excluded by ID |
+
+**Limitation (not absorbed).** Because `storage_logs` demonstrably loses rows and the evidence for `edge_logs` completeness is 17 samples with no loss (an upper bound of about 18% at 95% confidence), "0 in both sources" is evidence, not proof, that no unexpired token exists. Independence of the two losses is not shown. The fail-closed rules (any hit or disagreement is NO-GO) are sound; the premise that the logs capture every mint is not established. Option 1 therefore remains a log-attested precondition with a named residual, and a found mint costs up to 2 h 10 min of waiting, which does not fit the 180-minute window (P-6). The approver should revisit A against B with this evidence. The historical X-7 FAIL (16:25:36Z) is unchanged.
+
+Cleanup: V-2 object deleted by its owner (info 404); `storage.objects` equals baseline (4 rows, md5 `2d779c35…`); fixture STG-CUST-2 sessions deleted, password rotated to an unrecorded value, old access/refresh tokens verified dead; temporary secret files deleted. Evidence (outside git): `optionp-followup/x7-verification/` (`X7_VERIFICATION_RESULT.md`, `MANIFEST_SHA256.txt`).
+
 ## 6. Residuals after Option 1
 
 - A holder of the project JWT secret can forge a token; L6 (key custody) is the control, not this step.
 - A signed-upload token minted by an allow-listed smoke user during SR-open is redeemable by any holder. The smoke does not use signed uploads; any mint is ledgered and the SR-close count must match.
-- The control depends on log completeness and on `TTL_hosted`; both are verified (V-1, V-2) before adoption and checked by the two-source agreement at SR-1c.
+- The control depends on log completeness and on `TTL_hosted`. `TTL_hosted` is measured (7200 s, V-1). **Log completeness is not established** (5.1: `storage_logs` lost a row; one source cannot be shown complete); the two-source agreement rule fails closed on disagreement but does not detect a mint missing from both.
 - Production Storage may differ from staging (hosted lifetime, log latency); the T-1 dry run of the SR-1c query against production is a read-only check the release owner records before GO-0.
 
 ## 7. Open items that this file does not touch
