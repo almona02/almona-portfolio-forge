@@ -1,6 +1,8 @@
 # First-Pilot Cutover — Proposed Appendix A.1: Storage Finalization in `smoke` Mode
 
-**Status: PROPOSED FOR REVIEW — NOT ADOPTED.** Appendix A of [`FIRST_PILOT_CUTOVER_DECISION_SHEET.md`](./FIRST_PILOT_CUTOVER_DECISION_SHEET.md) is unchanged. Nothing in this document has been executed on staging or production. No new rehearsal, merge, or P-4 action is requested or implied.
+**Status: A.1 ACCEPTED FOR THE BOUNDED STAGING RECHECK ONLY (§8). NOT ADOPTED into Appendix A; NOT production adoption; NOT merge approval.** Appendix A of [`FIRST_PILOT_CUTOVER_DECISION_SHEET.md`](./FIRST_PILOT_CUTOVER_DECISION_SHEET.md) is unchanged. PR #160 stays draft.
+
+**Correction commit: `df7c49d3`** (`docs(service): propose Appendix A.1 storage finalization correction`) — the A.1 SQL accepted for the recheck is the fenced SQL block in §3.1 at that commit. Later commits on this branch change prose only; the A.1 block must stay byte-identical to `df7c49d3`. The four commits below it (`3aedc306`, `1e59d2d3`, `15c9cf62`, `a9c00b3c`) are earlier cutover-review documents carried as review context; no history was rewritten.
 
 **Base:** `docs/first-pilot-cutover-review` @ `a9c00b3c`. **Staging project (evidence source):** `apnmoevmvihfzcnttctx`. **Evidence set:** `r1-staging-completion/` (retained by the release owner outside git; SHA-256 below).
 
@@ -21,7 +23,13 @@ In the bounded staging R-1 completion run, **Appendix A as written blocks every 
 
 **Impact.** L2b (the `storage.objects` trigger) cannot be adopted as written for R1: either smoke-mode Storage writes fail for everyone (S4a, S5 against newly uploaded objects, S7–S9 photo flows), or L2b is dropped and W5 relies on L4 + L6 only. Closed mode is **not** affected: all closed-mode probes (N3, N3b, N6c) behaved as pinned.
 
-**Evidence integrity.** The R-1 evidence files are preserved unmodified. Errata and additional labelling live in an addendum (`R1_ADDENDUM_01_SMOKE_UPLOAD_FAILURE.md`) with its own manifest. Two points in the original narrative are qualified there: the claim-less finalization session is an inference, and the S5b signed-URL *download* returned `400` (98 bytes) against a pre-existing seeded object, so a successful signed download was **not** demonstrated in R-1.
+**Evidence integrity and errata.** The R-1 evidence files are preserved unmodified. Errata live in addenda with their own manifests (`R1_ADDENDUM_01_SMOKE_UPLOAD_FAILURE.md`; `R1_ADDENDUM_02_ERRATA_FOLD_IN.md`). The original narrative is corrected as follows:
+
+1. **Check R-1.B was ACCEPTED.** `CREATE TRIGGER cutover_storage_write_gate … ON storage.objects` succeeded under hosted `supautils` and enforced in closed mode. Decision Sheet §1 still says "unverified"; that sentence is stale (§7.3).
+2. **Request-pickup bounds were 7.37 s (pause) and 3.91 s (resume), measured from `NOTIFY`** to the end of the first all-expected 16-request sweep (`21:55:36.160Z → 21:55:43.526Z`; `22:07:54.689Z → 22:07:58.601Z`). The `116 ms` / `83 ms` figures in the original narrative are the PostgREST `Config reloaded` log offsets, not request-level pickup, and must not be quoted as the pickup bound.
+3. **The signed download FAILED in R-1.** `ticket-share-attachment` returned `200 { url, expires_in: 60 }`, but fetching that URL returned HTTP `400` (98 bytes) against a pre-existing seeded object. R-1 therefore did **not** demonstrate a signed URL that downloads bytes; URL creation alone is not evidence.
+4. **`SB-3` held through RLS, not the pinned trigger.** `PATCH profiles role=admin` returned `200` with `0` rows. `public.profiles` has no `UPDATE` policy for `authenticated` (staging `pg_policies`: only `INSERT`/`SELECT`), so RLS default-deny removed the row from scope before `protect_profile_privileges` could fire. `STG-CUST-1` remained `customer`. The control held; the pinned mechanism was not the one exercised.
+5. The claim-less finalization session was an inference (§1 mechanism).
 
 | Evidence file | SHA-256 |
 |---|---|
@@ -30,6 +38,7 @@ In the bounded staging R-1 completion run, **Appendix A as written blocks every 
 | `smoke_phase1_sb1_sb5.json` | `f5efbd1078bb150e4d1f09f4da8c0875cb23e67f0b76da456f3f0c91780e9224` |
 | `smoke_s5b_end_to_end.json` | `89981f07f428d6914f27f4fb45d40b155afd2c1098b62ba3776f5b11fc511269` |
 | `R1_ADDENDUM_01_SMOKE_UPLOAD_FAILURE.md` (new) | `3d2b931020f57b319dd5e85c3ed0e1d50a1f4cc4375ad22740050b49de7abd93` |
+| `R1_ADDENDUM_02_ERRATA_FOLD_IN.md` (new) | `f2c5cc6bcab897fa010712f6380531ffb6df5dc81093f44e5a2f28ed96f49b31` |
 | `r1_s4a_failure_logs_raw.json` (new, read-only log capture) | `effb1f25c067511843b34b1f5c732eed4df086e63e0e46489d2af36d29f27222` |
 
 ## 2. Design constraints
@@ -212,8 +221,26 @@ A.1 adds nothing that survives `RESUME`:
 - Layer 1 phase **T** asserts after `RESUME`: schema `cutover_ops` absent; zero `cutover_storage_write_gate` triggers; zero `cutover_write_gate_%` policies on `storage.objects`; neither function present in any schema; `authenticator` has no `pgrst.db_pre_request`; an ungated finalization-shaped INSERT succeeds.
 - Layer 2 repeats the same catalog checks on staging after the correction rehearsal, plus: `smoke_allowlist` gone with the schema; all `REHEARSAL-A1-*` objects deleted via the Storage API (rows and backend objects, verified by `404`); staging fixture passwords rotated and sessions revoked as in R-1; `slice0-api` health `200`; retained `SLICE0-*` fixtures and scheduler settings (`enabled = false`) unchanged.
 
-## 7. Decisions requested
+## 7. Decisions requested (original)
 
 1. Accept or reject A.1 as the L2b correction for R1 (alternative: drop L2b and rely on L4 + L6 for W5, which gives up the DB-layer proof for W5).
 2. If accepted, authorize one bounded staging re-rehearsal limited to §6.2, then a Decision Sheet edit that folds §3.1 into Appendix A and the §6.2 cases into the rehearsal package.
 3. Unrelated to this correction but surfaced by R-1: Decision Sheet §1 still describes Check R-1.B as unverified, whereas R-1 recorded it as **ACCEPTED** (trigger created and enforcing in closed mode).
+
+## 8. Review disposition and bounded recheck scope
+
+**Disposition:** decisions 1–2 above were answered: A.1 at `df7c49d3`, as reviewed by Spark, is **accepted for one bounded staging recheck only**. It is not adopted into Appendix A, not production adoption, and not merge approval; the Decision Sheet edit in decision 2 remains **pending** the recheck result. Decision 3 is carried as erratum 1 (§1).
+
+**Recheck scope (exactly):**
+
+1. Install `PAUSE` with A.1 (§3.1 integration) on staging `apnmoevmvihfzcnttctx`, then `NOTIFY pgrst`.
+2. Closed-mode spot checks `N3`, `N6c`, `N8a` only.
+3. Layer-2 cases of §6.2: upload, overwrite, delete, unauthorized / cross-tenant / `service_role` / anon, failure-cleanup, allow-list and mode-change.
+4. Prove a signed URL **downloads the expected bytes within its validity period** (and is refused after it); URL creation alone does not pass `U-3`.
+5. `R-6` restoration and exact `REHEARSAL-*` fixture cleanup, on success **or** failure.
+
+**Diagnostics:** capture the actual finalization claim shape from the sanitized denial `DETAIL` (§3.1) and, on success, from a matching sanitized observation; no user IDs, tokens, or keys are recorded.
+
+**Stop rule:** if A.1 fails any case, the run is **not** retried with a wider rule. No exemption is broadened, F1–F7 are not relaxed, and the result is reported as a failure of A.1.
+
+**Out of scope:** full R-1 repeat, new Appendix B `Q` pair, `L3` (signups) or `L4` (Railway) cycle, S3 protocol toggle, `P-4`, any production change, merge, or un-drafting PR #160.

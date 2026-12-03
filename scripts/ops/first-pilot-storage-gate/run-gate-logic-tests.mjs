@@ -43,9 +43,9 @@ function extractAppendixA() {
 
 function extractA1() {
   const md = readDoc('FIRST_PILOT_CUTOVER_STORAGE_FINALIZATION_PROPOSAL.md');
-  const a = md.indexOf('-- A1-BEGIN');
-  const b = md.indexOf('-- A1-END');
-  if (a < 0 || b < 0) throw new Error('A1 markers not found');
+  const a = md.indexOf('\n-- A1-BEGIN\n') + 1; // line-anchored: prose may mention the markers
+  const b = md.indexOf('\n-- A1-END\n') + 1;
+  if (a < 1 || b < 1) throw new Error('A1 markers not found');
   return applyMutation(md.slice(a, b));
 }
 
