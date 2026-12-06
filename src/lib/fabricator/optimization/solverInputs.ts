@@ -173,18 +173,23 @@ export function resolveApprovedSolverInputs(
     };
     // Stamp authority occurrence allowance onto the bound profile so
     // physicalCutForOccurrence resolves authority-bound allowance (P1).
-    // Duplicate approved stock-length rows for one profile are allowed only when
-    // they share one distinct finite occurrenceAllowanceMm — never take .at(0).
+    // Parity with SQL authority_occurrence_allowance_mm: every matching approved
+    // row must carry a finite non-negative allowance — malformed siblings are not
+    // silently dropped. Duplicate stock-length rows may share one distinct value.
     const approvedRows = authority.profiles.filter(
       (p) => p.profileId === profile.id && p.evidenceStatus === 'approved',
     );
-    const allowanceCandidates = [
-      ...new Set(
-        approvedRows
-          .map((p) => p.occurrenceAllowanceMm)
-          .filter((n): n is number => typeof n === 'number' && Number.isFinite(n) && n >= 0),
-      ),
-    ];
+    const isValidAllowance = (n: unknown): n is number =>
+      typeof n === 'number' && Number.isFinite(n) && n >= 0;
+    if (approvedRows.length === 0 || approvedRows.some((p) => !isValidAllowance(p.occurrenceAllowanceMm))) {
+      issues.push({
+        code: 'ALLOWANCE_MISSING',
+        profileId: profile.id,
+        message: `Approved authority for profile ${profile.id} is missing a finite occurrenceAllowanceMm.`,
+      });
+      continue;
+    }
+    const allowanceCandidates = [...new Set(approvedRows.map((p) => p.occurrenceAllowanceMm))];
     if (allowanceCandidates.length > 1) {
       issues.push({
         code: 'ALLOWANCE_AMBIGUOUS',
@@ -193,24 +198,8 @@ export function resolveApprovedSolverInputs(
       });
       continue;
     }
-    if (approvedRows.length > 0 && allowanceCandidates.length === 0) {
-      issues.push({
-        code: 'ALLOWANCE_MISSING',
-        profileId: profile.id,
-        message: `Approved authority for profile ${profile.id} is missing a finite occurrenceAllowanceMm.`,
-      });
-      continue;
-    }
 
     const stampedAllowance = allowanceCandidates[0];
-    if (stampedAllowance === undefined) {
-      issues.push({
-        code: 'ALLOWANCE_MISSING',
-        profileId: profile.id,
-        message: `Approved authority for profile ${profile.id} is missing a finite occurrenceAllowanceMm.`,
-      });
-      continue;
-    }
 
     const bound: Profile & { occurrenceAllowanceMm?: number } = {
       ...profile,

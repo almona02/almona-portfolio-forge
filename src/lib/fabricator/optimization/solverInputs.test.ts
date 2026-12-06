@@ -82,6 +82,22 @@ describe('resolveApprovedSolverInputs', () => {
     ]);
   });
 
+  it('rejects when any matching approved row has a malformed allowance (mixed with valid)', () => {
+    const mixed = {
+      ...authority,
+      profiles: [
+        { profileId: 'PS-6601-FRAME', stockLengthMm: 6000, occurrenceAllowanceMm: 3, evidenceStatus: 'approved' },
+        { profileId: 'PS-6601-FRAME', stockLengthMm: 6500, evidenceStatus: 'approved' },
+      ],
+    };
+    const resolved = resolveApprovedSolverInputs([frame], mixed, { 'PS-6601-FRAME': 6500 });
+    expect(resolved.ok).toBe(false);
+    if (resolved.ok) return;
+    expect(resolved.issues).toEqual([
+      expect.objectContaining({ code: 'ALLOWANCE_MISSING', profileId: 'PS-6601-FRAME' }),
+    ]);
+  });
+
   it('rejects when approved rows for one profile disagree on occurrenceAllowanceMm', () => {
     const ambiguous = {
       ...authority,
