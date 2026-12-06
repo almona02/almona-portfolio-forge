@@ -181,6 +181,8 @@ export function resolveApprovedSolverInputs(
     );
     const isValidAllowance = (n: unknown): n is number =>
       typeof n === 'number' && Number.isFinite(n) && n >= 0;
+    // Fail closed if any matching approved row is missing/invalid (SQL parity) —
+    // do not drop malformed siblings before collecting candidates.
     if (approvedRows.length === 0 || approvedRows.some((p) => !isValidAllowance(p.occurrenceAllowanceMm))) {
       issues.push({
         code: 'ALLOWANCE_MISSING',
@@ -189,7 +191,9 @@ export function resolveApprovedSolverInputs(
       });
       continue;
     }
-    const allowanceCandidates = [...new Set(approvedRows.map((p) => p.occurrenceAllowanceMm))];
+    const allowanceCandidates = [
+      ...new Set(approvedRows.map((p) => p.occurrenceAllowanceMm).filter(isValidAllowance)),
+    ];
     if (allowanceCandidates.length > 1) {
       issues.push({
         code: 'ALLOWANCE_AMBIGUOUS',
@@ -198,8 +202,15 @@ export function resolveApprovedSolverInputs(
       });
       continue;
     }
-
     const stampedAllowance = allowanceCandidates[0];
+    if (stampedAllowance === undefined) {
+      issues.push({
+        code: 'ALLOWANCE_MISSING',
+        profileId: profile.id,
+        message: `Approved authority for profile ${profile.id} is missing a finite occurrenceAllowanceMm.`,
+      });
+      continue;
+    }
 
     const bound: Profile & { occurrenceAllowanceMm?: number } = {
       ...profile,
