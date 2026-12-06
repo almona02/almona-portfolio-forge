@@ -51,4 +51,17 @@ describe('physicalCutContract (P1)', () => {
       LedgerTransformError,
     );
   });
+
+  it('fails closed when a stamped ledgerTransform is malformed', () => {
+    const broken = {
+      ...profile,
+      specifications: {
+        ...profile.specifications,
+        ledgerTransform: { borderPolicy: 'included', missingAngleDefaultDeg: Number.NaN },
+      },
+    } as Profile;
+    expect(() => physicalCutForOccurrence(component, 0, broken, 'caluminium-ps')).toThrowError(
+      LedgerTransformError,
+    );
+  });
 });

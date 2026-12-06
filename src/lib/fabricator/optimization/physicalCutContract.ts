@@ -42,14 +42,23 @@ function profileRequestsMiter45(profile: Profile): boolean {
 function policyFromProfile(profile: Profile): LedgerTransformPolicy | undefined {
   const raw = (profile.specifications as { ledgerTransform?: LedgerTransformPolicy } | undefined)
     ?.ledgerTransform;
-  if (!raw || typeof raw !== 'object') return undefined;
+  if (raw === undefined || raw === null) return undefined;
+  if (typeof raw !== 'object') {
+    throw new LedgerTransformError(
+      'INVALID_POLICY',
+      `profile ${profile.id} has a malformed ledgerTransform stamp`,
+    );
+  }
   if (
     (raw.borderPolicy !== 'excluded' && raw.borderPolicy !== 'included') ||
     (raw.calibrationPolicy !== 'excluded' && raw.calibrationPolicy !== 'included') ||
     (raw.miterPolicy !== 'none' && raw.miterPolicy !== 'profile_spec_45') ||
     !Number.isFinite(raw.missingAngleDefaultDeg)
   ) {
-    return undefined;
+    throw new LedgerTransformError(
+      'INVALID_POLICY',
+      `profile ${profile.id} has an invalid stamped ledgerTransform`,
+    );
   }
   return raw;
 }

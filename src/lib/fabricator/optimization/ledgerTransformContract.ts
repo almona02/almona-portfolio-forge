@@ -42,6 +42,7 @@ export class LedgerTransformError extends Error {
       | 'BORDER_REQUIRED'
       | 'CALIBRATION_REQUIRED'
       | 'INVALID_ANGLE_DEFAULT'
+      | 'INVALID_POLICY'
       | 'COMPONENT_QUANTITY_AMBIGUOUS',
     message: string,
   ) {

@@ -44,7 +44,8 @@ export type SolverInputIssueCode =
   | 'STOCK_SELECTION_REQUIRED'
   | 'STOCK_NOT_APPROVED'
   | 'STOCK_BARS_UNBOUND'
-  | 'ALLOWANCE_AMBIGUOUS';
+  | 'ALLOWANCE_AMBIGUOUS'
+  | 'ALLOWANCE_MISSING';
 
 export interface SolverInputIssue {
   code: SolverInputIssueCode;
@@ -192,10 +193,30 @@ export function resolveApprovedSolverInputs(
       });
       continue;
     }
+    if (approvedRows.length > 0 && allowanceCandidates.length === 0) {
+      issues.push({
+        code: 'ALLOWANCE_MISSING',
+        profileId: profile.id,
+        message: `Approved authority for profile ${profile.id} is missing a finite occurrenceAllowanceMm.`,
+      });
+      continue;
+    }
+
+    const stampedAllowance = allowanceCandidates[0];
+    if (stampedAllowance === undefined) {
+      issues.push({
+        code: 'ALLOWANCE_MISSING',
+        profileId: profile.id,
+        message: `Approved authority for profile ${profile.id} is missing a finite occurrenceAllowanceMm.`,
+      });
+      continue;
+    }
 
     const bound: Profile & { occurrenceAllowanceMm?: number } = {
       ...profile,
       barLength: stockLengthMm,
+      cuttingAllowance: stampedAllowance,
+      occurrenceAllowanceMm: stampedAllowance,
       specifications: {
         ...(profile.specifications ?? {}),
         stockLengthMm,
@@ -204,11 +225,6 @@ export function resolveApprovedSolverInputs(
         ...(authority.ledgerTransform ? { ledgerTransform: authority.ledgerTransform } : {}),
       },
     };
-    const stampedAllowance = allowanceCandidates[0];
-    if (stampedAllowance !== undefined) {
-      bound.cuttingAllowance = stampedAllowance;
-      bound.occurrenceAllowanceMm = stampedAllowance;
-    }
     profiles.push(bound);
   }
 
