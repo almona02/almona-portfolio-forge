@@ -21,6 +21,7 @@ import { fingerprintBom } from '@/lib/fabricator/positionRelease';
 import type { StockReservationEvidence, WorkflowIdentity } from '@/store/workflowStore';
 import { workflowIdentityMatches } from '@/store/workflowStore';
 import type { Profile } from '@/types/fabricator';
+import type { LedgerTransformPolicy } from './ledgerTransformContract';
 
 export type OptimizationMode = 'production' | 'simulation';
 
@@ -33,6 +34,8 @@ export interface ApprovedAuthorityLike {
     readonly occurrenceAllowanceMm?: number;
   }>;
   readonly manufacturingSettings: { readonly sawKerfMm: number; readonly trimCutMm: number } | null | undefined;
+  /** Explicit ledger transform policies from approved authority (P1). */
+  readonly ledgerTransform?: LedgerTransformPolicy;
 }
 
 export type SolverInputIssueCode =
@@ -183,6 +186,7 @@ export function resolveApprovedSolverInputs(
         stockLengthMm,
         sawKerf: kerfMm,
         barEndTrim: trimMm,
+        ...(authority.ledgerTransform ? { ledgerTransform: authority.ledgerTransform } : {}),
       },
     };
     const stampedAllowance = allowanceCandidates.at(0);

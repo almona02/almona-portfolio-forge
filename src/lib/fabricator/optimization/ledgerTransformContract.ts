@@ -20,8 +20,10 @@ export interface LedgerTransformPolicy {
 export interface PhysicalOccurrenceInput {
   readonly rawLengthMm: number;
   readonly occurrenceAllowanceMm: number;
-  readonly borderExtraMm: number;
-  readonly calibrationDeltaMm: number;
+  /** Required when policy.borderPolicy === 'included'; omit/undefined when excluded. */
+  readonly borderExtraMm?: number;
+  /** Required when policy.calibrationPolicy === 'included'; omit/undefined when excluded. */
+  readonly calibrationDeltaMm?: number;
   readonly savedAngleDeg: number | null | undefined;
   readonly profileRequestsMiter45: boolean;
   readonly policy: LedgerTransformPolicy;
@@ -66,34 +68,32 @@ export function applyPhysicalOccurrenceTransform(
     throw new LedgerTransformError('INVALID_ANGLE_DEFAULT', 'missingAngleDefaultDeg must be finite');
   }
 
-  let border = 0;
+  // P1 interim: included policies are fail-closed (match SQL derive) until M-BORDER / M-CAL.
   if (policy.borderPolicy === 'included') {
-    if (!Number.isFinite(input.borderExtraMm) || input.borderExtraMm < 0) {
-      throw new LedgerTransformError(
-        'BORDER_REQUIRED',
-        'borderPolicy=included requires a finite non-negative borderExtraMm',
-      );
-    }
-    border = input.borderExtraMm;
-  } else if (policy.borderPolicy !== 'excluded') {
+    throw new LedgerTransformError(
+      'BORDER_REQUIRED',
+      'ledgerTransform borderPolicy=included is not implemented in P1',
+    );
+  }
+  if (policy.calibrationPolicy === 'included') {
+    throw new LedgerTransformError(
+      'CALIBRATION_REQUIRED',
+      'ledgerTransform calibrationPolicy=included is not implemented in P1',
+    );
+  }
+  if (policy.borderPolicy !== 'excluded') {
     throw new LedgerTransformError('BORDER_REQUIRED', 'borderPolicy must be excluded or included');
   }
-
-  let calibration = 0;
-  if (policy.calibrationPolicy === 'included') {
-    if (!Number.isFinite(input.calibrationDeltaMm)) {
-      throw new LedgerTransformError(
-        'CALIBRATION_REQUIRED',
-        'calibrationPolicy=included requires a finite calibrationDeltaMm',
-      );
-    }
-    calibration = input.calibrationDeltaMm;
-  } else if (policy.calibrationPolicy !== 'excluded') {
+  if (policy.calibrationPolicy !== 'excluded') {
     throw new LedgerTransformError(
       'CALIBRATION_REQUIRED',
       'calibrationPolicy must be excluded or included',
     );
   }
+  const border = 0;
+  const calibration = 0;
+  void input.borderExtraMm;
+  void input.calibrationDeltaMm;
 
   const lengthMm =
     input.rawLengthMm + input.occurrenceAllowanceMm + border + calibration;

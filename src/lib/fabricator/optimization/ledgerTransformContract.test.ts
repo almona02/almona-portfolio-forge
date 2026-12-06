@@ -56,18 +56,31 @@ describe('ledgerTransformContract (P1)', () => {
     expect(result.angleDeg).toBe(45);
   });
 
-  it('fails closed when included border/calibration values are missing', () => {
+  it('fails closed on included border/calibration policies in P1', () => {
     expect(() =>
       applyPhysicalOccurrenceTransform({
         rawLengthMm: 1000,
         occurrenceAllowanceMm: 1,
-        borderExtraMm: Number.NaN,
+        borderExtraMm: 5,
         calibrationDeltaMm: 0,
         savedAngleDeg: 90,
         profileRequestsMiter45: false,
         policy: {
           ...P1_INTERIM_LEDGER_TRANSFORM_POLICY,
           borderPolicy: 'included',
+        },
+      }),
+    ).toThrowError(LedgerTransformError);
+
+    expect(() =>
+      applyPhysicalOccurrenceTransform({
+        rawLengthMm: 1000,
+        occurrenceAllowanceMm: 1,
+        savedAngleDeg: 90,
+        profileRequestsMiter45: false,
+        policy: {
+          ...P1_INTERIM_LEDGER_TRANSFORM_POLICY,
+          calibrationPolicy: 'included',
         },
       }),
     ).toThrowError(LedgerTransformError);

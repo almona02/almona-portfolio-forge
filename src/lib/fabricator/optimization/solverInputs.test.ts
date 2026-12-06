@@ -24,6 +24,12 @@ const sash: Profile = { ...frame, id: 'PS-6601-SASH', name: 'Sash', profileRole:
 
 const authority = {
   manufacturingSettings: { sawKerfMm: 4, trimCutMm: 10 },
+  ledgerTransform: {
+    borderPolicy: 'excluded' as const,
+    calibrationPolicy: 'excluded' as const,
+    missingAngleDefaultDeg: 90,
+    miterPolicy: 'profile_spec_45' as const,
+  },
   profiles: [
     { profileId: 'PS-6601-FRAME', stockLengthMm: 6500, occurrenceAllowanceMm: 3, evidenceStatus: 'approved' },
     { profileId: 'PS-6601-SASH', stockLengthMm: 6000, occurrenceAllowanceMm: 3, evidenceStatus: 'approved' },
@@ -53,9 +59,12 @@ describe('resolveApprovedSolverInputs', () => {
     expect(resolved.stockByProfile).toEqual({ 'PS-6601-FRAME': { stockLengthMm: 6500 } });
     expect(resolved.profiles[0].specifications).toMatchObject({ stockLengthMm: 6500, sawKerf: 4, barEndTrim: 10 });
     expect(resolved.profiles[0].barLength).toBe(6500);
-    // Authority occurrenceAllowanceMm is stamped for physicalCutForOccurrence.
+    // Authority occurrenceAllowanceMm + ledgerTransform stamped for physicalCutForOccurrence.
     expect(resolved.profiles[0].cuttingAllowance).toBe(3);
     expect((resolved.profiles[0] as Profile & { occurrenceAllowanceMm?: number }).occurrenceAllowanceMm).toBe(3);
+    expect(resolved.profiles[0].specifications).toMatchObject({
+      ledgerTransform: authority.ledgerTransform,
+    });
   });
 
   it('requires an explicit choice when several stock lengths are approved and rejects unapproved picks', () => {

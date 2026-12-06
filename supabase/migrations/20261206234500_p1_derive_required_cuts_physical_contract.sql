@@ -293,7 +293,8 @@ CREATE OR REPLACE FUNCTION public.authority_content_fingerprint(p_authority JSON
 RETURNS TEXT
 LANGUAGE plpgsql
 IMMUTABLE
-SET search_path = public, pg_catalog
+-- pgcrypto digest() lives in extensions on Supabase (see 20261011052158).
+SET search_path = pg_catalog, public, extensions
 AS $$
 DECLARE
   v_settings TEXT;
@@ -445,3 +446,7 @@ BEGIN
 END;
 $$;
 REVOKE ALL ON FUNCTION public._vendor_catalogue_authority_payload(TEXT, UUID, BIGINT) FROM PUBLIC;
+
+-- Reinforce pgcrypto visibility after REPLACE (parity with 20261011052158).
+ALTER FUNCTION public.authority_content_fingerprint(JSONB)
+  SET search_path = pg_catalog, public, extensions;

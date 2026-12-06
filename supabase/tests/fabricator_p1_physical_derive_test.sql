@@ -1,7 +1,7 @@
 -- P1 physical derive parity. Disposable fixtures; all writes rolled back.
 BEGIN;
 SET LOCAL search_path TO public, extensions, pg_temp;
-SELECT plan(10);
+SELECT plan(14);
 
 INSERT INTO auth.users(id, instance_id, aud, role, email, created_at, updated_at)
 VALUES (
@@ -140,6 +140,44 @@ SELECT is(
   (public.derive_required_cuts_from_position('34100000-0000-0000-0000-000000000001', 1)->0->>'angle'),
   '0',
   'explicit angle 0 preserved'
+);
+
+-- Fingerprint includes occurrence allowances + ledgerTransform and is callable (digest/search_path).
+SELECT ok(
+  length(public.authority_content_fingerprint(
+    (SELECT authority_payload FROM public.fabricator_manufacturing_authority_revisions
+     WHERE approval_id = '41100000-0000-0000-0000-000000000001')
+  )) = 64,
+  'authority_content_fingerprint returns sha256 hex'
+);
+
+SELECT isnt(
+  public.authority_content_fingerprint(
+    (SELECT authority_payload FROM public.fabricator_manufacturing_authority_revisions
+     WHERE approval_id = '41100000-0000-0000-0000-000000000001')
+  ),
+  public.authority_content_fingerprint(
+    (SELECT jsonb_set(authority_payload, '{profiles,0,occurrenceAllowanceMm}', '9'::jsonb)
+     FROM public.fabricator_manufacturing_authority_revisions
+     WHERE approval_id = '41100000-0000-0000-0000-000000000001')
+  ),
+  'fingerprint changes when occurrenceAllowanceMm changes'
+);
+
+SELECT throws_ok(
+  $$SELECT public.authority_ledger_transform('{"ledgerTransform":{"borderPolicy":"included","calibrationPolicy":"excluded","missingAngleDefaultDeg":90,"miterPolicy":"profile_spec_45"}}'::jsonb)$$,
+  'ledgerTransform borderPolicy=included is not implemented in P1 derive',
+  'included borderPolicy fails closed in P1'
+);
+
+-- Missing allowance raises
+SELECT throws_ok(
+  $$SELECT public.authority_occurrence_allowance_mm(
+    '{"profiles":[{"profileId":"PS-FRAME","stockLengthMm":6000,"evidenceStatus":"approved"}]}'::jsonb,
+    'PS-FRAME'
+  )$$,
+  'authority occurrenceAllowanceMm required for profile PS-FRAME',
+  'missing occurrenceAllowanceMm raises'
 );
 
 SELECT * FROM finish();

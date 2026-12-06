@@ -185,8 +185,18 @@ function authority() {
     cuttingRules: [{ approvalId: 'b2000000-0000-4000-8000-000000000020', ruleId: 'cut-a', revision: 1, evidenceStatus: 'approved', deductions: {}, allowances: {}, applicability: {} }],
     authorityApprovalId: 'auth-1',
     manufacturingSettings: { sawKerfMm: KERF_MM, trimCutMm: TRIM_MM },
+    ledgerTransform: {
+      borderPolicy: 'excluded' as const,
+      calibrationPolicy: 'excluded' as const,
+      missingAngleDefaultDeg: 90,
+      miterPolicy: 'profile_spec_45' as const,
+    },
     profiles: ['PS-6601-FRAME', 'PS-6601-SASH', 'PS-6601-INTERLOCK', 'PS-6601-TRACK', 'PS-6601-BEAD'].map((profileId) => ({
-      profileId, stockLengthMm: 6000, evidenceStatus: 'approved', approvalId: `b1-${profileId}`,
+      profileId,
+      stockLengthMm: 6000,
+      occurrenceAllowanceMm: profileId.includes('BEAD') ? 1 : profileId.includes('INTERLOCK') || profileId.includes('TRACK') ? 2 : 3,
+      evidenceStatus: 'approved',
+      approvalId: `b1-${profileId}`,
     })),
   };
 }

@@ -39,9 +39,25 @@ function profileRequestsMiter45(profile: Profile): boolean {
   return specs.cuttingType === 'miter_45' || specs.optimizedFor45Degree === true;
 }
 
+function policyFromProfile(profile: Profile): LedgerTransformPolicy | undefined {
+  const raw = (profile.specifications as { ledgerTransform?: LedgerTransformPolicy } | undefined)
+    ?.ledgerTransform;
+  if (!raw || typeof raw !== 'object') return undefined;
+  if (
+    (raw.borderPolicy !== 'excluded' && raw.borderPolicy !== 'included') ||
+    (raw.calibrationPolicy !== 'excluded' && raw.calibrationPolicy !== 'included') ||
+    (raw.miterPolicy !== 'none' && raw.miterPolicy !== 'profile_spec_45') ||
+    !Number.isFinite(raw.missingAngleDefaultDeg)
+  ) {
+    return undefined;
+  }
+  return raw;
+}
+
 /**
  * Resolve authority-stamped occurrence allowance on the profile, else binding.
- * Fail closed when missing — do not substitute 0 from absent client metadata alone.
+ * Prefer stamped authority fields; catalogue cuttingAllowance is last-resort for
+ * local design/BOM preview only (production solver stamps via solverInputs).
  */
 export function resolveOccurrenceAllowanceMm(
   profile: Profile,
@@ -54,8 +70,6 @@ export function resolveOccurrenceAllowanceMm(
   if (Number.isFinite(stamped) && (stamped as number) >= 0) {
     return stamped as number;
   }
-  // Legacy catalogue field only when already authority-stamped onto the bound profile
-  // via solverInputs / pack authority approve — still fail if absent.
   if (Number.isFinite(profile.cuttingAllowance) && profile.cuttingAllowance >= 0) {
     return profile.cuttingAllowance;
   }
@@ -73,8 +87,9 @@ export function physicalCutForOccurrence(
   systemPackId?: string,
   binding?: PhysicalCutAuthorityBinding,
 ): Cut {
-  void systemPackId; // pack id retained for call-site compatibility; calibration policy gates use
-  const policy = binding?.policy ?? P1_INTERIM_LEDGER_TRANSFORM_POLICY;
+  void systemPackId; // pack id retained for call-site compatibility
+  const policy =
+    binding?.policy ?? policyFromProfile(profile) ?? P1_INTERIM_LEDGER_TRANSFORM_POLICY;
   const occurrenceAllowanceMm = resolveOccurrenceAllowanceMm(profile, binding);
   const raw = component.cuttingLengths[index];
   const savedAngle = component.angles?.[index];
@@ -82,8 +97,8 @@ export function physicalCutForOccurrence(
   const { lengthMm, angleDeg } = applyPhysicalOccurrenceTransform({
     rawLengthMm: raw,
     occurrenceAllowanceMm,
-    borderExtraMm: binding?.borderExtraMm ?? 0,
-    calibrationDeltaMm: binding?.calibrationDeltaMm ?? 0,
+    borderExtraMm: binding?.borderExtraMm,
+    calibrationDeltaMm: binding?.calibrationDeltaMm,
     savedAngleDeg: savedAngle,
     profileRequestsMiter45: profileRequestsMiter45(profile),
     policy,

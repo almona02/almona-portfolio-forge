@@ -465,11 +465,14 @@ export async function approvedRuleContentFingerprint(
   return sha256Hex(canonical);
 }
 
-/** Fingerprint of approved machining settings + stocks + rule content (SQL parity). */
+/** Fingerprint of approved machining settings + stocks + rules + P1 transform inputs (SQL parity). */
 export async function authorityContentFingerprint(input: {
   manufacturingSettings: Record<string, unknown> | { sawKerfMm: number; trimCutMm: number };
   permittedStockLengths: number[];
   cuttingRules: ReadonlyArray<ApprovedRuleContent>;
+  /** profileId:occurrenceAllowanceMm pairs — required for P1 SQL parity. */
+  occurrenceAllowances?: ReadonlyArray<{ profileId: string; occurrenceAllowanceMm: number | string }>;
+  ledgerTransform?: Record<string, unknown> | null;
 }): Promise<string> {
   const rulesFp = await approvedRuleContentFingerprint(input.cuttingRules);
   const stocks = [...new Set(input.permittedStockLengths)]
@@ -477,6 +480,17 @@ export async function authorityContentFingerprint(input: {
     .sort((a, b) => a - b)
     .join(',');
   const settings = canonicalJsonbSerialize(input.manufacturingSettings ?? {});
-  const canonical = [settings, `stocks=${stocks}`, `rules=${rulesFp}`].join('||');
+  const allowances = [...(input.occurrenceAllowances ?? [])]
+    .map((p) => `${p.profileId}:${String(p.occurrenceAllowanceMm)}`)
+    .sort()
+    .join(',');
+  const ledger = canonicalJsonbSerialize(input.ledgerTransform ?? null);
+  const canonical = [
+    settings,
+    `stocks=${stocks}`,
+    `rules=${rulesFp}`,
+    `occurrenceAllowances=${allowances}`,
+    `ledgerTransform=${ledger}`,
+  ].join('||');
   return sha256Hex(canonical);
 }
