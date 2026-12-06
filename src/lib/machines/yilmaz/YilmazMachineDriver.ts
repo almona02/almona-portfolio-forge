@@ -138,7 +138,8 @@ export class YilmazMachineDriver implements MachineInterface {
     if (this.definition.exportFormat === 'mdb') {
       throw new Error(
         `[SAFETY] MDB export is not supported on this driver path for ${this.machineName}. ` +
-        `Use a CSV-capable machine definition or the ALM 6510 production export workflow.`
+        `Use a CSV-capable machine definition on this driver. This path does not emit a ` +
+        `controller-ready MDB file.`
       );
     }
 

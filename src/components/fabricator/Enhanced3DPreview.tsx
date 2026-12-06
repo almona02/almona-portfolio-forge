@@ -1,17 +1,17 @@
 ﻿/**
- * Enhanced3DPreview - The Bridge Between 3D Visualization & Production Data
- * 
- * Revolutionary split-view component that displays:
- * - LEFT: 3D Visualization (85% accuracy - Beta) for customer presentation
- * - RIGHT: Production Intelligence (99.8% accuracy) for manufacturing
- * 
+ * Enhanced3DPreview — 3D visualization with preview cut-list panels.
+ *
+ * Split-view preview surface:
+ * - LEFT: 3D Visualization (visual estimate) for customer presentation
+ * - RIGHT: Preview cut-list / hardware / validation panels for design review
+ *
  * Features:
  * - Debounced generation (500ms) for real-time updates
- * - Graceful fallback to existing 99.8% system if dual-output fails
+ * - Graceful fallback to existing cut-list generation if dual-output fails
  * - Cross-validation display (shows discrepancies between dual and existing)
  * - Performance monitoring (generation time, validation time)
- * - Clear accuracy badges (visual vs production)
- * 
+ * - Preview-only posture: machine-file export and direct send are unavailable here
+ *
  * @since Phase 2B: Dual-Output Engine (Week 1-2 Battle Map - Day 5-6)
  */
 

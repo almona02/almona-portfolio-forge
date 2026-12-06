@@ -166,6 +166,9 @@ describe('YilmazMachineDriver containment (C1)', () => {
       .catch((err: Error) => err.message);
     expect(message).not.toMatch(/commissioned/i);
     expect(message).not.toMatch(/binary writer/i);
+    expect(message).not.toMatch(/ALM 6510 production export workflow/i);
+    expect(message).toMatch(/CSV-capable machine definition/i);
+    expect(message).toMatch(/controller-ready MDB/i);
   });
 
   it('rejects component-only input (no present cutting plan)', async () => {
