@@ -80,7 +80,7 @@
   },
   "scripts": {
     "dev": "vite",
-    "build": "vite build --mode production && node scripts/render-public-catalogue.mjs && node scripts/retain-release-assets.mjs",
+    "build": "vite build --mode production && node --import tsx scripts/render-public-catalogue.mjs && node scripts/retain-release-assets.mjs",
     "security:gate1": "node scripts/security/gate1-secret-scan.mjs",
     "check:migrations": "node scripts/check-migration-version-format.mjs",
     "verify:shipability": "npm run security:gate1 && npm run type-check && npm run build",
@@ -124,7 +124,7 @@
     "test:almona-cut": "vitest run src/lib/fabricator/__tests__/AlmonaCuttingEngine.test.ts",
     "benchmark:almona-cut": "tsx scripts/benchmark-almona-cut.ts",
     "upgrade:cutting": "tsx scripts/benchmark-almona-cut.ts",
-    "build:ci": "vite build --mode production && node scripts/render-public-catalogue.mjs && node scripts/retain-release-assets.mjs",
+    "build:ci": "vite build --mode production && node --import tsx scripts/render-public-catalogue.mjs && node scripts/retain-release-assets.mjs",
     "analyze": "cross-env ANALYZE=true vite build --mode production",
     "debug:forms": "node scripts/debug-utils-forms.cjs",
     "analyze:bundle": "npm run build && node scripts/analyze-bundle.js",
