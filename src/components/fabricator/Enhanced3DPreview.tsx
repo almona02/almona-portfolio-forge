@@ -20,9 +20,7 @@ import { DualOutputGenerator, type DualOutputResult } from '@/lib/fabricator/Dua
 import { ConstraintValidator, type ValidationResult } from '@/lib/fabricator/constraintValidator';
 import { PerformanceOptimizer } from '@/lib/fabricator/performanceOptimizer';
 import { getPatternById } from '@/lib/fabricator/presetUtils';
-import type { TransferStatus } from '@/lib/machines/core';
 import { quickMachineCheck } from '@/lib/machines/core';
-import { createYilmazDriver } from '@/lib/machines/yilmaz';
 import type { FabricationData, WindowUnit } from '@/types/fabricator';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Window3DGenerator from './Window3DGenerator';
@@ -48,13 +46,18 @@ import {
     Printer,
     Ruler,
     Scissors,
-    Send,
     Settings,
     Share2,
     Wrench,
     XCircle,
     Zap
 } from 'lucide-react';
+
+/** Preview-only machine export/send unavailable copy (EN/AR). */
+export const PREVIEW_MACHINE_UNAVAILABLE_EN =
+  '3D preview only. Machine-file export and direct machine sending are unavailable here.';
+export const PREVIEW_MACHINE_UNAVAILABLE_AR =
+  'هذه معاينة ثلاثية الأبعاد فقط. تصدير ملفات الماكينة والإرسال المباشر إليها غير متاحين هنا.';
 
 interface Enhanced3DPreviewProps {
   windowUnit: WindowUnit;
@@ -112,132 +115,6 @@ export const Enhanced3DPreview: React.FC<Enhanced3DPreviewProps> = ({
     }
     return quickMachineCheck(windowUnit);
   }, [windowUnit]);
-
-  // ========== YILMAZ MACHINE DRIVER ==========
-  // Create a driver for the best-matching machine.
-  // The driver provides: validate → generateProductionFile → sendToMachine
-  const machineDriver = useMemo(() => {
-    if (!machineCheck?.bestMachine) return null;
-    // Map model name back to YilmazMachineModel format
-    const modelMap: Record<string, string> = {
-      'ALM 6510': 'ALM-6510',
-      'PIM 6509': 'PIM-6509',
-      'AIM 3410': 'AIM-3410',
-      'DC-421-PBS': 'DC-421-PBS',
-    };
-    const modelKey = modelMap[machineCheck.bestMachine.machineModel];
-    if (!modelKey) return null;
-    return createYilmazDriver(modelKey as any);
-  }, [machineCheck?.bestMachine]);
-
-  // Export / send state
-  const [exportStatus, setExportStatus] = useState<'idle' | 'exporting' | 'done' | 'error'>('idle');
-  const [sendStatus, setSendStatus] = useState<TransferStatus | null>(null);
-  const lastExportedFile = useRef<Blob | null>(null);
-
-  // ========== WORKSHOP AUDIO FEEDBACK ==========
-  const playSuccessTone = useCallback(() => {
-    try {
-      const ctx = new AudioContext();
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-
-      // Two-tone "ding" — C5 then E5 (major third = success)
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(523.25, ctx.currentTime);        // C5
-      osc.frequency.setValueAtTime(659.25, ctx.currentTime + 0.15); // E5
-      gain.gain.setValueAtTime(0.3, ctx.currentTime);
-      gain.gain.exponentialRampToValueAtTime(0.01, ctx.currentTime + 0.4);
-
-      osc.start(ctx.currentTime);
-      osc.stop(ctx.currentTime + 0.4);
-    } catch {
-      // AudioContext not available (e.g. SSR, blocked by browser) — skip silently
-    }
-  }, []);
-
-  const playErrorTone = useCallback(() => {
-    try {
-      const ctx = new AudioContext();
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-
-      // Low buzz — signals "something went wrong"
-      osc.type = 'square';
-      osc.frequency.setValueAtTime(220, ctx.currentTime); // A3
-      gain.gain.setValueAtTime(0.2, ctx.currentTime);
-      gain.gain.exponentialRampToValueAtTime(0.01, ctx.currentTime + 0.5);
-
-      osc.start(ctx.currentTime);
-      osc.stop(ctx.currentTime + 0.5);
-    } catch {
-      // AudioContext not available — skip silently
-    }
-  }, []);
-
-  // ========== ONE-CLICK EXPORT ==========
-  const handleExportProductionFile = useCallback(async () => {
-    if (!machineDriver || !windowUnit) return;
-    setExportStatus('exporting');
-    try {
-      const blob = await machineDriver.generateProductionFile(windowUnit);
-      lastExportedFile.current = blob;
-
-      // Trigger browser download
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      const ext = blob.type.includes('csv') ? 'csv' : 'mdb';
-      a.download = `almona_${machineDriver.getModel()}_${Date.now()}.${ext}`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
-
-      setExportStatus('done');
-      playSuccessTone();
-      // Reset after 3s
-      setTimeout(() => setExportStatus('idle'), 3000);
-    } catch (err) {
-      console.error('Export failed:', err);
-      setExportStatus('error');
-      playErrorTone();
-      setTimeout(() => setExportStatus('idle'), 3000);
-    }
-  }, [machineDriver, windowUnit, playSuccessTone, playErrorTone]);
-
-  // ========== SEND TO MACHINE ==========
-  const [sendInProgress, setSendInProgress] = useState(false);
-
-  const handleSendToMachine = useCallback(async () => {
-    if (!machineDriver) return;
-    setSendStatus(null);
-    setSendInProgress(true);
-    try {
-      // Generate file if not already exported
-      const blob = lastExportedFile.current || await machineDriver.generateProductionFile(windowUnit);
-      lastExportedFile.current = blob;
-      const result = await machineDriver.sendToMachine(blob);
-      setSendStatus(result);
-
-      // Workshop haptic feedback
-      if (result.success) {
-        playSuccessTone();
-      } else {
-        playErrorTone();
-      }
-    } catch (err) {
-      const errorResult: TransferStatus = { success: false, error: String(err) };
-      setSendStatus(errorResult);
-      playErrorTone();
-    } finally {
-      setSendInProgress(false);
-    }
-  }, [machineDriver, windowUnit, playSuccessTone, playErrorTone]);
 
   // ========== DEBOUNCED GENERATION ==========
   // CRITICAL: Debounce wrapper must be stable across renders to avoid
@@ -477,9 +354,9 @@ export const Enhanced3DPreview: React.FC<Enhanced3DPreviewProps> = ({
               </span>
             </div>
             <div className="flex items-center space-x-2">
-              <Factory className="h-4 w-4 text-success" />
-              <span className="text-sm font-medium text-green-800">
-                Production Data: 99.8% accurate
+              <Factory className="h-4 w-4 text-muted-foreground" />
+              <span className="text-sm font-medium text-muted-foreground">
+                Preview panels only — not a manufacturing release
               </span>
             </div>
           </div>
@@ -497,8 +374,8 @@ export const Enhanced3DPreview: React.FC<Enhanced3DPreviewProps> = ({
           <div className="mt-3 pt-3 border-t border-amber-200">
             <p className="text-xs text-amber-700">
               <strong>Note:</strong> The 3D visualization uses pattern specifications for realistic
-              representation. Production data is cross-validated with our proven 99.8% accurate
-              cutting optimization system. Discrepancies are flagged for review.
+              representation. Cut-list panels here are preview estimates only and are not an
+              approved or released manufacturing package.
             </p>
           </div>
         )}
@@ -582,7 +459,7 @@ export const Enhanced3DPreview: React.FC<Enhanced3DPreviewProps> = ({
                 : 'No pattern selected'}
             </p>
             <p className="text-xs text-muted-foreground">
-              Production data below is still 99.8% accurate
+              Preview cut-list panels below remain available for review only
             </p>
           </div>
         )}
@@ -592,7 +469,7 @@ export const Enhanced3DPreview: React.FC<Enhanced3DPreviewProps> = ({
             <Info className="h-4 w-4 text-muted-foreground mt-0.5 mr-2 flex-shrink-0" />
             <p className="text-xs text-muted-foreground">
               <strong>Note:</strong> 3D visualization is optimized for customer presentation.
-              For manufacturing, always refer to the production data panel.
+              Preview cut-list panels are not a manufacturing release.
             </p>
           </div>
         </div>
@@ -606,12 +483,12 @@ export const Enhanced3DPreview: React.FC<Enhanced3DPreviewProps> = ({
         <div className="flex items-center justify-between">
           <CardTitle className="flex items-center">
             <Factory className="h-5 w-5 mr-2" />
-            Production Intelligence
+            Preview Cut Lists
           </CardTitle>
           <div className="flex items-center space-x-2">
-            <Badge className="bg-green-100 text-green-800 hover:bg-green-100">
-              <CheckCircle className="h-3 w-3 mr-1" />
-              <span className="text-xs">99.8% Accuracy</span>
+            <Badge variant="outline" className="text-muted-foreground">
+              <Info className="h-3 w-3 mr-1" />
+              <span className="text-xs">Preview only</span>
             </Badge>
             {state.lastUpdated && (
               <span className="text-xs text-muted-foreground">
@@ -621,7 +498,7 @@ export const Enhanced3DPreview: React.FC<Enhanced3DPreviewProps> = ({
           </div>
         </div>
         <CardDescription>
-          Factory-ready data for manufacturing
+          Estimated cut and hardware panels for design review
         </CardDescription>
       </CardHeader>
 
@@ -682,103 +559,41 @@ export const Enhanced3DPreview: React.FC<Enhanced3DPreviewProps> = ({
 
         <Separator className="my-4" />
 
-        {/* Trust Seal */}
-        <div className="flex items-center p-3 bg-green-50 rounded-lg border border-green-200">
-          <CheckCircle className="h-5 w-5 text-success mr-3" />
-          <div>
-            <div className="font-medium text-green-800">Production-Ready Data</div>
-            <div className="text-xs text-green-700">
-              Cross-validated with existing 99.8% accurate system
-            </div>
+        {/* Preview-only status — machine export/send unavailable */}
+        <div
+          className="flex items-start p-3 bg-muted/40 rounded-lg border border-border mt-4"
+          data-testid="preview-machine-unavailable"
+        >
+          <Info className="h-5 w-5 text-muted-foreground mr-3 mt-0.5 flex-shrink-0" />
+          <div className="space-y-1">
+            <div className="font-medium text-foreground">Preview cut lists only</div>
+            <p className="text-sm text-muted-foreground" lang="en">
+              {PREVIEW_MACHINE_UNAVAILABLE_EN}
+            </p>
+            <p className="text-sm text-muted-foreground" lang="ar" dir="rtl">
+              {PREVIEW_MACHINE_UNAVAILABLE_AR}
+            </p>
           </div>
         </div>
 
-        {/* Action Buttons — Machine-aware in Operator View */}
-        {visualizationMode === 'production' && machineDriver ? (
-          <div className="space-y-3 mt-4">
-            {/* Primary: One-Click Export */}
-            <div className="grid grid-cols-2 gap-2">
-              <Button
-                className="flex items-center justify-center"
-                onClick={() => void handleExportProductionFile()}
-                disabled={exportStatus === 'exporting' || !machineCheck?.anyCompatible}
-              >
-                {exportStatus === 'exporting' ? (
-                  <Loader2 className="h-4 w-4 mr-2 animate-spin" />
-                ) : exportStatus === 'done' ? (
-                  <CheckCircle className="h-4 w-4 mr-2" />
-                ) : (
-                  <Download className="h-4 w-4 mr-2" />
-                )}
-                {exportStatus === 'exporting'
-                  ? 'Generating...'
-                  : exportStatus === 'done'
-                    ? 'Exported!'
-                    : `Export for ${machineDriver.machineName}`}
-              </Button>
-              <Button
-                variant="outline"
-                className="flex items-center justify-center"
-                onClick={() => void handleSendToMachine()}
-                disabled={!machineCheck?.anyCompatible || sendInProgress}
-              >
-                {sendInProgress ? (
-                  <Loader2 className="h-4 w-4 mr-2 animate-spin" />
-                ) : (
-                  <Send className="h-4 w-4 mr-2" />
-                )}
-                {sendInProgress ? 'Sending...' : 'Send to Machine'}
-              </Button>
-            </div>
-
-            {/* Transfer status feedback — BIG for workshop visibility */}
-            {sendStatus && (
-              sendStatus.success ? (
-                <div className="p-6 rounded-xl border-2 border-green-400 bg-green-100 text-center animate-in fade-in duration-300">
-                  <CheckCircle className="h-12 w-12 text-success mx-auto mb-2" />
-                  <div className="text-xl font-bold text-green-800">
-                    Sent to {machineDriver?.machineName}
-                  </div>
-                  <div className="text-sm text-green-700 mt-1">
-                    {sendStatus.filename} ({(sendStatus.bytesTransferred / 1024).toFixed(1)} KB)
-                  </div>
-                </div>
-              ) : (
-                <div className="p-6 rounded-xl border-2 border-red-400 bg-red-100 text-center animate-in fade-in duration-300">
-                  <XCircle className="h-12 w-12 text-destructive mx-auto mb-2" />
-                  <div className="text-xl font-bold text-red-800">
-                    Transfer Failed
-                  </div>
-                  <div className="text-sm text-red-700 mt-1">
-                    {sendStatus.error}
-                  </div>
-                </div>
-              )
-            )}
-
-            {/* Secondary actions */}
-            <div className="grid grid-cols-2 gap-2">
-              <Button variant="outline" size="sm" className="flex items-center justify-center">
-                <Printer className="h-4 w-4 mr-2" />
-                Print Cut List
-              </Button>
-              <Button variant="outline" size="sm" className="flex items-center justify-center">
-                <Share2 className="h-4 w-4 mr-2" />
-                Share
-              </Button>
-            </div>
+        {visualizationMode === 'production' ? (
+          <div className="grid grid-cols-2 gap-2 mt-4">
+            <Button variant="outline" size="sm" className="flex items-center justify-center" disabled>
+              <Printer className="h-4 w-4 mr-2" />
+              Print Cut List
+            </Button>
+            <Button variant="outline" size="sm" className="flex items-center justify-center" disabled>
+              <Share2 className="h-4 w-4 mr-2" />
+              Share
+            </Button>
           </div>
         ) : (
-          <div className="grid grid-cols-3 gap-2 mt-4">
-            <Button className="flex items-center">
-              <Download className="h-4 w-4 mr-2" />
-              Export All
-            </Button>
-            <Button variant="outline" className="flex items-center">
+          <div className="grid grid-cols-2 gap-2 mt-4">
+            <Button variant="outline" className="flex items-center" disabled>
               <Printer className="h-4 w-4 mr-2" />
               Print
             </Button>
-            <Button variant="outline" className="flex items-center">
+            <Button variant="outline" className="flex items-center" disabled>
               <Share2 className="h-4 w-4 mr-2" />
               Share
             </Button>
