@@ -22,6 +22,14 @@ describe('buildAuthorityPayloadFromPack', () => {
       sawKerfMm: expect.any(Number),
       trimCutMm: expect.any(Number),
     });
+    expect(result.payload.ledgerTransform).toMatchObject({
+      borderPolicy: 'excluded',
+      calibrationPolicy: 'excluded',
+      missingAngleDefaultDeg: 90,
+      miterPolicy: 'profile_spec_45',
+    });
+    expect((result.payload.profiles as Array<{ occurrenceAllowanceMm: number }>)[0]
+      .occurrenceAllowanceMm).toBe(0);
   });
 
   it('fails closed without frame+sash', () => {

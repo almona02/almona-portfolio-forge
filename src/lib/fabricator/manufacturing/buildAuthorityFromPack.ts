@@ -49,13 +49,18 @@ export function buildAuthorityPayloadFromPack(
 
   const authorityProfiles = profiles
     .filter((p) => Boolean(p?.id))
-    .map((profile, index) => ({
-      role: profileRole(profile),
-      profileId: profile.id,
-      stockLengthMm: settings?.stockLengthMm ?? stockLengthMm(profile),
-      evidenceStatus: 'approved' as const,
-      approvalId: `b1000000-0000-4000-8000-${String(index + 1).padStart(12, '0')}`,
-    }));
+    .map((profile, index) => {
+      const allowance = Number(profile.cuttingAllowance);
+      return {
+        role: profileRole(profile),
+        profileId: profile.id,
+        stockLengthMm: settings?.stockLengthMm ?? stockLengthMm(profile),
+        // Catalogue cuttingAllowance stamped into authority at approve time (not client pose JSON).
+        occurrenceAllowanceMm: Number.isFinite(allowance) && allowance >= 0 ? allowance : 0,
+        evidenceStatus: 'approved' as const,
+        approvalId: `b1000000-0000-4000-8000-${String(index + 1).padStart(12, '0')}`,
+      };
+    });
 
   const hasFrame = authorityProfiles.some((p) => p.role === 'frame' || p.role.includes('frame'));
   const hasSash = authorityProfiles.some(
@@ -101,6 +106,13 @@ export function buildAuthorityPayloadFromPack(
       manufacturingSettings: {
         sawKerfMm: settings?.sawKerfMm ?? PLATFORM_MANUFACTURING_DEFAULTS.sawKerfMm,
         trimCutMm: settings?.trimCutMm ?? PLATFORM_MANUFACTURING_DEFAULTS.trimCutMm,
+      },
+      // Owner-authorized P1 interim policies (explicit — not silent exclusion).
+      ledgerTransform: {
+        borderPolicy: 'excluded',
+        calibrationPolicy: 'excluded',
+        missingAngleDefaultDeg: 90,
+        miterPolicy: 'profile_spec_45',
       },
     },
   };

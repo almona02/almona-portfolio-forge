@@ -25,10 +25,10 @@ const sash: Profile = { ...frame, id: 'PS-6601-SASH', name: 'Sash', profileRole:
 const authority = {
   manufacturingSettings: { sawKerfMm: 4, trimCutMm: 10 },
   profiles: [
-    { profileId: 'PS-6601-FRAME', stockLengthMm: 6500, evidenceStatus: 'approved' },
-    { profileId: 'PS-6601-SASH', stockLengthMm: 6000, evidenceStatus: 'approved' },
-    { profileId: 'PS-6601-SASH', stockLengthMm: 6500, evidenceStatus: 'approved' },
-    { profileId: 'PS-6601-SASH', stockLengthMm: 7000, evidenceStatus: 'pending' },
+    { profileId: 'PS-6601-FRAME', stockLengthMm: 6500, occurrenceAllowanceMm: 3, evidenceStatus: 'approved' },
+    { profileId: 'PS-6601-SASH', stockLengthMm: 6000, occurrenceAllowanceMm: 3, evidenceStatus: 'approved' },
+    { profileId: 'PS-6601-SASH', stockLengthMm: 6500, occurrenceAllowanceMm: 3, evidenceStatus: 'approved' },
+    { profileId: 'PS-6601-SASH', stockLengthMm: 7000, occurrenceAllowanceMm: 3, evidenceStatus: 'pending' },
   ],
 };
 
@@ -53,8 +53,9 @@ describe('resolveApprovedSolverInputs', () => {
     expect(resolved.stockByProfile).toEqual({ 'PS-6601-FRAME': { stockLengthMm: 6500 } });
     expect(resolved.profiles[0].specifications).toMatchObject({ stockLengthMm: 6500, sawKerf: 4, barEndTrim: 10 });
     expect(resolved.profiles[0].barLength).toBe(6500);
-    // Allowance is untouched: it is applied once by physicalCutForOccurrence, not here.
+    // Authority occurrenceAllowanceMm is stamped for physicalCutForOccurrence.
     expect(resolved.profiles[0].cuttingAllowance).toBe(3);
+    expect((resolved.profiles[0] as Profile & { occurrenceAllowanceMm?: number }).occurrenceAllowanceMm).toBe(3);
   });
 
   it('requires an explicit choice when several stock lengths are approved and rejects unapproved picks', () => {

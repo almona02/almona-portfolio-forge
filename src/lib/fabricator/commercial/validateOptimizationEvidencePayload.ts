@@ -9,6 +9,7 @@
 
 import { PLATFORM_MANUFACTURING_DEFAULTS } from '@/lib/fabricator/ManufacturingSettings';
 import { barConsumedLengthMm } from '@/lib/fabricator/barPackAccounting';
+import { evidenceCutKey } from './evidenceNumericCanonical';
 
 export interface EvidenceCutSpec {
   cutId: string;
@@ -66,7 +67,12 @@ const LENGTH_TOLERANCE_MM = 0.001;
 
 function cutKey(cut: EvidenceCutSpec): string {
   const angle = Number.isFinite(cut.angle) ? Number(cut.angle) : 0;
-  return [cut.cutId, cut.profileId, Number(cut.length).toFixed(3), String(angle)].join(':');
+  return evidenceCutKey({
+    cutId: cut.cutId,
+    profileId: cut.profileId,
+    length: Number(cut.length),
+    angle,
+  });
 }
 
 export function canonicalizeRequiredCuts(required: EvidenceCutSpec[]): string {

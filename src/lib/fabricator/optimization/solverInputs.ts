@@ -29,6 +29,8 @@ export interface ApprovedAuthorityLike {
     readonly profileId: string;
     readonly stockLengthMm: number;
     readonly evidenceStatus?: string;
+    /** Approved occurrence allowance stamped at authority approve (P1). */
+    readonly occurrenceAllowanceMm?: number;
   }>;
   readonly manufacturingSettings: { readonly sawKerfMm: number; readonly trimCutMm: number } | null | undefined;
 }
@@ -164,7 +166,16 @@ export function resolveApprovedSolverInputs(
       stockLengthMm,
       ...(availableBars !== undefined ? { availableBars } : {}),
     };
-    profiles.push({
+    // Stamp authority occurrence allowance onto the bound profile so
+    // physicalCutForOccurrence resolves authority-bound allowance (P1).
+    const approvedRows = authority.profiles.filter(
+      (p) => p.profileId === profile.id && p.evidenceStatus === 'approved',
+    );
+    const allowanceCandidates = approvedRows
+      .map((p) => p.occurrenceAllowanceMm)
+      .filter((n): n is number => typeof n === 'number' && Number.isFinite(n) && n >= 0);
+
+    const bound: Profile & { occurrenceAllowanceMm?: number } = {
       ...profile,
       barLength: stockLengthMm,
       specifications: {
@@ -173,7 +184,13 @@ export function resolveApprovedSolverInputs(
         sawKerf: kerfMm,
         barEndTrim: trimMm,
       },
-    });
+    };
+    const stampedAllowance = allowanceCandidates.at(0);
+    if (stampedAllowance !== undefined) {
+      bound.cuttingAllowance = stampedAllowance;
+      bound.occurrenceAllowanceMm = stampedAllowance;
+    }
+    profiles.push(bound);
   }
 
   if (issues.length > 0) return { ok: false, issues };

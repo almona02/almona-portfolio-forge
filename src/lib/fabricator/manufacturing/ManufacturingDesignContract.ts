@@ -37,6 +37,8 @@ export interface ApprovedProfileReference extends ApprovedAuthorityReference {
   readonly role: string;
   readonly profileId: string;
   readonly stockLengthMm: number;
+  /** Approved occurrence allowance (mm) for design-ledger physical transform. */
+  readonly occurrenceAllowanceMm: number;
 }
 
 export interface ApprovedRuleReference extends ApprovedAuthorityReference {
@@ -306,10 +308,19 @@ const normalizeAuthority = (input: ManufacturingDesignContractInput) => {
       throw new ManufacturingContractError('UNAPPROVED_PROFILE', `${field}.role`, `Profile role ${role} is duplicated.`);
     }
     roles.add(role);
+    const occurrenceAllowanceMm = Number(profile.occurrenceAllowanceMm);
+    if (!Number.isFinite(occurrenceAllowanceMm) || occurrenceAllowanceMm < 0) {
+      throw new ManufacturingContractError(
+        'UNAPPROVED_PROFILE',
+        `${field}.occurrenceAllowanceMm`,
+        'Approved occurrenceAllowanceMm must be a finite non-negative mm value.',
+      );
+    }
     return Object.freeze({
       role,
       profileId: requireNonEmptyIdentity(profile.profileId, `${field}.profileId`),
       stockLengthMm: requirePositiveFinite(profile.stockLengthMm, `${field}.stockLengthMm`),
+      occurrenceAllowanceMm,
       evidenceStatus: 'approved' as const,
       approvalId: profile.approvalId.trim(),
     });
@@ -533,6 +544,7 @@ const serializedContractSchema = z.object({
     role: z.string(),
     profileId: z.string(),
     stockLengthMm: z.number(),
+    occurrenceAllowanceMm: z.number().finite().nonnegative(),
   })),
   cuttingRules: z.array(ruleSchema),
   toleranceRule: ruleSchema,
