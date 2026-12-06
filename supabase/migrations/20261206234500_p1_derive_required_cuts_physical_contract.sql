@@ -17,6 +17,7 @@ AS $$
 DECLARE
   v_prof JSONB;
   v_allow NUMERIC;
+  v_distinct NUMERIC[] := ARRAY[]::NUMERIC[];
   i INT;
 BEGIN
   IF p_authority IS NULL OR jsonb_typeof(p_authority->'profiles') IS DISTINCT FROM 'array' THEN
@@ -27,19 +28,32 @@ BEGIN
   END IF;
   FOR i IN 0 .. jsonb_array_length(p_authority->'profiles') - 1 LOOP
     v_prof := p_authority->'profiles'->i;
-    IF coalesce(nullif(trim(v_prof->>'profileId'), ''), '') = trim(p_profile_id) THEN
-      BEGIN
-        v_allow := NULLIF(v_prof->>'occurrenceAllowanceMm', '')::NUMERIC;
-      EXCEPTION WHEN others THEN
-        RAISE EXCEPTION 'authority occurrenceAllowanceMm invalid for profile %', p_profile_id;
-      END;
-      IF v_allow IS NULL OR v_allow < 0 THEN
-        RAISE EXCEPTION 'authority occurrenceAllowanceMm required for profile %', p_profile_id;
-      END IF;
-      RETURN v_allow;
+    IF coalesce(nullif(trim(v_prof->>'profileId'), ''), '') <> trim(p_profile_id) THEN
+      CONTINUE;
+    END IF;
+    -- Only approved catalogue rows bind occurrence allowance (parity with client).
+    IF coalesce(v_prof->>'evidenceStatus', '') <> 'approved' THEN
+      CONTINUE;
+    END IF;
+    BEGIN
+      v_allow := NULLIF(v_prof->>'occurrenceAllowanceMm', '')::NUMERIC;
+    EXCEPTION WHEN others THEN
+      RAISE EXCEPTION 'authority occurrenceAllowanceMm invalid for profile %', p_profile_id;
+    END;
+    IF v_allow IS NULL OR v_allow < 0 THEN
+      RAISE EXCEPTION 'authority occurrenceAllowanceMm required for profile %', p_profile_id;
+    END IF;
+    IF NOT (v_allow = ANY (v_distinct)) THEN
+      v_distinct := array_append(v_distinct, v_allow);
     END IF;
   END LOOP;
-  RAISE EXCEPTION 'authority profile % not found for occurrence allowance', p_profile_id;
+  IF coalesce(array_length(v_distinct, 1), 0) = 0 THEN
+    RAISE EXCEPTION 'authority profile % not found for occurrence allowance', p_profile_id;
+  END IF;
+  IF array_length(v_distinct, 1) > 1 THEN
+    RAISE EXCEPTION 'authority occurrenceAllowanceMm ambiguous for profile %', p_profile_id;
+  END IF;
+  RETURN v_distinct[1];
 END;
 $$;
 

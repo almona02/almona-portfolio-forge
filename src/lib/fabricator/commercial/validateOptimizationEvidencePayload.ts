@@ -9,7 +9,7 @@
 
 import { PLATFORM_MANUFACTURING_DEFAULTS } from '@/lib/fabricator/ManufacturingSettings';
 import { barConsumedLengthMm } from '@/lib/fabricator/barPackAccounting';
-import { evidenceCutKey } from './evidenceNumericCanonical';
+import { canonicalizeEvidenceLengthMm, evidenceCutKey } from './evidenceNumericCanonical';
 
 export interface EvidenceCutSpec {
   cutId: string;
@@ -170,11 +170,18 @@ function cutAngle(cut: EvidenceCutSpec): number {
  * diagnostics below read the typed spec, not the key.
  */
 function occurrenceKey(cut: EvidenceCutSpec): string {
-  return JSON.stringify([cut.cutId, cut.profileId, Number(cut.length).toFixed(3), String(cutAngle(cut))]);
+  // Half-away 3dp (not raw toFixed) so JS/SQL ledger keys agree at halfway boundaries.
+  // JSON array keeps cutIds that themselves contain ':' (e.g. PS-6601-BEAD:glazing_bead:0).
+  return JSON.stringify([
+    cut.cutId,
+    cut.profileId,
+    canonicalizeEvidenceLengthMm(Number(cut.length)),
+    String(cutAngle(cut)),
+  ]);
 }
 
 function describeCut(cut: EvidenceCutSpec): string {
-  return `${cut.profileId} ${Number(cut.length).toFixed(3)} mm @ ${cutAngle(cut)}°`;
+  return `${cut.profileId} ${canonicalizeEvidenceLengthMm(Number(cut.length))} mm @ ${cutAngle(cut)}°`;
 }
 
 function groupByCutId(cuts: EvidenceCutSpec[]): Map<string, EvidenceCutSpec[]> {
@@ -223,8 +230,11 @@ function reconcileDesignLedger(
       if (got.profileId !== req.profileId) {
         return `design ledger substituted profile for cut ${cutId} (required ${req.profileId}, placed ${got.profileId})`;
       }
-      if (Math.abs(Number(got.length) - Number(req.length)) > LENGTH_TOLERANCE_MM) {
-        return `design ledger wrongly sized cut ${cutId} (required ${Number(req.length).toFixed(3)} mm, placed ${Number(got.length).toFixed(3)} mm)`;
+      if (
+        canonicalizeEvidenceLengthMm(Number(got.length)) !==
+        canonicalizeEvidenceLengthMm(Number(req.length))
+      ) {
+        return `design ledger wrongly sized cut ${cutId} (required ${canonicalizeEvidenceLengthMm(Number(req.length))} mm, placed ${canonicalizeEvidenceLengthMm(Number(got.length))} mm)`;
       }
       if (cutAngle(got) !== cutAngle(req)) {
         return `design ledger wrong angle for cut ${cutId} (required ${cutAngle(req)}°, placed ${cutAngle(got)}°)`;

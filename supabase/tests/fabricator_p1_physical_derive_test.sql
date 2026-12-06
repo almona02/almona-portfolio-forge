@@ -1,7 +1,7 @@
 -- P1 physical derive parity. Disposable fixtures; all writes rolled back.
 BEGIN;
 SET LOCAL search_path TO public, extensions, pg_temp;
-SELECT plan(14);
+SELECT plan(15);
 
 INSERT INTO auth.users(id, instance_id, aud, role, email, created_at, updated_at)
 VALUES (
@@ -178,6 +178,19 @@ SELECT throws_ok(
   )$$,
   'authority occurrenceAllowanceMm required for profile PS-FRAME',
   'missing occurrenceAllowanceMm raises'
+);
+
+-- Distinct allowances for the same profile are ambiguous (no silent first-match).
+SELECT throws_ok(
+  $$SELECT public.authority_occurrence_allowance_mm(
+    '{"profiles":[
+      {"profileId":"PS-FRAME","stockLengthMm":6000,"occurrenceAllowanceMm":3,"evidenceStatus":"approved"},
+      {"profileId":"PS-FRAME","stockLengthMm":6500,"occurrenceAllowanceMm":5,"evidenceStatus":"approved"}
+    ]}'::jsonb,
+    'PS-FRAME'
+  )$$,
+  'authority occurrenceAllowanceMm ambiguous for profile PS-FRAME',
+  'ambiguous occurrenceAllowanceMm raises'
 );
 
 SELECT * FROM finish();

@@ -67,6 +67,39 @@ describe('resolveApprovedSolverInputs', () => {
     });
   });
 
+  it('rejects when approved rows for one profile disagree on occurrenceAllowanceMm', () => {
+    const ambiguous = {
+      ...authority,
+      profiles: [
+        { profileId: 'PS-6601-FRAME', stockLengthMm: 6000, occurrenceAllowanceMm: 3, evidenceStatus: 'approved' },
+        { profileId: 'PS-6601-FRAME', stockLengthMm: 6500, occurrenceAllowanceMm: 5, evidenceStatus: 'approved' },
+      ],
+    };
+    const resolved = resolveApprovedSolverInputs([frame], ambiguous, { 'PS-6601-FRAME': 6500 });
+    expect(resolved.ok).toBe(false);
+    if (resolved.ok) return;
+    expect(resolved.issues).toEqual([
+      expect.objectContaining({
+        code: 'ALLOWANCE_AMBIGUOUS',
+        profileId: 'PS-6601-FRAME',
+      }),
+    ]);
+  });
+
+  it('accepts duplicate approved stock rows when occurrenceAllowanceMm agrees', () => {
+    const sameAllowance = {
+      ...authority,
+      profiles: [
+        { profileId: 'PS-6601-FRAME', stockLengthMm: 6000, occurrenceAllowanceMm: 3, evidenceStatus: 'approved' },
+        { profileId: 'PS-6601-FRAME', stockLengthMm: 6500, occurrenceAllowanceMm: 3, evidenceStatus: 'approved' },
+      ],
+    };
+    const resolved = resolveApprovedSolverInputs([frame], sameAllowance, { 'PS-6601-FRAME': 6500 });
+    expect(resolved.ok).toBe(true);
+    if (!resolved.ok) return;
+    expect((resolved.profiles[0] as Profile & { occurrenceAllowanceMm?: number }).occurrenceAllowanceMm).toBe(3);
+  });
+
   it('requires an explicit choice when several stock lengths are approved and rejects unapproved picks', () => {
     const unresolved = resolveApprovedSolverInputs([sash], authority);
     expect(unresolved.ok).toBe(false);

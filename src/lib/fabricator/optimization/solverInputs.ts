@@ -43,7 +43,8 @@ export type SolverInputIssueCode =
   | 'PROFILE_NOT_APPROVED'
   | 'STOCK_SELECTION_REQUIRED'
   | 'STOCK_NOT_APPROVED'
-  | 'STOCK_BARS_UNBOUND';
+  | 'STOCK_BARS_UNBOUND'
+  | 'ALLOWANCE_AMBIGUOUS';
 
 export interface SolverInputIssue {
   code: SolverInputIssueCode;
@@ -171,12 +172,26 @@ export function resolveApprovedSolverInputs(
     };
     // Stamp authority occurrence allowance onto the bound profile so
     // physicalCutForOccurrence resolves authority-bound allowance (P1).
+    // Duplicate approved stock-length rows for one profile are allowed only when
+    // they share one distinct finite occurrenceAllowanceMm — never take .at(0).
     const approvedRows = authority.profiles.filter(
       (p) => p.profileId === profile.id && p.evidenceStatus === 'approved',
     );
-    const allowanceCandidates = approvedRows
-      .map((p) => p.occurrenceAllowanceMm)
-      .filter((n): n is number => typeof n === 'number' && Number.isFinite(n) && n >= 0);
+    const allowanceCandidates = [
+      ...new Set(
+        approvedRows
+          .map((p) => p.occurrenceAllowanceMm)
+          .filter((n): n is number => typeof n === 'number' && Number.isFinite(n) && n >= 0),
+      ),
+    ];
+    if (allowanceCandidates.length > 1) {
+      issues.push({
+        code: 'ALLOWANCE_AMBIGUOUS',
+        profileId: profile.id,
+        message: `Approved authority rows for profile ${profile.id} disagree on occurrenceAllowanceMm (${allowanceCandidates.join(', ')} mm).`,
+      });
+      continue;
+    }
 
     const bound: Profile & { occurrenceAllowanceMm?: number } = {
       ...profile,
@@ -189,7 +204,7 @@ export function resolveApprovedSolverInputs(
         ...(authority.ledgerTransform ? { ledgerTransform: authority.ledgerTransform } : {}),
       },
     };
-    const stampedAllowance = allowanceCandidates.at(0);
+    const stampedAllowance = allowanceCandidates[0];
     if (stampedAllowance !== undefined) {
       bound.cuttingAllowance = stampedAllowance;
       bound.occurrenceAllowanceMm = stampedAllowance;
