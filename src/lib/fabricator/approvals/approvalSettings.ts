@@ -150,6 +150,7 @@ export function buildRequestAuthorityPayload(
         role: 'frame',
         profileId: `${packId}-FRAME`,
         stockLengthMm: settings.stockLengthMm,
+        occurrenceAllowanceMm: 3,
         evidenceStatus: 'approved',
         approvalId: 'b1000000-0000-4000-8000-000000000001',
       },
@@ -157,6 +158,7 @@ export function buildRequestAuthorityPayload(
         role: 'sash',
         profileId: `${packId}-SASH`,
         stockLengthMm: settings.stockLengthMm,
+        occurrenceAllowanceMm: 3,
         evidenceStatus: 'approved',
         approvalId: 'b1000000-0000-4000-8000-000000000002',
       },
@@ -181,6 +183,12 @@ export function buildRequestAuthorityPayload(
     manufacturingSettings: {
       sawKerfMm: settings.sawKerfMm,
       trimCutMm: settings.trimCutMm,
+    },
+    ledgerTransform: {
+      borderPolicy: 'excluded',
+      calibrationPolicy: 'excluded',
+      missingAngleDefaultDeg: 90,
+      miterPolicy: 'profile_spec_45',
     },
   }
 }

@@ -99,6 +99,7 @@ export function buildVendorAuthorityPayload(
       role: 'frame',
       profileId: pack.frameProfileId,
       stockLengthMm,
+      occurrenceAllowanceMm: 3,
       evidenceStatus: 'approved',
       approvalId: profileApproval,
     },
@@ -106,16 +107,26 @@ export function buildVendorAuthorityPayload(
       role: 'sash',
       profileId: pack.sashProfileId,
       stockLengthMm,
+      occurrenceAllowanceMm: 3,
       evidenceStatus: 'approved',
       approvalId: 'b1000000-0000-4000-8000-000000000002',
     },
-    ...(pack.extraProfiles ?? []).map((p, i) => ({
-      role: p.role,
-      profileId: p.profileId,
-      stockLengthMm,
-      evidenceStatus: 'approved' as const,
-      approvalId: `b1000000-0000-4000-8000-${String(i + 10).padStart(12, '0')}`,
-    })),
+    ...(pack.extraProfiles ?? []).map((p, i) => {
+      // Interim catalogue allowances for PS extras (match workshop pack values).
+      const allowanceById: Record<string, number> = {
+        'PS-6601-INTERLOCK': 2,
+        'PS-6601-TRACK': 2,
+        'PS-6601-BEAD': 1,
+      };
+      return {
+        role: p.role,
+        profileId: p.profileId,
+        stockLengthMm,
+        occurrenceAllowanceMm: allowanceById[p.profileId] ?? 3,
+        evidenceStatus: 'approved' as const,
+        approvalId: `b1000000-0000-4000-8000-${String(i + 10).padStart(12, '0')}`,
+      };
+    }),
   ];
 
   return {
@@ -149,6 +160,12 @@ export function buildVendorAuthorityPayload(
     manufacturingSettings: {
       sawKerfMm: settings.sawKerfMm,
       trimCutMm: settings.trimCutMm,
+    },
+    ledgerTransform: {
+      borderPolicy: 'excluded',
+      calibrationPolicy: 'excluded',
+      missingAngleDefaultDeg: 90,
+      miterPolicy: 'profile_spec_45',
     },
   };
 }

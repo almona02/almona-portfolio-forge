@@ -1,15 +1,14 @@
 /**
  * YilmazMachineDriver — Adapter implementing MachineInterface
  *
- * Wires the three existing Yilmaz subsystems through the unified contract:
+ * Wires existing Yilmaz subsystems through the unified contract:
  *
- *   validate()              → MachineCompatibilityChecker (design-time)
- *   generateProductionFile() → YilmazCutListAdapter (CSV/MDB export)
- *   sendToMachine()          → YilmazNetworkProtocol (WebSocket upload)
+ *   validate()               → MachineCompatibilityChecker (design-time)
+ *   generateProductionFile() → YilmazCutListAdapter (CSV only on this path)
+ *   sendToMachine()          → fail-closed TransferStatus (transport not available)
  *
- * This is the "One-Click Export" driver. The Enhanced3DPreview Operator View
- * calls validate() for the badge. The Production View calls
- * generateProductionFile() + sendToMachine() for the full pipeline.
+ * Preview callers must not treat this driver as a live machine pipeline.
+ * Direct WebSocket upload is intentionally unavailable; see MACHINE_SEND_STATUS.
  *
  * IMPORTANT: This class does NOT duplicate logic. It delegates to existing
  * code that has been tested independently. It is the "glue" layer.
@@ -19,6 +18,7 @@
 
 import { YilmazCutListAdapter, type YilmazExportOptions } from '@/integrations/yilmaz/YilmazCutListAdapter';
 import type { YilmazMachineModel } from '@/integrations/yilmaz/YilmazGCodeGenerator';
+import { MACHINE_SEND_STATUS } from '@/lib/fabricator/production/machineSendAvailability';
 import {
     YILMAZ_AIM_3410,
     YILMAZ_ALM_6510,
@@ -78,7 +78,8 @@ export class YilmazMachineDriver implements MachineInterface {
     this.machineName = this.definition.machineName;
     this.cutListAdapter = new YilmazCutListAdapter();
 
-    // Network protocol is optional — only needed for sendToMachine()
+    // Network protocol may be constructed for compatibility with callers that
+    // supply config, but sendToMachine never invokes transport.
     if (networkConfig) {
       this.networkProtocol = new YilmazNetworkProtocol(networkConfig);
     }
@@ -103,21 +104,17 @@ export class YilmazMachineDriver implements MachineInterface {
   // ─── 2. GENERATE PRODUCTION FILE ───────────────────────────────
 
   /**
-   * "Create the file this machine needs to cut/mill."
+   * Create a machine file from a present cutting plan only.
    *
-   * Pipeline:
-   *   WindowUnit → CuttingPlan[] (via optimization data)
-   *   CuttingPlan[] → CSV or MDB (via YilmazCutListAdapter)
-   *   → Blob (ready for download or sendToMachine)
-   *
-   * The format depends on machine series:
-   *   - CNC series (ALM/AIM/PIM): MDB preferred, CSV fallback
-   *   - DC series (mitre saws): CSV
+   * Requires non-empty unit.optimization.cuttingPlan. A present plan is not
+   * an approved or released plan — this guard only checks presence.
+   * Synthetic Path B / absolute dimension fallbacks are disabled.
+   * MDB is rejected before the adapter; supported CSV proceeds.
    */
   async generateProductionFile(unit: WindowUnit): Promise<Blob> {
     // ─── GHOST DATA CHECK ──────────────────────────────────────────
-    // Sending an empty CSV header (or MDB with zero rows) to older CNC
-    // controllers can crash the firmware or hang the UI. Fail fast here.
+    // Sending an empty CSV header to older CNC controllers can crash the
+    // firmware or hang the UI. Fail fast here.
     if (!unit || unit.overallWidth <= 0 || unit.overallHeight <= 0) {
       throw new Error(
         `[SAFETY] Cannot generate production file: WindowUnit has invalid dimensions ` +
@@ -126,26 +123,33 @@ export class YilmazMachineDriver implements MachineInterface {
       );
     }
 
-    const hasOptimization = unit.optimization?.cuttingPlan && unit.optimization.cuttingPlan.length > 0;
-    const hasComponents = unit.components && unit.components.length > 0;
-
-    if (!hasOptimization && !hasComponents) {
+    // Present-plan guard (before extraction). Presence ≠ approved/released.
+    const presentPlan = unit.optimization?.cuttingPlan;
+    if (!presentPlan || presentPlan.length === 0) {
       throw new Error(
-        `[SAFETY] Cannot generate production file: WindowUnit "${unit.id}" has no ` +
-        `components and no optimization data. The machine would receive an empty ` +
-        `file. Add at least one component or run optimization first.`
+        `[SAFETY] Cannot generate production file: WindowUnit "${unit?.id ?? 'unknown'}" ` +
+        `has no present cutting plan. Synthetic component/dimension cut fallbacks are ` +
+        `disabled. A present plan is required and is not an approved or released plan.`
       );
     }
 
-    // Step 1: Extract cutting plans from WindowUnit
+    // MDB is unsupported on this driver path — reject before adapter invocation.
+    // Do not silently substitute CSV. Do not claim an unverified binary writer.
+    if (this.definition.exportFormat === 'mdb') {
+      throw new Error(
+        `[SAFETY] MDB export is not supported on this driver path for ${this.machineName}. ` +
+        `Use a CSV-capable machine definition on this driver. This path does not emit a ` +
+        `controller-ready MDB file.`
+      );
+    }
+
+    // Step 1: Extract cutting plans (Path A only — present plan)
     const cuttingPlans = this.extractCuttingPlans(unit);
 
-    // Step 2: Determine export format based on machine series
+    // Step 2: CSV only (non-mdb definitions map here)
     const series = MODEL_TO_SERIES[this.model] || 'cnc';
-    const format = this.definition.exportFormat === 'mdb' ? 'mdb' : 'csv';
-
     const exportOptions: YilmazExportOptions = {
-      format,
+      format: 'csv',
       machineSeries: series,
       includeBarcodes: true,
       includeMetadata: true,
@@ -164,76 +168,31 @@ export class YilmazMachineDriver implements MachineInterface {
       },
     };
 
-    // Step 3: Generate via adapter
+    // Step 3: Generate via adapter (CSV only reaches here)
     const result = await this.cutListAdapter.export(data, exportOptions);
 
     // Step 4: Convert to Blob
     if (typeof result === 'string') {
-      // CSV string
       return new Blob([result], { type: 'text/csv;charset=utf-8' });
-    } else {
-      // MDB interchange payload (JSON, not a Jet binary — see the ALM6510 binary endpoint)
-      return new Blob([result as BlobPart], { type: 'application/json' });
     }
+
+    throw new Error(
+      `[SAFETY] Unexpected non-CSV adapter result for ${this.machineName}.`
+    );
   }
 
   // ─── 3. SEND TO MACHINE ────────────────────────────────────────
 
   /**
-   * "Upload the file to the machine over the network."
-   *
-   * Delegates to YilmazNetworkProtocol.uploadCuttingList()
-   * which uses WebSocket to push to the machine controller.
-   *
-   * Requires a network config to be provided at construction time.
+   * Direct machine send is unavailable. Always returns a failed TransferStatus
+   * using MACHINE_SEND_STATUS.reason and never invokes network transport,
+   * whether or not networkConfig was supplied at construction.
    */
-  async sendToMachine(file: Blob): Promise<TransferStatus> {
-    if (!this.networkProtocol) {
-      return {
-        success: false,
-        error: 'No network configuration provided. Connect to the machine first.',
-      };
-    }
-
-    try {
-      // Convert Blob to string for the protocol
-      const text = await file.text();
-      const filename = `almona_${this.model}_${Date.now()}.${
-        file.type.includes('csv') ? 'csv' : 'mdb'
-      }`;
-
-      // Ensure connected
-      if (!this.networkProtocol.isConnectedToMachine()) {
-        const connected = await this.networkProtocol.connect();
-        if (!connected) {
-          return {
-            success: false,
-            error: `Failed to connect to ${this.machineName}. Check network connection.`,
-          };
-        }
-      }
-
-      // Upload
-      const success = await this.networkProtocol.uploadCuttingList(text, filename);
-
-      if (success) {
-        return {
-          success: true,
-          filename,
-          bytesTransferred: text.length,
-        };
-      } else {
-        return {
-          success: false,
-          error: `Upload to ${this.machineName} failed. Machine may be busy.`,
-        };
-      }
-    } catch (error) {
-      return {
-        success: false,
-        error: `Transfer error: ${error instanceof Error ? error.message : String(error)}`,
-      };
-    }
+  sendToMachine(_file: Blob): Promise<TransferStatus> {
+    return Promise.resolve({
+      success: false,
+      error: MACHINE_SEND_STATUS.reason,
+    });
   }
 
   // ─── Helpers ──────────────────────────────────────────────────────
@@ -241,69 +200,18 @@ export class YilmazMachineDriver implements MachineInterface {
   /**
    * Extract CuttingPlan[] from a WindowUnit.
    *
-   * If the unit has optimization data (from the Optimization tab),
-   * we use that directly. Otherwise, we build a basic plan from
-   * the unit's components.
+   * Only Path A is supported: a present non-empty optimization.cuttingPlan.
+   * Path B (component synthesis) and absolute dimension fallbacks are disabled.
    */
   private extractCuttingPlans(unit: WindowUnit): CuttingPlan[] {
-    // Path A: Unit already has optimization results (preferred)
     if (unit.optimization?.cuttingPlan && unit.optimization.cuttingPlan.length > 0) {
       return unit.optimization.cuttingPlan;
     }
 
-    // Path B: Build a basic cutting plan from components
-    // This is the fallback when optimization hasn't been run yet.
-    const cuts: Array<{ length: number; angle: number; componentId: string; waste: number }> =
-      (unit.components || []).map((comp, i) => ({
-        length: (comp as any).length || Math.max(unit.overallWidth, unit.overallHeight),
-        angle: (comp as any).angle || 90,
-        componentId: comp.type ? `${comp.type}-${i}` : `comp-${i}`,
-        waste: 0,
-      }));
-
-    if (cuts.length === 0) {
-      // Absolute fallback: create frame cuts from overall dimensions
-      const w = unit.overallWidth;
-      const h = unit.overallHeight;
-      cuts.push(
-        { length: w, angle: 45, componentId: 'frame-top', waste: 0 },
-        { length: w, angle: 45, componentId: 'frame-bottom', waste: 0 },
-        { length: h, angle: 45, componentId: 'frame-left', waste: 0 },
-        { length: h, angle: 45, componentId: 'frame-right', waste: 0 },
-      );
-    }
-
-    // Determine material type — default to 'aluminum'
-    const materialRaw = (unit.type || 'aluminum').toLowerCase();
-    const material: 'aluminum' | 'upvc' | 'wood' =
-      materialRaw.includes('upvc') || materialRaw.includes('pvc')
-        ? 'upvc'
-        : materialRaw.includes('wood')
-          ? 'wood'
-          : 'aluminum';
-
-    return [
-      {
-        profile: {
-          id: unit.systemPackId || 'default',
-          name: unit.systemPackId || 'Almona Profile',
-          material,
-          color: unit.color || 'RAL 9016',
-          width: 60,
-          height: 50,
-          thickness: 2,
-          costPerMeter: 0,
-          cuttingAllowance: 0,
-          stockQuantity: 0,
-          minStockLevel: 0,
-          supplier: 'Almona',
-        },
-        stockLength: 6000,
-        cuts,
-        totalWaste: 0,
-        utilization: 0,
-      },
-    ];
+    throw new Error(
+      `[SAFETY] No present cutting plan on WindowUnit "${unit.id}". ` +
+      `Synthetic cut construction is disabled.`
+    );
   }
 
   /**
@@ -321,7 +229,8 @@ export class YilmazMachineDriver implements MachineInterface {
   }
 
   /**
-   * Check if network connection is available.
+   * Check if network configuration was supplied at construction.
+   * Does not imply send transport is available.
    */
   isNetworkAvailable(): boolean {
     return this.networkProtocol !== null;
@@ -341,9 +250,10 @@ export class YilmazMachineDriver implements MachineInterface {
  * Create a driver for a specific Yilmaz machine.
  *
  * Usage:
- *   const driver = createYilmazDriver('ALM-6510');
+ *   const driver = createYilmazDriver('DC-421-PBS');
  *   const result = driver.validate(windowUnit);
  *   const file = await driver.generateProductionFile(windowUnit);
+ *   // sendToMachine always fail-closes with MACHINE_SEND_STATUS
  */
 export function createYilmazDriver(
   model: YilmazMachineModel,
@@ -353,8 +263,8 @@ export function createYilmazDriver(
 }
 
 /**
- * Pre-configured drivers for the most common machines in Egyptian workshops.
- * These are offline-only (no network config) — call sendToMachine after connecting.
+ * Pre-configured drivers for common machines.
+ * Offline-only (no network config). sendToMachine fail-closes for all instances.
  */
 export const DRIVERS = {
   ALM_6510: new YilmazMachineDriver('ALM-6510'),

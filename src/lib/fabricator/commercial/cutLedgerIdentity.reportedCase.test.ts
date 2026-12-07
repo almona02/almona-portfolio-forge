@@ -185,8 +185,18 @@ function authority() {
     cuttingRules: [{ approvalId: 'b2000000-0000-4000-8000-000000000020', ruleId: 'cut-a', revision: 1, evidenceStatus: 'approved', deductions: {}, allowances: {}, applicability: {} }],
     authorityApprovalId: 'auth-1',
     manufacturingSettings: { sawKerfMm: KERF_MM, trimCutMm: TRIM_MM },
+    ledgerTransform: {
+      borderPolicy: 'excluded' as const,
+      calibrationPolicy: 'excluded' as const,
+      missingAngleDefaultDeg: 90,
+      miterPolicy: 'profile_spec_45' as const,
+    },
     profiles: ['PS-6601-FRAME', 'PS-6601-SASH', 'PS-6601-INTERLOCK', 'PS-6601-TRACK', 'PS-6601-BEAD'].map((profileId) => ({
-      profileId, stockLengthMm: 6000, evidenceStatus: 'approved', approvalId: `b1-${profileId}`,
+      profileId,
+      stockLengthMm: 6000,
+      occurrenceAllowanceMm: profileId.includes('BEAD') ? 1 : profileId.includes('INTERLOCK') || profileId.includes('TRACK') ? 2 : 3,
+      evidenceStatus: 'approved',
+      approvalId: `b1-${profileId}`,
     })),
   };
 }
@@ -413,10 +423,27 @@ describe('Batch 1 — reported case FP-Y0RIPV pos 1 R9: cut-ledger identity', ()
       expect(args.p_evidence_payload.requiredCuts!.map((c) => c.cutId).sort()).toEqual(serverLedger.map((c) => c.cutId).sort());
     });
 
-    it('fails closed when the server ledger returns raw design lengths (allowance not applied)', async () => {
-      // Documents the server contract gap: derive_required_cuts_from_position (migration
-      // 20261011052158) emits saved raw cuttingLengths while placements carry the catalogue
-      // cutting allowance once. This must be rejected, not silently accepted or renamed.
+    it('accepts when the server ledger returns physical lengths (P1 parity)', async () => {
+      // After P1 derive, server emits raw + authority occurrenceAllowanceMm (e.g. 1500→1503).
+      const hydrated = persistAndHydrate(savedR9Unit());
+      const components = completeDesignLedger(hydrated, pack);
+      const result = await solve(components);
+      const rows = await calculator.calculateProfileBOM(hydrated, pattern, pack);
+      const physicalServerLedger = expectedLedger(components);
+      rpc.mockImplementation((name: string) => name === 'derive_required_cuts_from_position'
+        ? Promise.resolve({ data: physicalServerLedger, error: null })
+        : Promise.resolve({ data: POSITION_ID, error: null }));
+
+      const recorded = await recordOptimizationEvidence({
+        positionId: POSITION_ID, expectedRevision: 9, designRevision: 9,
+        bom: { profiles: rows } as CompleteBOM, optimizationResult: result,
+      });
+      expect(recorded).toEqual({ ok: true, positionId: POSITION_ID });
+      expect(rpc).toHaveBeenCalledWith('record_fabricator_optimization_evidence', expect.anything());
+    });
+
+    it('fails closed when the server ledger still returns raw design lengths', async () => {
+      // Pre-P1 / misconfigured derive must not silently accept raw-vs-physical mismatch.
       const hydrated = persistAndHydrate(savedR9Unit());
       const components = completeDesignLedger(hydrated, pack);
       const result = await solve(components);
