@@ -3,7 +3,23 @@
  * Establishes performance baselines for Phase 1 and Phase 2 features
  */
 
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
+
+// Remnant ML prediction path queries Supabase; mock it so the timing gate measures
+// predictor work instead of network connect/timeout latency on CI runners.
+vi.mock('@/lib/supabase', () => ({
+  supabase: {
+    from: vi.fn(() => ({
+      select: vi.fn().mockReturnThis(),
+      eq: vi.fn().mockReturnThis(),
+      gte: vi.fn().mockReturnThis(),
+      lte: vi.fn().mockReturnThis(),
+      order: vi.fn().mockReturnThis(),
+      limit: vi.fn().mockResolvedValue({ data: [], error: null }),
+    })),
+  },
+}));
+
 import { AdaptiveSolver } from '@/algorithms/adaptiveSolver';
 import { GreedyHeuristic } from '@/algorithms/greedyHeuristic';
 import { LinearProgrammingOptimizer } from '@/algorithms/linearProgramming';

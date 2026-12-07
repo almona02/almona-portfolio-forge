@@ -21,6 +21,7 @@ import { fingerprintBom } from '@/lib/fabricator/positionRelease';
 import type { StockReservationEvidence, WorkflowIdentity } from '@/store/workflowStore';
 import { workflowIdentityMatches } from '@/store/workflowStore';
 import type { Profile } from '@/types/fabricator';
+import type { LedgerTransformPolicy } from './ledgerTransformContract';
 
 export type OptimizationMode = 'production' | 'simulation';
 
@@ -29,8 +30,12 @@ export interface ApprovedAuthorityLike {
     readonly profileId: string;
     readonly stockLengthMm: number;
     readonly evidenceStatus?: string;
+    /** Approved occurrence allowance stamped at authority approve (P1). */
+    readonly occurrenceAllowanceMm?: number;
   }>;
   readonly manufacturingSettings: { readonly sawKerfMm: number; readonly trimCutMm: number } | null | undefined;
+  /** Explicit ledger transform policies from approved authority (P1). */
+  readonly ledgerTransform?: LedgerTransformPolicy;
 }
 
 export type SolverInputIssueCode =
@@ -38,7 +43,9 @@ export type SolverInputIssueCode =
   | 'PROFILE_NOT_APPROVED'
   | 'STOCK_SELECTION_REQUIRED'
   | 'STOCK_NOT_APPROVED'
-  | 'STOCK_BARS_UNBOUND';
+  | 'STOCK_BARS_UNBOUND'
+  | 'ALLOWANCE_AMBIGUOUS'
+  | 'ALLOWANCE_MISSING';
 
 export interface SolverInputIssue {
   code: SolverInputIssueCode;
@@ -164,16 +171,61 @@ export function resolveApprovedSolverInputs(
       stockLengthMm,
       ...(availableBars !== undefined ? { availableBars } : {}),
     };
-    profiles.push({
+    // Stamp authority occurrence allowance onto the bound profile so
+    // physicalCutForOccurrence resolves authority-bound allowance (P1).
+    // Parity with SQL authority_occurrence_allowance_mm: every matching approved
+    // row must carry a finite non-negative allowance — malformed siblings are not
+    // silently dropped. Duplicate stock-length rows may share one distinct value.
+    const approvedRows = authority.profiles.filter(
+      (p) => p.profileId === profile.id && p.evidenceStatus === 'approved',
+    );
+    const isValidAllowance = (n: unknown): n is number =>
+      typeof n === 'number' && Number.isFinite(n) && n >= 0;
+    // Fail closed if any matching approved row is missing/invalid (SQL parity) —
+    // do not drop malformed siblings before collecting candidates.
+    if (approvedRows.length === 0 || approvedRows.some((p) => !isValidAllowance(p.occurrenceAllowanceMm))) {
+      issues.push({
+        code: 'ALLOWANCE_MISSING',
+        profileId: profile.id,
+        message: `Approved authority for profile ${profile.id} is missing a finite occurrenceAllowanceMm.`,
+      });
+      continue;
+    }
+    const allowanceCandidates = [
+      ...new Set(approvedRows.map((p) => p.occurrenceAllowanceMm).filter(isValidAllowance)),
+    ];
+    if (allowanceCandidates.length > 1) {
+      issues.push({
+        code: 'ALLOWANCE_AMBIGUOUS',
+        profileId: profile.id,
+        message: `Approved authority rows for profile ${profile.id} disagree on occurrenceAllowanceMm (${allowanceCandidates.join(', ')} mm).`,
+      });
+      continue;
+    }
+    const stampedAllowance = allowanceCandidates[0];
+    if (stampedAllowance === undefined) {
+      issues.push({
+        code: 'ALLOWANCE_MISSING',
+        profileId: profile.id,
+        message: `Approved authority for profile ${profile.id} is missing a finite occurrenceAllowanceMm.`,
+      });
+      continue;
+    }
+
+    const bound: Profile & { occurrenceAllowanceMm?: number } = {
       ...profile,
       barLength: stockLengthMm,
+      cuttingAllowance: stampedAllowance,
+      occurrenceAllowanceMm: stampedAllowance,
       specifications: {
         ...(profile.specifications ?? {}),
         stockLengthMm,
         sawKerf: kerfMm,
         barEndTrim: trimMm,
+        ...(authority.ledgerTransform ? { ledgerTransform: authority.ledgerTransform } : {}),
       },
-    });
+    };
+    profiles.push(bound);
   }
 
   if (issues.length > 0) return { ok: false, issues };

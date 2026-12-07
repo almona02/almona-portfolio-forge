@@ -24,11 +24,17 @@ const sash: Profile = { ...frame, id: 'PS-6601-SASH', name: 'Sash', profileRole:
 
 const authority = {
   manufacturingSettings: { sawKerfMm: 4, trimCutMm: 10 },
+  ledgerTransform: {
+    borderPolicy: 'excluded' as const,
+    calibrationPolicy: 'excluded' as const,
+    missingAngleDefaultDeg: 90,
+    miterPolicy: 'profile_spec_45' as const,
+  },
   profiles: [
-    { profileId: 'PS-6601-FRAME', stockLengthMm: 6500, evidenceStatus: 'approved' },
-    { profileId: 'PS-6601-SASH', stockLengthMm: 6000, evidenceStatus: 'approved' },
-    { profileId: 'PS-6601-SASH', stockLengthMm: 6500, evidenceStatus: 'approved' },
-    { profileId: 'PS-6601-SASH', stockLengthMm: 7000, evidenceStatus: 'pending' },
+    { profileId: 'PS-6601-FRAME', stockLengthMm: 6500, occurrenceAllowanceMm: 3, evidenceStatus: 'approved' },
+    { profileId: 'PS-6601-SASH', stockLengthMm: 6000, occurrenceAllowanceMm: 3, evidenceStatus: 'approved' },
+    { profileId: 'PS-6601-SASH', stockLengthMm: 6500, occurrenceAllowanceMm: 3, evidenceStatus: 'approved' },
+    { profileId: 'PS-6601-SASH', stockLengthMm: 7000, occurrenceAllowanceMm: 3, evidenceStatus: 'pending' },
   ],
 };
 
@@ -53,8 +59,76 @@ describe('resolveApprovedSolverInputs', () => {
     expect(resolved.stockByProfile).toEqual({ 'PS-6601-FRAME': { stockLengthMm: 6500 } });
     expect(resolved.profiles[0].specifications).toMatchObject({ stockLengthMm: 6500, sawKerf: 4, barEndTrim: 10 });
     expect(resolved.profiles[0].barLength).toBe(6500);
-    // Allowance is untouched: it is applied once by physicalCutForOccurrence, not here.
+    // Authority occurrenceAllowanceMm + ledgerTransform stamped for physicalCutForOccurrence.
     expect(resolved.profiles[0].cuttingAllowance).toBe(3);
+    expect((resolved.profiles[0] as Profile & { occurrenceAllowanceMm?: number }).occurrenceAllowanceMm).toBe(3);
+    expect(resolved.profiles[0].specifications).toMatchObject({
+      ledgerTransform: authority.ledgerTransform,
+    });
+  });
+
+  it('rejects when approved rows lack occurrenceAllowanceMm', () => {
+    const missing = {
+      ...authority,
+      profiles: [
+        { profileId: 'PS-6601-FRAME', stockLengthMm: 6500, evidenceStatus: 'approved' },
+      ],
+    };
+    const resolved = resolveApprovedSolverInputs([frame], missing);
+    expect(resolved.ok).toBe(false);
+    if (resolved.ok) return;
+    expect(resolved.issues).toEqual([
+      expect.objectContaining({ code: 'ALLOWANCE_MISSING', profileId: 'PS-6601-FRAME' }),
+    ]);
+  });
+
+  it('rejects when any matching approved row has a malformed allowance (mixed with valid)', () => {
+    const mixed = {
+      ...authority,
+      profiles: [
+        { profileId: 'PS-6601-FRAME', stockLengthMm: 6000, occurrenceAllowanceMm: 3, evidenceStatus: 'approved' },
+        { profileId: 'PS-6601-FRAME', stockLengthMm: 6500, evidenceStatus: 'approved' },
+      ],
+    };
+    const resolved = resolveApprovedSolverInputs([frame], mixed, { 'PS-6601-FRAME': 6500 });
+    expect(resolved.ok).toBe(false);
+    if (resolved.ok) return;
+    expect(resolved.issues).toEqual([
+      expect.objectContaining({ code: 'ALLOWANCE_MISSING', profileId: 'PS-6601-FRAME' }),
+    ]);
+  });
+
+  it('rejects when approved rows for one profile disagree on occurrenceAllowanceMm', () => {
+    const ambiguous = {
+      ...authority,
+      profiles: [
+        { profileId: 'PS-6601-FRAME', stockLengthMm: 6000, occurrenceAllowanceMm: 3, evidenceStatus: 'approved' },
+        { profileId: 'PS-6601-FRAME', stockLengthMm: 6500, occurrenceAllowanceMm: 5, evidenceStatus: 'approved' },
+      ],
+    };
+    const resolved = resolveApprovedSolverInputs([frame], ambiguous, { 'PS-6601-FRAME': 6500 });
+    expect(resolved.ok).toBe(false);
+    if (resolved.ok) return;
+    expect(resolved.issues).toEqual([
+      expect.objectContaining({
+        code: 'ALLOWANCE_AMBIGUOUS',
+        profileId: 'PS-6601-FRAME',
+      }),
+    ]);
+  });
+
+  it('accepts duplicate approved stock rows when occurrenceAllowanceMm agrees', () => {
+    const sameAllowance = {
+      ...authority,
+      profiles: [
+        { profileId: 'PS-6601-FRAME', stockLengthMm: 6000, occurrenceAllowanceMm: 3, evidenceStatus: 'approved' },
+        { profileId: 'PS-6601-FRAME', stockLengthMm: 6500, occurrenceAllowanceMm: 3, evidenceStatus: 'approved' },
+      ],
+    };
+    const resolved = resolveApprovedSolverInputs([frame], sameAllowance, { 'PS-6601-FRAME': 6500 });
+    expect(resolved.ok).toBe(true);
+    if (!resolved.ok) return;
+    expect((resolved.profiles[0] as Profile & { occurrenceAllowanceMm?: number }).occurrenceAllowanceMm).toBe(3);
   });
 
   it('requires an explicit choice when several stock lengths are approved and rejects unapproved picks', () => {
@@ -128,8 +202,8 @@ describe('AdaptiveSolver with approved stock binding', () => {
   });
 
   it('kerf/trim variation changes bar count (same cuts, tighter approved settings)', async () => {
-    const loose = resolveApprovedSolverInputs([frame], { ...authority, manufacturingSettings: { sawKerfMm: 0, trimCutMm: 0 }, profiles: [{ profileId: 'PS-6601-FRAME', stockLengthMm: 6010, evidenceStatus: 'approved' }] });
-    const tight = resolveApprovedSolverInputs([frame], { ...authority, manufacturingSettings: { sawKerfMm: 4, trimCutMm: 10 }, profiles: [{ profileId: 'PS-6601-FRAME', stockLengthMm: 6010, evidenceStatus: 'approved' }] });
+    const loose = resolveApprovedSolverInputs([frame], { ...authority, manufacturingSettings: { sawKerfMm: 0, trimCutMm: 0 }, profiles: [{ profileId: 'PS-6601-FRAME', stockLengthMm: 6010, occurrenceAllowanceMm: 3, evidenceStatus: 'approved' }] });
+    const tight = resolveApprovedSolverInputs([frame], { ...authority, manufacturingSettings: { sawKerfMm: 4, trimCutMm: 10 }, profiles: [{ profileId: 'PS-6601-FRAME', stockLengthMm: 6010, occurrenceAllowanceMm: 3, evidenceStatus: 'approved' }] });
     if (!loose.ok || !tight.ok) throw new Error('fixture');
     const job = (r: typeof loose) => ({ components: components([3000, 3000]), profiles: r.profiles, stockByProfile: r.stockByProfile });
     expect((await solver().solve(job(loose), loose.profiles)).cuttingPlan).toHaveLength(1);

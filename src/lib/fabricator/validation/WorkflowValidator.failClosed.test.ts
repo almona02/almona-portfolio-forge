@@ -3,7 +3,7 @@ import type { OptimizationResult, Profile, WindowUnit } from '@/types/fabricator
 import type { CompleteBOM } from '@/lib/fabricator/PresetAwareBOMGenerator';
 import { validateOptimizationInputs, validateOptimizationReconciliation, validateOptimizationResult, validateStepTransition, WorkflowValidator } from './WorkflowValidator';
 
-const profile = { id: 'profile-1' } as Profile;
+const profile = { id: 'profile-1', cuttingAllowance: 0 } as Profile;
 const validResult: OptimizationResult = {
   materialUsage: 1000, wastePercentage: 5000 / 6000 * 100, estimatedProductionTime: 10, nestingEfficiency: 1000 / 6000 * 100,
   cuttingPlan: [{ profile, stockLength: 6000, totalWaste: 5000, utilization: 1000 / 6000 * 100, cuts: [{ length: 1000, angle: 45, componentId: 'component-1', waste: 0 }] }],

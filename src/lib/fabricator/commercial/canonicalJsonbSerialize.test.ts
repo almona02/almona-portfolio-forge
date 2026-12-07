@@ -87,7 +87,7 @@ describe('canonicalJsonbSerialize', () => {
   });
 
   it('authority fingerprint uses canonical settings serialization', async () => {
-    const fp = await authorityContentFingerprint({
+    const base = {
       manufacturingSettings: { trimCutMm: 0, sawKerfMm: 4 },
       permittedStockLengths: [6500, 6000],
       cuttingRules: [
@@ -95,26 +95,69 @@ describe('canonicalJsonbSerialize', () => {
           approvalId: 'a',
           ruleId: 'cut',
           revision: 1,
-          evidenceStatus: 'approved',
+          evidenceStatus: 'approved' as const,
           deductions: { endDeductionMm: 20 },
         },
       ],
-    });
+      occurrenceAllowances: [{ profileId: 'PS-FRAME', occurrenceAllowanceMm: 3 }],
+      ledgerTransform: {
+        borderPolicy: 'excluded',
+        calibrationPolicy: 'excluded',
+        missingAngleDefaultDeg: 90,
+        miterPolicy: 'profile_spec_45',
+      },
+    };
+    const fp = await authorityContentFingerprint(base);
     expect(fp).toHaveLength(64);
     // stocks sorted ascending in canonical
     const again = await authorityContentFingerprint({
+      ...base,
       manufacturingSettings: { sawKerfMm: 4, trimCutMm: 0 },
       permittedStockLengths: [6000, 6500],
-      cuttingRules: [
-        {
-          approvalId: 'a',
-          ruleId: 'cut',
-          revision: 1,
-          evidenceStatus: 'approved',
-          deductions: { endDeductionMm: 20 },
-        },
-      ],
     });
     expect(again).toBe(fp);
+  });
+
+  it('authority fingerprint changes when occurrenceAllowance or ledgerTransform changes', async () => {
+    const rules = [
+      {
+        approvalId: 'a',
+        ruleId: 'cut',
+        revision: 1,
+        evidenceStatus: 'approved' as const,
+        deductions: { endDeductionMm: 20 },
+      },
+    ];
+    const settings = { sawKerfMm: 4, trimCutMm: 0 };
+    const stocks = [6000];
+    const ledger = {
+      borderPolicy: 'excluded' as const,
+      calibrationPolicy: 'excluded' as const,
+      missingAngleDefaultDeg: 90,
+      miterPolicy: 'profile_spec_45' as const,
+    };
+    const base = await authorityContentFingerprint({
+      manufacturingSettings: settings,
+      permittedStockLengths: stocks,
+      cuttingRules: rules,
+      occurrenceAllowances: [{ profileId: 'PS-FRAME', occurrenceAllowanceMm: 3 }],
+      ledgerTransform: ledger,
+    });
+    const allowanceChanged = await authorityContentFingerprint({
+      manufacturingSettings: settings,
+      permittedStockLengths: stocks,
+      cuttingRules: rules,
+      occurrenceAllowances: [{ profileId: 'PS-FRAME', occurrenceAllowanceMm: 5 }],
+      ledgerTransform: ledger,
+    });
+    const ledgerChanged = await authorityContentFingerprint({
+      manufacturingSettings: settings,
+      permittedStockLengths: stocks,
+      cuttingRules: rules,
+      occurrenceAllowances: [{ profileId: 'PS-FRAME', occurrenceAllowanceMm: 3 }],
+      ledgerTransform: { ...ledger, missingAngleDefaultDeg: 0 },
+    });
+    expect(allowanceChanged).not.toBe(base);
+    expect(ledgerChanged).not.toBe(base);
   });
 });
