@@ -35,7 +35,7 @@ const registerSchema = z.object({
   confirmPassword: z.string(),
   company: z.string().optional(),
   sector: z.enum(['ALUMINIUM', 'UPVC'], {
-    errorMap: () => ({ message: 'Please select a sector' })
+    message: 'Please select a sector',
   }),
   workshopLocation: z.string().min(1, 'Please select a location'),
 }).refine((data) => data.password === data.confirmPassword, {
