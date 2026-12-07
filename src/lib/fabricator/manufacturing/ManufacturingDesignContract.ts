@@ -511,9 +511,9 @@ const approvedReferenceSchema = z.object({
 const ruleSchema = approvedReferenceSchema.extend({
   ruleId: z.string(),
   revision: z.number(),
-  deductions: z.record(z.unknown()).optional(),
-  allowances: z.record(z.unknown()).optional(),
-  applicability: z.record(z.unknown()).optional(),
+  deductions: z.record(z.string(), z.unknown()).optional(),
+  allowances: z.record(z.string(), z.unknown()).optional(),
+  applicability: z.record(z.string(), z.unknown()).optional(),
 });
 
 const serializedContractSchema = z.object({

@@ -6,7 +6,7 @@ import { useAuth } from '@/context/AuthContext';
 import { api } from '@/lib/api';
 import { createTicket } from '@/lib/ticketApi';
 import { getPresignedUrl, uploadFile } from '@/lib/uploads/ticketAttachments';
-import { UnifiedTicketFormData, createTicketZodSchema } from '@/lib/validation/ticket';
+import { UnifiedTicketFormData, UnifiedTicketFormInput, createTicketZodSchema } from '@/lib/validation/ticket';
 import { ServiceTicket, TicketPriority, TicketType } from '@/types/tickets';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { useMutation } from '@tanstack/react-query';
@@ -136,7 +136,7 @@ export const TicketWizardDialog: React.FC<TicketWizardDialogProps> = ({ open, on
   // Prevent late hydration or initialValues effects from overwriting user selections after first interaction
   const userInteractedRef = useRef(false);
 
-  const form = useForm<UnifiedTicketFormData>({
+  const form = useForm<UnifiedTicketFormInput, unknown, UnifiedTicketFormData>({
     resolver: zodResolver(createTicketZodSchema),
     defaultValues: {
       // Default to maintenance preventive for requested behavior

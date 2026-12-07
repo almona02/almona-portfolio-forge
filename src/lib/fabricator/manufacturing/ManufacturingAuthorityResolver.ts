@@ -24,9 +24,9 @@ const profileSchema = approvedReferenceSchema.extend({
 const ruleSchema = approvedReferenceSchema.extend({
   ruleId: z.string().min(1),
   revision: z.number().int().positive(),
-  deductions: z.record(z.unknown()).optional(),
-  allowances: z.record(z.unknown()).optional(),
-  applicability: z.record(z.unknown()).optional(),
+  deductions: z.record(z.string(), z.unknown()).optional(),
+  allowances: z.record(z.string(), z.unknown()).optional(),
+  applicability: z.record(z.string(), z.unknown()).optional(),
 });
 const manufacturingSettingsSchema = z.object({
   sawKerfMm: z.number().finite().nonnegative(),

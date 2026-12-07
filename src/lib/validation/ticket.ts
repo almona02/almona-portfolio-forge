@@ -39,8 +39,9 @@ export const createTicketZodSchema = z.object({
   site_location: z.string().optional().or(z.literal('')),
   machine_serial_number: z.string().optional().or(z.literal('')),
   machine_model: z.string().optional().or(z.literal('')),
-  // Attachments (array of URLs or identifiers) - optional
-  attachments: z.array(z.string().url()).optional().default([]),
+  // Attachments (array of URLs or identifiers) - optional input, defaulted output
+  attachments: z.array(z.string().url()).default([]),
 });
 
-export type UnifiedTicketFormData = z.infer<typeof createTicketZodSchema>;
+export type UnifiedTicketFormData = z.output<typeof createTicketZodSchema>;
+export type UnifiedTicketFormInput = z.input<typeof createTicketZodSchema>;
