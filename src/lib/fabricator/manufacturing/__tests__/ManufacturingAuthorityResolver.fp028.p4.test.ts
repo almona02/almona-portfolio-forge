@@ -5,7 +5,8 @@ import {
   type ManufacturingAuthorityRpcRow,
 } from '../ManufacturingAuthorityResolver';
 
-const approvalId = '41000000-0000-0000-0000-000000000001';
+// Zod 4 uuid() requires RFC variant/version nibbles (not nil-style placeholders).
+const approvalId = '41000000-0000-4000-8000-000000000001';
 const row = (): ManufacturingAuthorityRpcRow => ({
   project_id: 'project-a',
   position_id: 'position-a',
@@ -20,22 +21,28 @@ const row = (): ManufacturingAuthorityRpcRow => ({
     system: { id: 'rock60', version: '1' },
     systemPack: { id: 'rock60', revision: 1, evidenceStatus: 'approved', approvalId },
     profiles: [
-      { role: 'frame', profileId: 'R60-F', stockLengthMm: 6000, evidenceStatus: 'approved', approvalId: '51000000-0000-0000-0000-000000000001' },
-      { role: 'sash', profileId: 'R60-S', stockLengthMm: 6000, evidenceStatus: 'approved', approvalId: '51000000-0000-0000-0000-000000000002' },
+      { role: 'frame', profileId: 'R60-F', stockLengthMm: 6000, occurrenceAllowanceMm: 3, evidenceStatus: 'approved', approvalId: '51000000-0000-4000-8000-000000000001' },
+      { role: 'sash', profileId: 'R60-S', stockLengthMm: 6000, occurrenceAllowanceMm: 3, evidenceStatus: 'approved', approvalId: '51000000-0000-4000-8000-000000000002' },
     ],
     cuttingRules: [
       {
         ruleId: 'cut',
         revision: 1,
         evidenceStatus: 'approved',
-        approvalId: '61000000-0000-0000-0000-000000000001',
+        approvalId: '61000000-0000-4000-8000-000000000001',
         deductions: { endDeductionMm: 20 },
         allowances: { weldMm: 3 },
         applicability: { materials: ['aluminum'] },
       },
     ],
-    toleranceRule: { ruleId: 'tol', revision: 1, evidenceStatus: 'approved', approvalId: '61000000-0000-0000-0000-000000000002' },
+    toleranceRule: { ruleId: 'tol', revision: 1, evidenceStatus: 'approved', approvalId: '61000000-0000-4000-8000-000000000002' },
     manufacturingSettings: { sawKerfMm: 4, trimCutMm: 0 },
+    ledgerTransform: {
+      borderPolicy: 'excluded',
+      calibrationPolicy: 'excluded',
+      missingAngleDefaultDeg: 90,
+      miterPolicy: 'profile_spec_45',
+    },
   },
 });
 
@@ -64,7 +71,7 @@ describe('FP-028 / P4.5 manufacturing authority resolver', () => {
     { patch: { position_id: 'position-b' }, label: 'position' },
     { patch: { position_revision: 8 }, label: 'revision' },
     { patch: { system_pack_id: 'other' }, label: 'system' },
-    { patch: { authority_approval_id: '41000000-0000-0000-0000-000000000002' }, label: 'approval' },
+    { patch: { authority_approval_id: '41000000-0000-4000-8000-000000000002' }, label: 'approval' },
   ])('rejects mismatched $label identity', ({ patch }) => {
     expect(() => parseManufacturingAuthorityRpcRow({ ...row(), ...patch }, {
       positionId: 'position-a', revision: 7,

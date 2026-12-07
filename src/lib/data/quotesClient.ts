@@ -11,8 +11,8 @@ const quoteItemSchema = z.object({
   quantity: z.number().int().positive(),
   unit_price: z.number().nonnegative(),
   total_price: z.number().nonnegative(),
-  configurations: z.record(z.unknown()).optional().default({}),
-  specifications: z.record(z.unknown()).optional().default({}),
+  configurations: z.record(z.string(), z.unknown()).optional().default({}),
+  specifications: z.record(z.string(), z.unknown()).optional().default({}),
   notes: z.string().optional().nullable(),
 });
 

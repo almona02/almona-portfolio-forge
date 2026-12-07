@@ -59,8 +59,9 @@ const APPROVED_STOCK_MM = 6500;
 const authority = {
   projectId: 'project-a', positionId: 'position-1', positionSource: 'v2', positionRevision: 1, authorityApprovalId: 'auth-1',
   system: { id: 'sys' }, systemPack: { id: pack.meta.id, revision: 3, evidenceStatus: 'approved', approvalId: 'a' },
-  profiles: [{ role: 'frame', profileId: profile.id, stockLengthMm: APPROVED_STOCK_MM, evidenceStatus: 'approved', approvalId: 'b' }],
+  profiles: [{ role: 'frame', profileId: profile.id, stockLengthMm: APPROVED_STOCK_MM, occurrenceAllowanceMm: profile.cuttingAllowance, evidenceStatus: 'approved', approvalId: 'b' }],
   cuttingRules: [], toleranceRule: {}, manufacturingSettings: { sawKerfMm: 4, trimCutMm: 10 },
+  ledgerTransform: { borderPolicy: 'excluded', calibrationPolicy: 'excluded', missingAngleDefaultDeg: 90, miterPolicy: 'profile_spec_45' },
 };
 const currentAck = () => ({
   identity, profileIds: ['owned-1'], metersByProfile: { 'owned-1': 1 }, reservedAt: new Date().toISOString(),

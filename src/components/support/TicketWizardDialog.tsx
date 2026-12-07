@@ -136,7 +136,7 @@ export const TicketWizardDialog: React.FC<TicketWizardDialogProps> = ({ open, on
   // Prevent late hydration or initialValues effects from overwriting user selections after first interaction
   const userInteractedRef = useRef(false);
 
-  const form = useForm<UnifiedTicketFormData>({
+  const form = useForm<UnifiedTicketFormInput, unknown, UnifiedTicketFormData>({
     resolver: zodResolver(createTicketZodSchema),
     defaultValues: {
       // Default to maintenance preventive for requested behavior

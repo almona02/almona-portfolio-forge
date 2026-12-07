@@ -252,6 +252,11 @@ export async function recordOptimizationEvidence(
       manufacturingSettings: settings,
       permittedStockLengths: permittedStocks,
       cuttingRules: authority.cuttingRules,
+      occurrenceAllowances: authority.profiles.map((p) => ({
+        profileId: p.profileId,
+        occurrenceAllowanceMm: p.occurrenceAllowanceMm,
+      })),
+      ledgerTransform: authority.ledgerTransform,
     });
     const requested = input.ruleVersion?.trim() || '';
     if (requested && requested !== contentFp && requested !== authorityFp) {

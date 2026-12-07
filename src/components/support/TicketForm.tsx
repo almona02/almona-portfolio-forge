@@ -1,7 +1,7 @@
 ﻿import React, { useState, useEffect } from 'react';
 import { useForm, Controller } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
-import { createTicketZodSchema, UnifiedTicketFormData } from '@/lib/validation/ticket';
+import { createTicketZodSchema, UnifiedTicketFormData, UnifiedTicketFormInput } from '@/lib/validation/ticket';
 import { useAuth } from '@/context/AuthContext';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { createTicket, retryTicketMachineLink, type CreateTicketOutcome } from '@/lib/ticketApi';
@@ -85,7 +85,7 @@ export const TicketForm: React.FC<TicketFormProps> = ({
   const { toast } = useToast();
   const [activeTab, setActiveTab] = useState<'details' | 'attachments' | 'preview'>('details');
 
-  const form = useForm<UnifiedTicketFormData>({
+  const form = useForm<UnifiedTicketFormInput, unknown, UnifiedTicketFormData>({
     resolver: zodResolver(createTicketZodSchema),
     defaultValues: {
       type: 'general',
