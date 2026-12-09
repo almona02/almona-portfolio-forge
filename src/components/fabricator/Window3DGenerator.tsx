@@ -1576,7 +1576,6 @@ interface Window3DGeneratorProps {
     explodedView?: boolean;
     setExplodedView?: (value: boolean) => void;
     highlightDimension?: 'width' | 'height' | null;
-    mode?: 'standard' | 'pro';
     showDimensions?: boolean;
     /** Customer view hides cut/machine data and internal gates; manufacturing shows them. */
     viewMode?: PartViewMode;
@@ -2002,7 +2001,6 @@ export const Window3DGenerator = forwardRef<Window3DGeneratorRef, Window3DGenera
     enableShadows: initialShadows = true,
     explodedView: initialExplodedView = false,
     setExplodedView,
-    mode: _mode = 'pro',
     showDimensions = false,
     viewMode: initialViewMode = 'manufacturing',
     bom = null,

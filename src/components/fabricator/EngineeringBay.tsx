@@ -151,7 +151,6 @@ export const EngineeringBay: React.FC<EngineeringBayProps> = ({
     });
 
     // --- Rest of UI State ---
-    const [isPro3D, setIsPro3D] = useState<boolean>(true);
     const [selectedPreset, setSelectedPreset] = useState<string | null>(activeTemplateId);
     useEffect(() => setSelectedPreset(activeTemplateId), [activeTemplateId]);
     const [showPresetSelector, setShowPresetSelector] = useState(false);
@@ -624,36 +623,6 @@ export const EngineeringBay: React.FC<EngineeringBayProps> = ({
                     </div>
                 </CardHeader>
                 <CardContent>
-                    {/* 3D Mode Toggle */}
-                    <div className="flex items-center justify-between mb-4 gap-2">
-                        <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                            <Cpu className="h-4 w-4 text-orange-400" />
-                            <span>{t('engineering_bay.3d_engine_mode', '3D Engine Mode')}</span>
-                        </div>
-                        <div className="inline-flex rounded-md border border-border bg-background/60 p-1 text-xs">
-                            <button
-                                type="button"
-                                onClick={() => setIsPro3D(false)}
-                                className={`px-2 py-1 rounded-sm transition-colors ${!isPro3D
-                                    ? 'bg-muted text-foreground'
-                                    : 'text-muted-foreground hover:text-foreground'
-                                    }`}
-                            >
-                                {t('engineering_bay.standard_3d', 'Standard 3D')}
-                            </button>
-                            <button
-                                type="button"
-                                onClick={() => setIsPro3D(true)}
-                                className={`px-2 py-1 rounded-sm transition-colors ${isPro3D
-                                    ? 'bg-orange-500 text-white'
-                                    : 'text-muted-foreground hover:text-foreground'
-                                    }`}
-                            >
-                                {t('engineering_bay.pro_3d', 'Pro 3D')}
-                            </button>
-                        </div>
-                    </div>
-
                     <Alert className="bg-blue-900/30 border-blue-500/50 mb-6">
                         <AlertCircle className="h-4 w-4" />
                         <AlertDescription className="text-sm">
@@ -994,7 +963,6 @@ export const EngineeringBay: React.FC<EngineeringBayProps> = ({
                                                         showControls={true}
                                                         presentationMode={false}
                                                         showErrorDetection={true}
-                                                        mode={isPro3D ? 'pro' : 'standard'}
                                                     />
                                                 </React.Suspense>
                                             )
