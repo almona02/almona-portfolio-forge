@@ -176,6 +176,300 @@ async function ensureLegacyProjectMirror(project: {
   }
 }
 
+// ============================================================================
+// Save identity & conflict helpers
+// ============================================================================
+
+export interface SavePoseExpected {
+  positionId: string;
+  projectId: string | null;
+  revision: number;
+}
+
+export interface SavePoseResult {
+  projectId: string | null;
+  poseId: string;
+  revision: number;
+  /** Canonical persisted content (grid/selectedPreset/components as actually written). */
+  content: PositionV2Update;
+}
+
+export type SavePoseOptions = {
+  grid?: Record<string, unknown>;
+  selectedPreset?: string;
+  /** Explicit clear of manufacturing cut ledger + optimization. */
+  clearCutLedger?: boolean;
+} & (
+  | { mode: 'create' }
+  | { mode: 'update'; expected: SavePoseExpected }
+);
+
+/** Raised when an existing-position update matches zero rows (concurrent edit/deletion). */
+export class PoseConflictError extends Error {
+  constructor(message = 'Position unavailable or modified concurrently. Refresh and retry.') {
+    super(message);
+    this.name = 'PoseConflictError';
+  }
+}
+
+type ExistingPoseSlice = {
+  id: string;
+  components: unknown;
+  selected_preset: string | null;
+  position_meta: Record<string, unknown> | null;
+  optimization: Record<string, unknown> | null;
+  overall_width_mm: number | null;
+  overall_height_mm: number | null;
+  type: string | null;
+  system_pack_id: string | null;
+  grid: Record<string, unknown> | null;
+  quantity: number | null;
+};
+
+/** Build the content-only payload. Identity/ownership columns are deliberately excluded. */
+function buildPositionContent(
+  windowUnit: WindowUnit,
+  existing: ExistingPoseSlice | null,
+  options: { grid?: Record<string, unknown>; selectedPreset?: string; clearCutLedger?: boolean },
+  projectCode: string,
+  parentProjectId: string | null,
+): PositionV2Update {
+  const now = new Date().toISOString();
+  const resolvedGrid: Record<string, unknown> | null =
+    options.grid && Number(options.grid.cols) > 0 && Number(options.grid.rows) > 0
+      ? options.grid
+      : (windowUnit.grid && Number(windowUnit.grid.cols) > 0 && Number(windowUnit.grid.rows) > 0
+        ? (windowUnit.grid as unknown as Record<string, unknown>)
+        : null);
+  const incomingDesignFingerprint = designFingerprintFromWindowUnit(
+    {
+      ...windowUnit,
+      presetId: options.selectedPreset ?? windowUnit.presetId,
+      grid: (resolvedGrid as unknown as WindowUnit['grid']) ?? windowUnit.grid,
+    },
+    resolvedGrid,
+  );
+  // Legacy rows lack complete semantic evidence; require review instead of guessing parity.
+  const existingDesignFingerprint = existing ? readCutLedgerDesignFingerprint(existing.position_meta) : null;
+  const existingComponents = Array.isArray(existing?.components)
+    ? (existing.components as WindowComponent[])
+    : [];
+  const ledgerMerge = mergeComponentsForSave({
+    incoming: windowUnit.components,
+    existing: existingComponents,
+    incomingDesignFingerprint,
+    existingDesignFingerprint,
+    intentionalClear: options.clearCutLedger === true,
+  });
+  const components = ledgerMerge.components;
+  const selectedPreset = mergeSelectedPresetForSave(
+    options.selectedPreset,
+    existing?.selected_preset ?? null,
+  );
+  const positionMeta = withCutLedgerMeta(
+    (windowUnit.positionMeta ?? existing?.position_meta ?? {}) as Record<string, unknown>,
+    ledgerMerge.designFingerprint,
+  );
+  const quantityChanged = existing !== null && (existing.quantity ?? 1) !== (windowUnit.quantity ?? 1);
+  const optimization = ledgerMerge.clearOptimization || quantityChanged
+    ? null
+    : (windowUnit.optimization ?? existing?.optimization ?? null);
+
+  return {
+    order_number: windowUnit.orderNumber,
+    pos_number: windowUnit.posNumber,
+    type: windowUnit.type,
+    overall_width_mm: windowUnit.overallWidth,
+    overall_height_mm: windowUnit.overallHeight,
+    color: windowUnit.color,
+    glazing: (windowUnit.glazing ?? {}) as any,
+    system_pack_id: windowUnit.systemPackId ?? null,
+    status: windowUnit.status ?? 'draft',
+    quantity: windowUnit.quantity ?? 1,
+    position_meta: positionMeta,
+    meta: { poseId: windowUnit.id, projectCode, saved_at: now },
+    optimization: optimization as any,
+    grid: resolvedGrid,
+    components,
+    hardware: (windowUnit.hardware ?? {}) as unknown as Record<string, unknown>,
+    selected_preset: selectedPreset,
+    window_unit: {
+      ...windowUnit,
+      components,
+      positionMeta,
+      optimization,
+      presetId: selectedPreset ?? windowUnit.presetId,
+      createdAt: windowUnit.createdAt instanceof Date ? windowUnit.createdAt.toISOString() : windowUnit.createdAt,
+      updatedAt: now,
+      projectCode,
+      projectId: parentProjectId,
+    } as unknown as Record<string, unknown>,
+    updated_at: now,
+  };
+}
+
+async function updatePoseV2(
+  windowUnit: WindowUnit,
+  ownerUserId: string,
+  expected: SavePoseExpected,
+  options: { grid?: Record<string, unknown>; selectedPreset?: string; clearCutLedger?: boolean },
+): Promise<SavePoseResult> {
+  if (!isUuid(expected.positionId)) throw new Error('Invalid expected position id.');
+  if (expected.projectId !== null && !isUuid(expected.projectId)) throw new Error('Invalid expected project id.');
+  if (!Number.isInteger(expected.revision) || expected.revision < 1) throw new Error('Invalid expected revision.');
+
+  // Reject conflicts between the submitted unit and the expected identity before writing.
+  if (windowUnit.id !== expected.positionId) {
+    throw new PoseConflictError('Submitted position id does not match the expected position.');
+  }
+  if ((windowUnit.projectId ?? null) !== expected.projectId) {
+    throw new PoseConflictError('Submitted parent does not match the expected project.');
+  }
+
+  let existing: ExistingPoseSlice | null = null;
+  const { data: byId, error: byIdErr } = await supabase
+    .from('fabricator_positions_v2')
+    .select('id, components, selected_preset, position_meta, optimization, overall_width_mm, overall_height_mm, type, system_pack_id, grid, quantity')
+    .eq('id', expected.positionId)
+    .eq('owner_user_id', ownerUserId)
+    .maybeSingle();
+  if (byIdErr) {
+    throw new Error(`Failed to load existing pose for ledger merge: ${persistenceErrorMessage(byIdErr)}`);
+  }
+  if (byId?.id) existing = byId as ExistingPoseSlice;
+
+  const projectCode = windowUnit.projectCode || windowUnit.orderNumber;
+  const content = buildPositionContent(windowUnit, existing, options, projectCode, expected.projectId);
+
+  let q = supabase
+    .from('fabricator_positions_v2')
+    .update(content)
+    .eq('id', expected.positionId)
+    .eq('owner_user_id', ownerUserId)
+    .eq('qc_revision', expected.revision)
+    .select('qc_revision');
+  q = expected.projectId === null ? q.is('project_id', null) : q.eq('project_id', expected.projectId);
+  const { data, error } = await q;
+  if (error) throw new Error(persistenceErrorMessage(error));
+  if (!Array.isArray(data) || data.length !== 1) {
+    throw new PoseConflictError();
+  }
+  const revision = (data as Array<{ qc_revision: number }>)[0].qc_revision;
+  return { projectId: expected.projectId, poseId: expected.positionId, revision, content };
+}
+
+async function createPoseV2(
+  windowUnit: WindowUnit,
+  ownerUserId: string,
+  options: { grid?: Record<string, unknown>; selectedPreset?: string; clearCutLedger?: boolean },
+): Promise<SavePoseResult> {
+  const projectCode = windowUnit.projectCode || windowUnit.orderNumber;
+  const siteName =
+    (windowUnit.positionMeta as Record<string, unknown> | undefined)?.siteName as string
+    ?? (windowUnit.positionMeta as Record<string, unknown> | undefined)?.elevation as string
+    ?? null;
+  const projectName =
+    (windowUnit.positionMeta as Record<string, unknown> | undefined)?.projectName as string
+    ?? projectCode;
+  const baseProject: Omit<ProjectV2Insert, 'id'> = {
+    owner_user_id: ownerUserId,
+    project_code: projectCode,
+    project_name: projectName,
+    client_name: windowUnit.customer ?? 'Fabricator Client',
+    site_name: siteName,
+    currency: 'EGP',
+    region: 'egypt',
+    system_pack_id: windowUnit.systemPackId ?? 'rock60',
+    status: windowUnit.status ?? 'draft',
+    meta: {
+      ...(windowUnit.customerId ? { customerId: windowUnit.customerId } : {}),
+    },
+  };
+
+  const { data: existingProject } = await supabase
+    .from('fabricator_projects_v2')
+    .select('id')
+    .eq('project_code', projectCode)
+    .eq('owner_user_id', ownerUserId)
+    .maybeSingle();
+
+  let projectId: string;
+  if (existingProject?.id) {
+    projectId = existingProject.id;
+  } else if (isUuid(windowUnit.projectId)) {
+    const referencedProjectId = String(windowUnit.projectId);
+    const { data: projectById } = await supabase
+      .from('fabricator_projects_v2')
+      .select('id')
+      .eq('id', referencedProjectId)
+      .eq('owner_user_id', ownerUserId)
+      .maybeSingle();
+    const adoptedProjectId = (projectById as { id?: string } | null)?.id;
+    if (adoptedProjectId) {
+      projectId = adoptedProjectId;
+    } else {
+      const { data: inserted, error: projErr } = await supabase
+        .from('fabricator_projects_v2')
+        .insert({ ...baseProject, id: windowUnit.projectId } as ProjectV2Insert)
+        .select('id')
+        .single();
+      if (projErr || !inserted?.id) throw new Error(persistenceErrorMessage(projErr) || 'Failed to create project');
+      projectId = inserted.id;
+    }
+  } else {
+    const { data: v1ByCode } = await supabase
+      .from('fabricator_projects')
+      .select('id')
+      .eq('project_code', projectCode)
+      .eq('owner_user_id', ownerUserId)
+      .maybeSingle();
+
+    const insertRow: ProjectV2Insert = {
+      ...baseProject,
+      ...(v1ByCode?.id ? { id: v1ByCode.id } : {}),
+    } as ProjectV2Insert;
+
+    const { data: inserted, error: projErr } = await supabase
+      .from('fabricator_projects_v2')
+      .insert(insertRow)
+      .select('id')
+      .single();
+    if (projErr || !inserted?.id) throw new Error(persistenceErrorMessage(projErr) || 'Failed to create project');
+    projectId = inserted.id;
+  }
+
+  await ensureLegacyProjectMirror({
+    id: projectId,
+    owner_user_id: ownerUserId,
+    project_code: projectCode,
+    project_name: projectName,
+    client_name: baseProject.client_name,
+    site_name: siteName,
+    system_pack_id: baseProject.system_pack_id,
+    status: baseProject.status,
+  });
+
+  const content = buildPositionContent(windowUnit, null, options, projectCode, projectId);
+  const insertPayload = {
+    ...content,
+    project_id: projectId,
+    owner_user_id: ownerUserId,
+  } as PositionV2Insert;
+  if (isUuid(windowUnit.id)) {
+    insertPayload.id = windowUnit.id;
+  }
+
+  const { data: insertedPos, error: insErr } = await supabase
+    .from('fabricator_positions_v2')
+    .insert(insertPayload)
+    .select('id, qc_revision')
+    .single();
+
+  const inserted = insertedPos as { id: string; qc_revision: number } | null;
+  if (insErr || !inserted?.id) throw new Error(persistenceErrorMessage(insErr) || 'Failed to save pose');
+  return { projectId, poseId: inserted.id, revision: inserted.qc_revision, content };
+}
+
 export const fabricatorClientV2 = {
   async getUserId(): Promise<string> {
     const { data: { user }, error } = await supabase.auth.getUser();
@@ -289,252 +583,20 @@ export const fabricatorClientV2 = {
     return { identity, position, review: {bom,optimizationResult} };
   },
 
-  /** Atomic save: upsert project + position from WindowUnit; returns saved pose id. */
+  /** Identity-guarded save. `mode` is explicit: 'update' requires a valid `expected` identity. */
   async savePose(
     windowUnit: WindowUnit,
     ownerUserId: string,
-    options?: {
-      grid?: Record<string, unknown>;
-      selectedPreset?: string;
-      /** Explicit clear of manufacturing cut ledger + optimization. */
-      clearCutLedger?: boolean;
+    options?: SavePoseOptions
+  ): Promise<SavePoseResult> {
+    if (!options?.mode) {
+      throw new Error('savePose requires an explicit mode: "create" or "update".');
     }
-  ): Promise<{ projectId: string; poseId: string }> {
-    const projectCode = windowUnit.projectCode || windowUnit.orderNumber;
-    const siteName =
-      (windowUnit.positionMeta as Record<string, unknown> | undefined)?.siteName as string
-      ?? (windowUnit.positionMeta as Record<string, unknown> | undefined)?.elevation as string
-      ?? null;
-    const projectName =
-      (windowUnit.positionMeta as Record<string, unknown> | undefined)?.projectName as string
-      ?? projectCode;
-      const baseProject: Omit<ProjectV2Insert, 'id'> = {
-      owner_user_id: ownerUserId,
-      project_code: projectCode,
-      project_name: projectName,
-      client_name: windowUnit.customer ?? 'Fabricator Client',
-      site_name: siteName,
-      currency: 'EGP',
-      region: 'egypt',
-      system_pack_id: windowUnit.systemPackId ?? 'rock60',
-      status: windowUnit.status ?? 'draft',
-      meta: {
-        ...(windowUnit.customerId ? { customerId: windowUnit.customerId } : {}),
-      },
-    };
-
-    // Look up project by CODE (not ID) to avoid UUID issues
-    const { data: existingProject } = await supabase
-      .from('fabricator_projects_v2')
-      .select('id')
-      .eq('project_code', projectCode)
-      .eq('owner_user_id', ownerUserId)
-      .maybeSingle();
-
-    let projectId: string;
-    if (existingProject?.id) {
-      projectId = existingProject.id;
-    } else if (isUuid(windowUnit.projectId)) {
-      // Adopt a project row already referenced by id. A project whose project_code differs
-      // from this unit's order number (legacy or renamed) would otherwise fall through to
-      // the insert below, hit a primary-key conflict (409) and fail the save, blocking the
-      // measure -> design handoff.
-      // The client here is the untyped wrapper whose results are inferred as `never`,
-      // so narrow locally instead of adding to the diagnostics this file already carries.
-      const referencedProjectId = String(windowUnit.projectId);
-      const { data: projectById } = await supabase
-        .from('fabricator_projects_v2')
-        .select('id')
-        .eq('id', referencedProjectId)
-        .eq('owner_user_id', ownerUserId)
-        .maybeSingle();
-      const adoptedProjectId = (projectById as { id?: string } | null)?.id;
-      if (adoptedProjectId) {
-        projectId = adoptedProjectId;
-      } else {
-        const { data: inserted, error: projErr } = await supabase
-          .from('fabricator_projects_v2')
-          .insert({ ...baseProject, id: windowUnit.projectId } as ProjectV2Insert)
-          .select('id')
-          .single();
-        if (projErr || !inserted?.id) throw new Error(persistenceErrorMessage(projErr) || 'Failed to create project');
-        projectId = inserted.id;
-      }
-    } else {
-      const { data: v1ByCode } = await supabase
-        .from('fabricator_projects')
-        .select('id')
-        .eq('project_code', projectCode)
-        .eq('owner_user_id', ownerUserId)
-        .maybeSingle();
-
-      const insertRow: ProjectV2Insert = {
-        ...baseProject,
-        ...(v1ByCode?.id ? { id: v1ByCode.id } : {}),
-      } as ProjectV2Insert;
-
-      const { data: inserted, error: projErr } = await supabase
-        .from('fabricator_projects_v2')
-        .insert(insertRow)
-        .select('id')
-        .single();
-      if (projErr || !inserted?.id) throw new Error(persistenceErrorMessage(projErr) || 'Failed to create project');
-      projectId = inserted.id;
+    const { grid, selectedPreset, clearCutLedger } = options;
+    if (options.mode === 'update') {
+      return updatePoseV2(windowUnit, ownerUserId, options.expected, { grid, selectedPreset, clearCutLedger });
     }
-
-    await ensureLegacyProjectMirror({
-      id: projectId,
-      owner_user_id: ownerUserId,
-      project_code: projectCode,
-      project_name: projectName,
-      client_name: baseProject.client_name,
-      site_name: siteName,
-      system_pack_id: baseProject.system_pack_id,
-      status: baseProject.status,
-    });
-
-    const now = new Date().toISOString();
-
-    // Load existing row for fingerprint-gated ledger merge. Read errors are hard failures.
-    type ExistingPoseSlice = {
-      id: string;
-      components: unknown;
-      selected_preset: string | null;
-      position_meta: Record<string, unknown> | null;
-      optimization: Record<string, unknown> | null;
-      overall_width_mm: number | null;
-      overall_height_mm: number | null;
-      type: string | null;
-      system_pack_id: string | null;
-      grid: Record<string, unknown> | null;
-      quantity: number | null;
-    };
-    let existing: ExistingPoseSlice | null = null;
-    if (isUuid(windowUnit.id)) {
-      const { data: byId, error: byIdErr } = await supabase
-        .from('fabricator_positions_v2')
-        .select('id, components, selected_preset, position_meta, optimization, overall_width_mm, overall_height_mm, type, system_pack_id, grid, quantity')
-        .eq('id', windowUnit.id)
-        .eq('owner_user_id', ownerUserId)
-        .maybeSingle();
-      if (byIdErr) {
-        throw new Error(`Failed to load existing pose for ledger merge: ${persistenceErrorMessage(byIdErr)}`);
-      }
-      if (byId?.id) existing = byId as ExistingPoseSlice;
-    }
-    if (!existing) {
-      const { data: byPos, error: byPosErr } = await supabase
-        .from('fabricator_positions_v2')
-        .select('id, components, selected_preset, position_meta, optimization, overall_width_mm, overall_height_mm, type, system_pack_id, grid, quantity')
-        .eq('project_id', projectId)
-        .eq('owner_user_id', ownerUserId)
-        .eq('pos_number', windowUnit.posNumber)
-        .maybeSingle();
-      if (byPosErr) {
-        throw new Error(`Failed to load existing pose for ledger merge: ${persistenceErrorMessage(byPosErr)}`);
-      }
-      if (byPos?.id) existing = byPos as ExistingPoseSlice;
-    }
-
-    const resolvedGrid: Record<string, unknown> | null =
-      options?.grid && Number(options.grid.cols) > 0 && Number(options.grid.rows) > 0
-        ? options.grid
-        : (windowUnit.grid && Number(windowUnit.grid.cols) > 0 && Number(windowUnit.grid.rows) > 0
-          ? (windowUnit.grid as unknown as Record<string, unknown>)
-          : null);
-    const incomingDesignFingerprint = designFingerprintFromWindowUnit(
-      {
-        ...windowUnit,
-        presetId: options?.selectedPreset ?? windowUnit.presetId,
-        grid: (resolvedGrid as unknown as WindowUnit['grid']) ?? windowUnit.grid,
-      },
-      resolvedGrid,
-    );
-    // Legacy rows lack complete semantic evidence; require review instead of guessing parity.
-    const existingDesignFingerprint = existing ? readCutLedgerDesignFingerprint(existing.position_meta) : null;
-    const existingComponents = Array.isArray(existing?.components)
-      ? (existing.components as WindowComponent[])
-      : [];
-    const ledgerMerge = mergeComponentsForSave({
-      incoming: windowUnit.components,
-      existing: existingComponents,
-      incomingDesignFingerprint,
-      existingDesignFingerprint,
-      intentionalClear: options?.clearCutLedger === true,
-    });
-    const components = ledgerMerge.components;
-    const selectedPreset = mergeSelectedPresetForSave(
-      options?.selectedPreset,
-      existing?.selected_preset ?? null,
-    );
-    const positionMeta = withCutLedgerMeta(
-      (windowUnit.positionMeta ?? existing?.position_meta ?? {}) as Record<string, unknown>,
-      ledgerMerge.designFingerprint,
-    );
-    const quantityChanged = existing !== null && (existing.quantity ?? 1) !== (windowUnit.quantity ?? 1);
-    const optimization = ledgerMerge.clearOptimization || quantityChanged
-      ? null
-      : (windowUnit.optimization ?? existing?.optimization ?? null);
-
-    const positionPayload: PositionV2Update & Partial<PositionV2Insert> = {
-      project_id: projectId,
-      owner_user_id: ownerUserId,
-      order_number: windowUnit.orderNumber,
-      pos_number: windowUnit.posNumber,
-      type: windowUnit.type,
-      overall_width_mm: windowUnit.overallWidth,
-      overall_height_mm: windowUnit.overallHeight,
-      color: windowUnit.color,
-      glazing: (windowUnit.glazing ?? {}) as any,
-      system_pack_id: windowUnit.systemPackId ?? null,
-      status: windowUnit.status ?? 'draft',
-      quantity: windowUnit.quantity ?? 1,
-      position_meta: positionMeta,
-      meta: { poseId: windowUnit.id, projectCode, saved_at: now },
-      optimization: optimization as any,
-      grid: resolvedGrid,
-      components,
-      hardware: (windowUnit.hardware ?? {}) as unknown as Record<string, unknown>,
-      selected_preset: selectedPreset,
-      window_unit: {
-        ...windowUnit,
-        components,
-        positionMeta,
-        optimization,
-        presetId: selectedPreset ?? windowUnit.presetId,
-        createdAt: windowUnit.createdAt instanceof Date ? windowUnit.createdAt.toISOString() : windowUnit.createdAt,
-        updatedAt: now,
-        projectCode,
-        projectId,
-      } as unknown as Record<string, unknown>,
-      updated_at: now,
-    };
-
-    const existingPoseId = existing?.id ?? null;
-
-    if (existingPoseId) {
-      const { error: upErr } = await supabase
-        .from('fabricator_positions_v2')
-        .update(positionPayload)
-        .eq('id', existingPoseId)
-        .eq('owner_user_id', ownerUserId);
-      if (upErr) throw new Error(persistenceErrorMessage(upErr));
-      return { projectId, poseId: existingPoseId };
-    }
-
-    const insertPayload = { ...positionPayload };
-    if (isUuid(windowUnit.id)) {
-        (insertPayload as PositionV2Insert).id = windowUnit.id;
-    }
-
-    const { data: insertedPos, error: insErr } = await supabase
-      .from('fabricator_positions_v2')
-      .insert(insertPayload as PositionV2Insert)
-      .select('id')
-      .single();
-
-    if (insErr || !insertedPos?.id) throw new Error(persistenceErrorMessage(insErr) || 'Failed to save pose');
-    return { projectId, poseId: insertedPos.id };
+    return createPoseV2(windowUnit, ownerUserId, { grid, selectedPreset, clearCutLedger });
   },
 
   async deletePose(poseId: string, ownerUserId: string): Promise<void> {

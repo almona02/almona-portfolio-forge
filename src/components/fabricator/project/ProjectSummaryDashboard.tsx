@@ -101,6 +101,7 @@ export const ProjectSummaryDashboard: React.FC<ProjectSummaryDashboardProps> = (
       const poseId = crypto.randomUUID();
       const posNumber = nextPoseNumber(positions);
       const created = await upsertPose.mutateAsync({
+        mode: 'create',
         windowUnit: {
           ...source,
           id: poseId,
@@ -115,7 +116,7 @@ export const ProjectSummaryDashboard: React.FC<ProjectSummaryDashboardProps> = (
         selectedPreset: source.presetId,
       });
       toast.success(`Pose ${posNumber} duplicated`);
-      void navigate(fabricatorRoutes.poseMeasuring(created.projectId, created.poseId));
+      void navigate(fabricatorRoutes.poseMeasuring(created.projectId ?? projectId, created.poseId));
     } catch (err) {
       toast.error(`Duplicate failed: ${persistenceErrorMessage(err)}`);
     }
@@ -144,8 +145,15 @@ export const ProjectSummaryDashboard: React.FC<ProjectSummaryDashboardProps> = (
       return;
     }
     if (quantity === (position.quantity ?? 1) || !projectId) return;
+    const rev = position.revision;
+    if (typeof rev !== 'number' || !Number.isInteger(rev) || rev < 1) {
+      toast.error('Cannot save quantity: position revision is unavailable.');
+      return;
+    }
     try {
       await upsertPose.mutateAsync({
+        mode: 'update',
+        expected: { positionId: position.id, projectId: position.projectId ?? null, revision: rev },
         windowUnit: { ...position, projectId, quantity, optimization: null, updatedAt: new Date() },
         grid: position.grid as Record<string, unknown> | undefined,
         selectedPreset: position.presetId,

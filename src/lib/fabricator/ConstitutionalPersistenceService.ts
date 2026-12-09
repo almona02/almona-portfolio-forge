@@ -7,7 +7,7 @@
  */
 
 import { realityOSEventEmitter } from '@/lib/realityos/RealityOSEventEmitter';
-import { fabricatorClientV2 } from '@/lib/supabase/fabricatorClientV2';
+import { fabricatorClientV2, type SavePoseExpected } from '@/lib/supabase/fabricatorClientV2';
 import type { WindowUnit } from '@/types/fabricator';
 import type { QueryClient } from '@tanstack/react-query';
 
@@ -50,7 +50,9 @@ export async function savePose(
     selectedPreset?: string;
     localBackup?: boolean;
     emitRealityOS?: boolean;
-  } = {}
+    mode: 'create' | 'update';
+    expected?: SavePoseExpected;
+  }
 ): Promise<SavePoseResult> {
   const { queryClient, grid, selectedPreset, localBackup = true, emitRealityOS = true } = options;
 
@@ -60,10 +62,18 @@ export async function savePose(
   }
 
   const userId = await fabricatorClientV2.getUserId();
-  const { projectId, poseId } = await fabricatorClientV2.savePose(windowUnit, userId, {
-    grid,
-    selectedPreset,
-  });
+  if (options.mode === 'update' && !options.expected) {
+    throw new Error('An explicit expected identity is required for updates.');
+  }
+  const { projectId: v2ProjectId, poseId } = await fabricatorClientV2.savePose(
+    windowUnit,
+    userId,
+    options.mode === 'update'
+      ? { mode: 'update', expected: options.expected as SavePoseExpected, grid, selectedPreset }
+      : { mode: 'create', grid, selectedPreset },
+  );
+  // Legacy boundary: preserve a non-null projectId for callers that require one.
+  const projectId = v2ProjectId ?? windowUnit.projectId ?? '';
 
   if (queryClient) {
     void queryClient.invalidateQueries({ queryKey: [...FABRICATOR_QUERY_KEY, 'projects'] });

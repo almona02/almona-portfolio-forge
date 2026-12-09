@@ -1,4 +1,4 @@
-﻿import { isQualifiedBOM } from '@/lib/fabricator/bom/bomQualification';
+import { isQualifiedBOM } from '@/lib/fabricator/bom/bomQualification';
 import { validateOptimizationReconciliation, completeDesignLedger } from '@/lib/fabricator/validation/WorkflowValidator';
 import { groupProfileCuts } from '@/lib/fabricator/bom/profileCutDisplay';
 import { countRequiredProfilePieces } from '@/lib/fabricator/bom/bomQualification';
@@ -98,6 +98,12 @@ export const BOMReviewPanel: React.FC = () => {
           // invalidate an already-approved hardener on every retry.
           if (!generationDirty && aligned.components === generationProject.components) return;
           await fabricatorClientV2.savePose(aligned, generationIdentity.ownerUserId, {
+            mode: 'update',
+            expected: {
+              positionId: generationIdentity.positionId,
+              projectId: generationIdentity.projectId,
+              revision: generationIdentity.revision,
+            },
             grid: aligned.grid as Record<string, unknown> | undefined,
           });
           didPersist = true;

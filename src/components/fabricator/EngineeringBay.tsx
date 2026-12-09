@@ -53,6 +53,7 @@ import {
 } from '@/lib/fabricator/engineering/physicsAuthorityStatus';
 import { StructuralValidator } from '@/lib/physics/StructuralValidator';
 import { ThermalEngine } from '@/lib/physics/ThermalEngine';
+import { useWorkflowStore } from '@/store/workflowStore';
 import { PoseQuickEditModal } from './PoseQuickEditModal';
 import { SmartDrawCanvas } from './SmartDrawCanvas';
 const DraftingWorkbench = React.lazy(() =>
@@ -478,6 +479,9 @@ export const EngineeringBay: React.FC<EngineeringBayProps> = ({
                         pose={project}
                         open={showQuickEditModal}
                         onOpenChange={setShowQuickEditModal}
+                        onSaved={(saved) => {
+                          useWorkflowStore.getState().alignShellProject(saved);
+                        }}
                     />
                 )}
             </div>

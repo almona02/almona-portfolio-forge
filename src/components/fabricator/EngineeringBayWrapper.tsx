@@ -1,4 +1,4 @@
-﻿import { publishActiveProject } from '@/lib/fabricator/activeProjectBridge';
+import { publishActiveProject } from '@/lib/fabricator/activeProjectBridge';
 /**
  * EngineeringBayWrapper - Connects EngineeringBay to FabricatorWorkspaceContext
  * 
@@ -42,7 +42,7 @@ export const EngineeringBayWrapper: React.FC<EngineeringBayWrapperProps> = () =>
   const useV2 = Boolean(projectId && poseId) || FeatureFlags.FABRICATOR_READ_V2;
   const { state, dispatch } = useFabricatorWorkspace();
   const { jobs, setSelectedJob } = useJobsStore();
-  const { currentProject: authoritativeProject, setCurrentProject, setDesignData, completeStep } = useWorkflowStore();
+  const { currentProject: authoritativeProject, setCurrentProject, setDesignData, completeStep, workflowIdentity } = useWorkflowStore();
   const effectivePoseId = useV2 ? poseId : (poseId ?? projectId);
 
   // Pose-centric: when v2 and route has poseId, load from usePose(poseId); else jobs + context
@@ -113,9 +113,19 @@ export const EngineeringBayWrapper: React.FC<EngineeringBayWrapperProps> = () =>
     setCurrentProject(updatedProject);
     setDesignData(updatedProject);
     if (useV2) {
+      if (!workflowIdentity) {
+        toast.error('Cannot save design: authoritative position identity is unavailable.');
+        return;
+      }
       savingDesign.current = true;
       try {
         await upsertPose.mutateAsync({
+          mode: 'update',
+          expected: {
+            positionId: workflowIdentity.positionId,
+            projectId: workflowIdentity.projectId,
+            revision: workflowIdentity.revision,
+          },
           windowUnit: updatedProject,
           grid: payload.grid as unknown as Record<string, unknown>,
           selectedPreset: payload.presetId ?? undefined,
