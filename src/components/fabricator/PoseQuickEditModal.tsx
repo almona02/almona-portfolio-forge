@@ -1,4 +1,4 @@
-﻿/**
+/**
  * PoseQuickEditModal — Inline metadata editing for a single pose.
  *
  * Allows rapid editing of position metadata (flat, floor, zone, remarks)
@@ -9,7 +9,7 @@
  */
 
 import { SYSTEM_PACKS } from '@/data/systemPacks';
-import { useUpsertPose } from '@/hooks/useFabricatorQueries';
+import { useUpsertPose, windowUnitFromSaveReceipt } from '@/hooks/useFabricatorQueries';
 import { Button } from '@/shared/ui/ui/button';
 import {
     Dialog,
@@ -30,15 +30,33 @@ import {
 } from '@/shared/ui/ui/select';
 import type { WindowUnit } from '@/types/fabricator';
 import { Loader2, Save } from 'lucide-react';
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
 
 interface PoseQuickEditModalProps {
   pose: WindowUnit | null;
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  /** Called after a successful save. Parent can use this to refresh data. */
+  /**
+   * Called after a successful save with the acknowledged revision + write payload
+   * merged into a WindowUnit. Parents must prefer this over the pre-save form copy.
+   */
   onSaved?: (updated: WindowUnit) => void;
+}
+
+function readFormSnapshot(args: {
+  status: string;
+  quantity: number;
+  color: string;
+  systemPackId: string;
+  flatNumber: string;
+  floor: string;
+  buildingBlock: string;
+  roomOrZone: string;
+  elevation: string;
+  remarks: string;
+}) {
+  return args;
 }
 
 export const PoseQuickEditModal: React.FC<PoseQuickEditModalProps> = ({
@@ -48,6 +66,19 @@ export const PoseQuickEditModal: React.FC<PoseQuickEditModalProps> = ({
   onSaved,
 }) => {
   const upsertPose = useUpsertPose();
+  const skipNextPoseSyncRef = useRef(false);
+  const liveFormRef = useRef(readFormSnapshot({
+    status: pose?.status ?? 'design',
+    quantity: pose?.quantity ?? 1,
+    color: pose?.color ?? '',
+    systemPackId: pose?.systemPackId ?? '',
+    flatNumber: '',
+    floor: '',
+    buildingBlock: '',
+    roomOrZone: '',
+    elevation: '',
+    remarks: '',
+  }));
 
   // ─── Local form state ──────────────────────────────────────────
   const [status, setStatus] = useState(pose?.status ?? 'design');
@@ -63,9 +94,19 @@ export const PoseQuickEditModal: React.FC<PoseQuickEditModalProps> = ({
   const [elevation, setElevation] = useState('');
   const [remarks, setRemarks] = useState('');
 
-  // Sync form state when pose changes
+  useEffect(() => {
+    liveFormRef.current = readFormSnapshot({
+      status, quantity, color, systemPackId, flatNumber, floor, buildingBlock, roomOrZone, elevation, remarks,
+    });
+  }, [status, quantity, color, systemPackId, flatNumber, floor, buildingBlock, roomOrZone, elevation, remarks]);
+
+  // Sync form state when pose changes (skip once after an in-flight edit survives save).
   useEffect(() => {
     if (!pose) return;
+    if (skipNextPoseSyncRef.current) {
+      skipNextPoseSyncRef.current = false;
+      return;
+    }
     setStatus(pose.status ?? 'design');
     setQuantity(pose.quantity ?? 1);
     setColor(pose.color ?? '');
@@ -82,37 +123,63 @@ export const PoseQuickEditModal: React.FC<PoseQuickEditModalProps> = ({
   const handleSave = useCallback(async () => {
     if (!pose) return;
 
+    const submittedForm = { ...liveFormRef.current };
+
     const updated: WindowUnit = {
       ...pose,
-      status: status as WindowUnit['status'],
-      quantity,
-      color,
-      systemPackId: systemPackId || pose.systemPackId,
+      status: submittedForm.status as WindowUnit['status'],
+      quantity: submittedForm.quantity,
+      color: submittedForm.color,
+      systemPackId: submittedForm.systemPackId || pose.systemPackId,
       positionMeta: {
         ...pose.positionMeta,
-        flatNumber: flatNumber || undefined,
-        floor: floor || undefined,
-        buildingBlock: buildingBlock || undefined,
-        roomOrZone: roomOrZone || undefined,
-        elevation: elevation || undefined,
-        remarks: remarks || undefined,
+        flatNumber: submittedForm.flatNumber || undefined,
+        floor: submittedForm.floor || undefined,
+        buildingBlock: submittedForm.buildingBlock || undefined,
+        roomOrZone: submittedForm.roomOrZone || undefined,
+        elevation: submittedForm.elevation || undefined,
+        remarks: submittedForm.remarks || undefined,
       },
       updatedAt: new Date(),
     };
 
+    const revision = pose.revision;
+    if (typeof revision !== 'number' || !Number.isInteger(revision) || revision < 1) {
+      toast.error('Cannot save: position revision is unavailable.');
+      return;
+    }
     try {
-      await upsertPose.mutateAsync({ windowUnit: updated });
+      const receipt = await upsertPose.mutateAsync({
+        mode: 'update',
+        expected: { positionId: pose.id, projectId: pose.projectId ?? null, revision },
+        windowUnit: updated,
+      });
+      const acknowledged = windowUnitFromSaveReceipt(updated, receipt);
       toast.success(`Pose ${pose.posNumber} updated`);
-      onSaved?.(updated);
-      onOpenChange(false);
+      const live = liveFormRef.current;
+      const formChangedDuringSave =
+        live.status !== submittedForm.status
+        || live.quantity !== submittedForm.quantity
+        || live.color !== submittedForm.color
+        || live.systemPackId !== submittedForm.systemPackId
+        || live.flatNumber !== submittedForm.flatNumber
+        || live.floor !== submittedForm.floor
+        || live.buildingBlock !== submittedForm.buildingBlock
+        || live.roomOrZone !== submittedForm.roomOrZone
+        || live.elevation !== submittedForm.elevation
+        || live.remarks !== submittedForm.remarks;
+      if (formChangedDuringSave) {
+        // Parent advances revision/content baseline; keep local edits intact.
+        skipNextPoseSyncRef.current = true;
+        onSaved?.(acknowledged);
+      } else {
+        onSaved?.(acknowledged);
+        onOpenChange(false);
+      }
     } catch (err) {
       toast.error(`Failed to save: ${err as string}`);
     }
-  }, [
-    pose, status, quantity, color, systemPackId,
-    flatNumber, floor, buildingBlock, roomOrZone, elevation, remarks,
-    upsertPose, onSaved, onOpenChange,
-  ]);
+  }, [pose, upsertPose, onSaved, onOpenChange]);
 
   if (!pose) return null;
 

@@ -154,7 +154,6 @@ export const MasterLayout: React.FC<MasterLayoutProps> = ({
   const location = useLocation();
   const hideTimeoutRef = useRef<NodeJS.Timeout | null>(null);
   const { state: workspaceState } = useFabricatorWorkspace();
-  const [isPro3D] = useState<boolean>(true);
 
   // Get phases based on unified mode
   const phases = React.useMemo(() => getPhases(), []);
@@ -535,7 +534,6 @@ export const MasterLayout: React.FC<MasterLayoutProps> = ({
                       showControls={false}
                       presentationMode={false}
                       showErrorDetection={false}
-                      mode={isPro3D ? 'pro' : 'standard'}
                     />
                   </React.Suspense>
                 ) : (

@@ -110,7 +110,8 @@ export class ProjectPersistenceService {
       // Otherwise, generate a new UUID. This replaces the legacy composite-string format
       // (e.g. "ORD-123-pose-1") which was fragile and non-portable.
       const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-      const poseId = UUID_RE.test(project.id) ? project.id : crypto.randomUUID();
+      const reuseExistingId = UUID_RE.test(project.id);
+      const poseId = reuseExistingId ? project.id : crypto.randomUUID();
 
       const snapshot: Omit<ProjectSnapshot, 'id' | 'timestamp' | 'userId'> = {
         projectId: project.id || projectCode,
@@ -148,10 +149,19 @@ export class ProjectPersistenceService {
 
       if (shouldWriteV2) {
         try {
+          if (reuseExistingId && (typeof project.revision !== 'number' || !Number.isInteger(project.revision) || project.revision < 1)) {
+            throw new Error('Cannot update an existing position without its authoritative revision. Reload and retry.');
+          }
           const result = await constitutionalSavePose(
             project,
             { verifiedBy: user.id, timestamp: new Date().toISOString(), ...metadata },
-            { grid, selectedPreset, localBackup: false, emitRealityOS: true } as any
+            {
+              grid, selectedPreset, localBackup: false, emitRealityOS: true,
+              mode: reuseExistingId ? 'update' : 'create',
+              ...(reuseExistingId
+                ? { expected: { positionId: poseId, projectId: (project as unknown as { projectId?: string | null }).projectId ?? null, revision: project.revision } }
+                : {}),
+            } as any
           );
           const v2Snapshot: ProjectSnapshot = {
             id: result.poseId,

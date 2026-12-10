@@ -21,7 +21,14 @@ vi.mock('@/lib/fabricator/bom/ledgerParity', async (importOriginal) => ({
   resolveExpectedDesignLedger: (...args: unknown[]) => mocks.resolveLedger(...args),
 }));
 
-const pose = { id: 'pose', systemPackId: 'owned-pack', quantity: 1, overallWidth: 1200, overallHeight: 1400,
+const pose = {
+  id: 'pose',
+  projectId: 'project',
+  revision: 1,
+  systemPackId: 'owned-pack',
+  quantity: 1,
+  overallWidth: 1200,
+  overallHeight: 1400,
   grid: { rows: 1, cols: 1, cells: [{ id: 'cell', row: 0, col: 0, type: 'fixed' }] },
 } as WindowUnit;
 function renderProject(positions: WindowUnit[]) {
@@ -67,6 +74,8 @@ describe('project BOM failures', () => {
     fireEvent.blur(input);
     await waitFor(() => expect(mocks.upsert).toHaveBeenCalled());
     const write = mocks.upsert.mock.calls.at(-1)![0];
+    expect(write.mode).toBe('update');
+    expect(write.expected).toEqual({ positionId: 'pose', projectId: 'project', revision: 1 });
     expect(write.windowUnit.quantity).toBe(2);
     expect(write.windowUnit.systemPackId).toBe('owned-pack');
     expect(write.grid).toEqual(pose.grid);

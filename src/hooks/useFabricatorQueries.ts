@@ -9,11 +9,16 @@ import {
   clearActiveProjectIfProjectDeleted,
   publishActiveProject,
 } from '@/lib/fabricator/activeProjectBridge';
-import { fabricatorClientV2, mapPositionRowToWindowUnit } from '@/lib/supabase/fabricatorClientV2';
+import {
+  fabricatorClientV2,
+  mapPositionRowToWindowUnit,
+  type SavePoseExpected,
+  type SavePoseResult,
+} from '@/lib/supabase/fabricatorClientV2';
 import { supabase } from '@/lib/supabase';
 import type { WindowUnit } from '@/types/fabricator';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useLayoutEffect, useMemo } from 'react';
+import { useCallback, useLayoutEffect, useMemo } from 'react';
 import { useWorkflowStore, workflowIdentityMatches, type WorkflowIdentity } from '@/store/workflowStore';
 
 const FABRICATOR_KEY = ['fabricator', 'v2'] as const;
@@ -121,50 +126,189 @@ export function useAuthoritativePosition(projectId: string | undefined, position
   return { ...query, data, isHydrated };
 }
 
+export type UpsertPosePayload = {
+  windowUnit: WindowUnit;
+  grid?: Record<string, unknown>;
+  selectedPreset?: string;
+  clearCutLedger?: boolean;
+} & (
+  | { mode: 'create' }
+  | { mode: 'update'; expected: SavePoseExpected }
+);
+
+/** Immutable tokens captured synchronously at the mutate call site. */
+type UpsertPoseSubmission = UpsertPosePayload & {
+  submittedGeneration: number;
+  submittedSessionId: number;
+};
+
+export type UpsertPoseReceipt = SavePoseResult & {
+  submittedGeneration: number;
+  submittedSessionId: number;
+};
+
+/** Merge the application write payload + acknowledged revision into a WindowUnit for callers. */
+export function windowUnitFromSaveReceipt(
+  submitted: WindowUnit,
+  receipt: Pick<SavePoseResult, 'projectId' | 'poseId' | 'revision' | 'content'>,
+): WindowUnit {
+  const content = receipt.content ?? {};
+  const embedded = (content.window_unit ?? {}) as Partial<WindowUnit>;
+  return {
+    ...submitted,
+    ...embedded,
+    id: receipt.poseId,
+    projectId: receipt.projectId ?? submitted.projectId,
+    revision: receipt.revision,
+    overallWidth: Number(content.overall_width_mm ?? embedded.overallWidth ?? submitted.overallWidth),
+    overallHeight: Number(content.overall_height_mm ?? embedded.overallHeight ?? submitted.overallHeight),
+    grid: (content.grid as WindowUnit['grid'] | undefined) ?? embedded.grid ?? submitted.grid,
+    presetId: (typeof content.selected_preset === 'string' ? content.selected_preset : undefined)
+      ?? embedded.presetId
+      ?? submitted.presetId,
+    components: (Array.isArray(content.components)
+      ? content.components
+      : embedded.components ?? submitted.components) as WindowUnit['components'],
+    positionMeta: (content.position_meta as WindowUnit['positionMeta'] | undefined)
+      ?? embedded.positionMeta
+      ?? submitted.positionMeta,
+    status: (content.status as WindowUnit['status'] | undefined) ?? embedded.status ?? submitted.status,
+    quantity: (typeof content.quantity === 'number' ? content.quantity : undefined)
+      ?? embedded.quantity
+      ?? submitted.quantity,
+    color: (content.color as string | undefined) ?? embedded.color ?? submitted.color,
+    systemPackId: (content.system_pack_id as string | undefined) ?? embedded.systemPackId ?? submitted.systemPackId,
+    updatedAt: new Date(),
+  };
+}
+
+function applyMonotonicPoseCache(
+  queryClient: ReturnType<typeof useQueryClient>,
+  receipt: Pick<SavePoseResult, 'poseId' | 'revision' | 'content'>,
+) {
+  const content = receipt.content ?? {};
+  // Server-list/detail caches track committed rows. A response from an older
+  // editing session may still advance these monotonically — that is server truth.
+  queryClient.setQueriesData<unknown>({ queryKey: [...FABRICATOR_KEY, 'pose', receipt.poseId] }, (old: unknown) => {
+    if (!old || typeof old !== 'object') return old;
+    const rec = old as Record<string, unknown>;
+    if (typeof rec.revision === 'number' && rec.revision >= receipt.revision) return old;
+    return {
+      ...rec,
+      ...(content.window_unit ?? {}),
+      revision: receipt.revision,
+      grid: content.grid,
+      presetId: content.selected_preset,
+    };
+  });
+  queryClient.setQueriesData<unknown[]>({ queryKey: [...FABRICATOR_KEY, 'positions'] }, (old: unknown[] | undefined) => {
+    if (!Array.isArray(old)) return old;
+    return old.map((row) => {
+      if (!row || typeof row !== 'object' || (row as { id?: string }).id !== receipt.poseId) return row;
+      const rec = row as Record<string, unknown>;
+      if (typeof rec.qc_revision === 'number' && rec.qc_revision >= receipt.revision) return row;
+      return { ...rec, ...content, qc_revision: receipt.revision };
+    });
+  });
+}
+
 export function useUpsertPose() {
   const queryClient = useQueryClient();
   const { user } = useAuth();
-  const markWorkflowDraftSaved = useWorkflowStore(state => state.markWorkflowDraftSaved);
+  const acknowledgePoseRevision = useWorkflowStore(state => state.acknowledgePoseRevision);
 
-  return useMutation({
-    mutationFn: async (payload: {
-      windowUnit: WindowUnit;
-      grid?: Record<string, unknown>;
-      selectedPreset?: string;
-      clearCutLedger?: boolean;
-    }) => {
+  // Capture edit tokens at the call site so an edit that lands before mutationFn
+  // starts cannot be mistaken for the submitted generation.
+  const scope = useCallback((input: UpsertPosePayload): UpsertPoseSubmission => {
+    const store = useWorkflowStore.getState();
+    return {
+      ...input,
+      submittedGeneration: store.editGeneration,
+      submittedSessionId: store.editSessionId,
+    };
+  }, []);
+
+  const mutation = useMutation({
+    mutationFn: async (payload: UpsertPoseSubmission): Promise<UpsertPoseReceipt> => {
       if (!user?.id) throw new Error('Not authenticated');
-      return fabricatorClientV2.savePose(
+      const result = await fabricatorClientV2.savePose(
         payload.windowUnit,
         user.id,
-        {
-          grid: payload.grid,
-          selectedPreset: payload.selectedPreset,
-          clearCutLedger: payload.clearCutLedger,
-        }
+        payload.mode === 'update'
+          ? {
+              mode: 'update',
+              expected: payload.expected,
+              grid: payload.grid,
+              selectedPreset: payload.selectedPreset,
+              clearCutLedger: payload.clearCutLedger,
+            }
+          : {
+              mode: 'create',
+              grid: payload.grid,
+              selectedPreset: payload.selectedPreset,
+              clearCutLedger: payload.clearCutLedger,
+            },
       );
+      return {
+        ...result,
+        submittedGeneration: payload.submittedGeneration,
+        submittedSessionId: payload.submittedSessionId,
+      };
     },
-    onSuccess: async (_data, variables) => {
+    onSuccess: async (result) => {
       const { data: { user: authenticatedOwner } } = await supabase.auth.getUser();
       if (!user?.id || authenticatedOwner?.id !== user.id) return;
-      const saved: WindowUnit = {
-        ...variables.windowUnit,
-        updatedAt: new Date(),
-      };
-      const active = useWorkflowStore.getState().currentProject;
-      // Refresh header when saving the active pose (or when none is selected yet)
-      if (!active || active.id === saved.id) {
-        publishActiveProject(saved);
+      const state = useWorkflowStore.getState();
+      const active = state.currentProject;
+      const sessionMatches = state.editSessionId === result.submittedSessionId;
+      // Delayed-response guard: only advance the acknowledged draft revision while
+      // still on the same pose *and* the same editing session.
+      if (sessionMatches && (!active || active.id === result.poseId)) {
+        acknowledgePoseRevision({
+          positionId: result.poseId,
+          ownerUserId: user.id,
+          revision: result.revision,
+          submittedGeneration: result.submittedGeneration,
+          submittedSessionId: result.submittedSessionId,
+        });
       }
-      markWorkflowDraftSaved();
+
+      // Server caches always accept a monotonic committed revision. Drafts are
+      // reconciled separately (session-guarded ack + dirty-preserving hydrate).
+      applyMonotonicPoseCache(queryClient, result);
+
       void queryClient.invalidateQueries({ queryKey: [...FABRICATOR_KEY, 'projects'] });
       void queryClient.invalidateQueries({ queryKey: [...FABRICATOR_KEY, 'positions'] });
       void queryClient.invalidateQueries({
-        queryKey: [...FABRICATOR_KEY, 'pose', variables.windowUnit.id],
+        queryKey: [...FABRICATOR_KEY, 'pose', result.poseId],
       });
-      void queryClient.invalidateQueries({ queryKey: [...FABRICATOR_KEY, 'authoritative-position'] });
+
+      // Skip authoritative invalidation when a dirty draft for this pose belongs to
+      // a newer editing session: refetch+hydrate must not replace that draft. The
+      // hydrate guard is the backstop; skipping avoids a pointless race.
+      const dirtySamePose = Boolean(
+        state.workflowDraftDirty
+        && state.currentProject?.id === result.poseId
+        && !sessionMatches,
+      );
+      if (!dirtySamePose) {
+        void queryClient.invalidateQueries({ queryKey: [...FABRICATOR_KEY, 'authoritative-position'] });
+      }
     },
   });
+
+  const { mutate, mutateAsync } = mutation;
+  return {
+    ...mutation,
+    mutate: useCallback(
+      (input: UpsertPosePayload, options?: Parameters<typeof mutate>[1]) => mutate(scope(input), options),
+      [mutate, scope],
+    ),
+    mutateAsync: useCallback(
+      (input: UpsertPosePayload, options?: Parameters<typeof mutateAsync>[1]) => mutateAsync(scope(input), options),
+      [mutateAsync, scope],
+    ),
+  };
 }
 
 export function useDeletePose() {

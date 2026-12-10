@@ -148,7 +148,14 @@ const PositionsGridComponent: React.FC<PositionsGridProps> = ({ currentProject }
   const handleViewJob = useCallback((job: WindowUnit) => {
     try {
       // Save current project state before navigating away
-      if (currentProject) void upsertPose.mutateAsync({ windowUnit: currentProject });
+      const rev = currentProject?.revision;
+      if (currentProject && typeof rev === 'number' && Number.isInteger(rev) && rev >= 1) {
+        void upsertPose.mutateAsync({
+          mode: 'update',
+          expected: { positionId: currentProject.id, projectId: currentProject.projectId ?? null, revision: rev },
+          windowUnit: currentProject,
+        });
+      }
       workspaceDispatch({ type: 'SET_CURRENT_PROJECT', payload: job });
       const projectKey = (job as WindowUnit & { projectId?: string }).projectId ?? job.projectCode ?? job.orderNumber;
       void navigate(fabricatorRoutes.poseDesign(projectKey, job.id), { state: { jobId: job.id, startTab: 'design' } });
@@ -214,7 +221,13 @@ const PositionsGridComponent: React.FC<PositionsGridProps> = ({ currentProject }
       }
       for (const id of selectedJobIds) {
         const job = jobs.find((j) => j.id === id);
-        if (job) await upsertPose.mutateAsync({ windowUnit: { ...job, ...updates } });
+        const rev = job?.revision;
+        if (!job || typeof rev !== 'number' || !Number.isInteger(rev) || rev < 1) continue;
+        await upsertPose.mutateAsync({
+          mode: 'update',
+          expected: { positionId: job.id, projectId: job.projectId ?? null, revision: rev },
+          windowUnit: { ...job, ...updates },
+        });
       }
       setBulkEditOpen(false);
       setSelectedJobIds(new Set());
@@ -625,6 +638,13 @@ const PositionsGridComponent: React.FC<PositionsGridProps> = ({ currentProject }
           pose={editingPose}
           open={editModalOpen}
           onOpenChange={setEditModalOpen}
+          onSaved={(saved) => {
+            setEditingPose(saved);
+            const active = currentProject;
+            if (active?.id === saved.id) {
+              workspaceDispatch({ type: 'SET_CURRENT_PROJECT', payload: saved });
+            }
+          }}
         />
 
         {/* Delete Confirmation Dialog */}
