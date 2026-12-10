@@ -227,7 +227,7 @@ export const DraftingWorkbenchPanels: React.FC<DraftingWorkbenchPanelsProps> = (
                 ))}
               </select>
               <p className={`${getTypographyPreset('caption')} text-muted-foreground mt-2`}>
-                Templates define the grid pattern used for 3D preview and optimization.
+                Templates update the sash grid used by 3D preview, waste metrics, and optimization.
               </p>
             </div>
 
@@ -240,7 +240,17 @@ export const DraftingWorkbenchPanels: React.FC<DraftingWorkbenchPanelsProps> = (
                 return null;
               }
 
-              const grid = convertDraftingToWindowGrid(geometry, template);
+              let grid;
+              try {
+                grid = convertDraftingToWindowGrid(geometry, template);
+              } catch (error) {
+                const message = error instanceof Error ? error.message : 'Grid conversion failed';
+                return (
+                  <p className={`${getTypographyPreset('caption')} text-warning mt-2`}>
+                    {message}
+                  </p>
+                );
+              }
 
               return (
                 <div className={`${getMargin('element')} ${getPadding('componentTight')}`}>

@@ -31,6 +31,11 @@ export interface DesignWorkspaceShellProps {
   positions: WindowUnit[];
   project: WindowUnit | null;
   onSelectPosition: (id: string) => void;
+  /**
+   * Optional guarded select (save-then-navigate). When provided, the position
+   * list uses this instead of onSelectPosition so dirty designs persist first.
+   */
+  onSelectPositionGuarded?: (id: string) => void;
   onAddPosition?: () => void;
   selectionKind?: InspectorSelectionKind;
   children: React.ReactNode;
@@ -42,6 +47,7 @@ export const DesignWorkspaceShell: React.FC<DesignWorkspaceShellProps> = ({
   positions,
   project,
   onSelectPosition,
+  onSelectPositionGuarded,
   onAddPosition,
   selectionKind = 'pose',
   children,
@@ -88,12 +94,13 @@ export const DesignWorkspaceShell: React.FC<DesignWorkspaceShellProps> = ({
   const toggleNav = useCallback(() => setNavOpen((v) => !v), []);
   const toggleInspector = useCallback(() => setInspectorOpen((v) => !v), []);
 
+  const selectPose = onSelectPositionGuarded ?? onSelectPosition;
   const nav = (
     <ProjectPositionNavigator
       positions={positions}
       activeId={project?.id}
       onSelect={(id) => {
-        onSelectPosition(id);
+        selectPose(id);
         setNavOpen(false);
       }}
       onAdd={onAddPosition}

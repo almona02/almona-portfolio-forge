@@ -110,20 +110,21 @@ export const DraftingPreview3D: React.FC<DraftingPreview3DProps> = ({
               windowUnit={windowUnit}
               profiles={profiles}
               showControls
+              showDimensions
               explodedView={explodedView}
               setExplodedView={setExplodedView}
               bom={bom}
               chromeStatus={
-                <dl
+                <p
                   aria-label="Preview source"
-                  className="grid max-w-xs grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 rounded border border-border bg-background/85 px-3 py-2 text-[11px] text-foreground"
+                  className="max-w-md rounded border border-border bg-background/85 px-3 py-1.5 text-[11px] text-foreground"
                 >
-                  <dt className="text-muted-foreground">System</dt><dd>{windowUnit.systemPackId ?? 'Not set'}</dd>
-                  <dt className="text-muted-foreground">Finish</dt><dd>{windowUnit.color || 'Not set'}</dd>
-                  <dt className="text-muted-foreground">Size</dt><dd>{`${Math.round(windowUnit.overallWidth)} × ${Math.round(windowUnit.overallHeight)} mm`}</dd>
-                  {windowUnit.revision != null && <><dt className="text-muted-foreground">Revision</dt><dd>R{windowUnit.revision}</dd></>}
-                  <dt className="text-muted-foreground">Parts</dt><dd>{BINDING_LABEL[windowUnit.previewLedgerBinding]}</dd>
-                </dl>
+                  <span className="font-medium">{windowUnit.systemPackId ?? 'No system'}</span>
+                  {' · '}
+                  {`${Math.round(windowUnit.overallWidth)}×${Math.round(windowUnit.overallHeight)} mm`}
+                  {' · '}
+                  <span className="text-muted-foreground">{BINDING_LABEL[windowUnit.previewLedgerBinding]}</span>
+                </p>
               }
             />
           </Suspense>

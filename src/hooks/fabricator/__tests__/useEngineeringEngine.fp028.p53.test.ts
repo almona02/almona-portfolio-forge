@@ -174,4 +174,83 @@ describe('FP-028 / P5.3 — save persists grid/system/template identity', () => 
     expect(next.presetId).toBe('prestige-sliding-2');
     expect(next.components).toHaveLength(1);
   });
+
+  it('validateAsync({ persistOnly }) returns true when onDesignComplete resolves', async () => {
+    const onDesignComplete = vi.fn().mockResolvedValue(undefined);
+    const { result } = renderHook(() =>
+      useEngineeringEngine({
+        project: makeProject(),
+        profiles: [],
+        onDesignComplete,
+      })
+    );
+
+    let ok = false;
+    await act(async () => {
+      ok = await result.current.actions.validateAsync({ persistOnly: true });
+    });
+
+    expect(ok).toBe(true);
+    expect(onDesignComplete).toHaveBeenCalledWith(
+      expect.objectContaining({
+        persistOnly: true,
+        systemPackId: 'rock60',
+        presetId: 'prestige-sliding-2',
+        grid: F1_GRID,
+      }),
+    );
+    expect(result.current.error).toBeNull();
+  });
+
+  it('validateAsync({ persistOnly }) returns false when onDesignComplete rejects', async () => {
+    const onDesignComplete = vi.fn().mockRejectedValue(new Error('Database unavailable'));
+    const { result } = renderHook(() =>
+      useEngineeringEngine({
+        project: makeProject(),
+        profiles: [],
+        onDesignComplete,
+      })
+    );
+
+    let ok = true;
+    await act(async () => {
+      ok = await result.current.actions.validateAsync({ persistOnly: true });
+    });
+
+    expect(ok).toBe(false);
+    expect(result.current.error).toBe('Failed to save design before navigating.');
+  });
+
+  it('does not invent a 1×1 grid for a gridless pose so swipe persist stays fail-closed', async () => {
+    const onDesignComplete = vi.fn().mockResolvedValue(undefined);
+    const gridless = makeProject({
+      grid: undefined,
+      components: [],
+      systemPackId: 'rock60',
+      presetId: undefined,
+    });
+    const { result, rerender } = renderHook(
+      ({ project }) =>
+        useEngineeringEngine({
+          project,
+          profiles: [],
+          onDesignComplete,
+        }),
+      { initialProps: { project: makeProject() } },
+    );
+
+    // Cross-pose navigation: land on a previously invalid / gridless pose.
+    rerender({ project: gridless });
+
+    expect(result.current.currentGrid.cells).toHaveLength(0);
+
+    let ok = true;
+    await act(async () => {
+      ok = await result.current.actions.validateAsync({ persistOnly: true });
+    });
+
+    expect(ok).toBe(false);
+    expect(onDesignComplete).not.toHaveBeenCalled();
+    expect(result.current.error).toMatch(/grid has no cells/i);
+  });
 });

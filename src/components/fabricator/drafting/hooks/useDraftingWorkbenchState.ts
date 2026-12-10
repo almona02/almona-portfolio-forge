@@ -147,6 +147,15 @@ export function useDraftingWorkbenchState(
     initialSystemPackId ?? userPreferences.lastSystemPackId ?? 'caluminium_ps_v3',
   );
 
+  // Keep drafting pack preference aligned with the pose / Engineering Bay active pack.
+  useEffect(() => {
+    if (initialSystemPackId && initialSystemPackId !== selectedSystemPackId) {
+      setSelectedSystemPackId(initialSystemPackId);
+    }
+    // Only react to pose/bay pack changes — not local preference edits.
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- intentional: seed from pose, not chase local state
+  }, [initialSystemPackId]);
+
   // Operations State
   const [validationResult, setValidationResult] = useState<ValidationResult | null>(null);
   const [optimizationResult, setOptimizationResult] = useState<OptimizationResult | null>(null);

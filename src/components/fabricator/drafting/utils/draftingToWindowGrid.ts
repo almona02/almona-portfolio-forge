@@ -161,7 +161,7 @@ function normalizeRatios(ratios: number[] | undefined, count: number): number[] 
 /**
  * Map drafting cell type to WindowGrid cell type
  */
-function mapDraftingTypeToGridType(
+export function mapDraftingTypeToGridType(
   draftingType?: string
 ): 'fixed' | 'sash' | 'panel' | 'empty' | 'sliding' {
   switch (draftingType) {
@@ -177,5 +177,33 @@ function mapDraftingTypeToGridType(
     default:
       return 'fixed';
   }
+}
+
+/**
+ * Build a WindowGrid directly from an Egyptian template (no geometry required).
+ * Used when applying a template so materialWindowGrids / 3D / optimize share one authority.
+ */
+export function egyptianTemplateToWindowGrid(template: EgyptianTemplate): WindowGrid {
+  const colRatios = normalizeRatios(template.colWidthRatios, template.cols);
+  const rowRatios = normalizeRatios(template.rowHeightRatios, template.rows);
+  const cells: GridCell[] = [];
+  for (let row = 0; row < template.rows; row++) {
+    for (let col = 0; col < template.cols; col++) {
+      const templateCellType = template.cellTypes?.[row]?.[col];
+      cells.push({
+        id: `${row}-${col}`,
+        row,
+        col,
+        type: mapDraftingTypeToGridType(templateCellType),
+      });
+    }
+  }
+  return {
+    rows: template.rows,
+    cols: template.cols,
+    cells,
+    colWidths: colRatios,
+    rowHeights: rowRatios,
+  };
 }
 

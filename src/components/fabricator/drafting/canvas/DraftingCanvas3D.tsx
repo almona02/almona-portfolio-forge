@@ -1,6 +1,7 @@
-import { Environment, Grid, OrbitControls, Stage } from '@react-three/drei';
+import { Bounds, Environment, Grid, OrbitControls } from '@react-three/drei';
 import { Canvas } from '@react-three/fiber';
 import React, { useMemo } from 'react';
+import { mmToM } from '@/lib/3d/layoutGeometryHelpers';
 import { ProfileRegistry } from '../services/ProfileRegistry';
 import type { Rectangle } from '../types/drafting';
 
@@ -9,79 +10,66 @@ interface DraftingCanvas3DProps {
     systemId: string;
 }
 
-// Helper to create frame members (Top, Bottom, Left, Right)
+/** Convert drafting mm sizes into Three.js meters (shared with Window3DGenerator). */
+export function draftingRectToMeters(rect: Pick<Rectangle, 'width' | 'height' | 'x' | 'y'>): {
+    widthM: number;
+    heightM: number;
+    xM: number;
+    yM: number;
+} {
+    const width = typeof rect.width === 'number' && rect.width > 0 ? rect.width : 600;
+    const height = typeof rect.height === 'number' && rect.height > 0 ? rect.height : 1200;
+    const rx = typeof rect.x === 'number' ? rect.x : 0;
+    const ry = typeof rect.y === 'number' ? rect.y : 0;
+    return {
+        widthM: mmToM(width),
+        heightM: mmToM(height),
+        xM: mmToM(rx + width / 2),
+        yM: -mmToM(ry + height / 2),
+    };
+}
+
 const FrameMember3D = ({
     position,
     size,
-    rotation = [0, 0, 0]
 }: {
     position: [number, number, number],
     size: [number, number, number],
-    rotation?: [number, number, number]
 }) => {
     return (
-        <mesh position={position} rotation={rotation}>
+        <mesh position={position}>
             <boxGeometry args={size} />
             <meshStandardMaterial
                 color="#e2e8f0"
                 roughness={0.3}
                 metalness={0.8}
             />
-            {/* Edge highlight could go here */}
         </mesh>
     );
 };
 
-// Component to render a single window/door unit in 3D
 const WindowUnit3D = ({ rect, systemId }: { rect: Rectangle, systemId: string }) => {
     const profileSpec = useMemo(() => ProfileRegistry.getInstance().getSpecs(systemId) || {} as Record<string, unknown>, [systemId]);
+    const { widthM, heightM, xM, yM } = draftingRectToMeters(rect);
+    const frameWidth = mmToM(Number(profileSpec.frameWidth ?? profileSpec.profileDepth ?? 50));
+    const frameDepth = mmToM(Number(profileSpec.frameDepth ?? profileSpec.profileDepth ?? 60));
 
-    // Dimensions (guard against invalid/zero so single-rectangle preview isn't corrupted)
-    const width = typeof rect.width === 'number' && rect.width > 0 ? rect.width : 600;
-    const height = typeof rect.height === 'number' && rect.height > 0 ? rect.height : 1200;
-    const frameWidth = Number(profileSpec.frameWidth ?? profileSpec.profileDepth ?? 50);
-    const frameDepth = Number(profileSpec.frameDepth ?? profileSpec.profileDepth ?? 60);
-
-    // Center the unit (use safe numeric coords)
-    const rx = typeof rect.x === 'number' ? rect.x : 0;
-    const ry = typeof rect.y === 'number' ? rect.y : 0;
-    const x = rx + width / 2;
-    const y = -(ry + height / 2); // Flip Y to match screen coords logic (Top-Down vs 3D Up)
-
-    // Members
-    // Top (Full width for simple box)
-    // Left/Right (Height - 2*FrameWidth)
-
-    // Actually, let's do simple overlapping boxes for V1 "Solid" look
-    // Top Bar
-    const topPos: [number, number, number] = [x, y + height / 2 - frameWidth / 2, 0];
-    const topSize: [number, number, number] = [width, frameWidth, frameDepth] as [number, number, number];
-
-    // Bottom Bar
-    const botPos: [number, number, number] = [x, y - height / 2 + frameWidth / 2, 0];
-    const botSize: [number, number, number] = [width, frameWidth, frameDepth] as [number, number, number];
-
-    // Left Bar (Vertical, between top/bot)
-    const leftPos: [number, number, number] = [x - width / 2 + frameWidth / 2, y, 0];
-    // leftSize unused
-
-    // Right Bar
-    const rightPos: [number, number, number] = [x + width / 2 - frameWidth / 2, y, 0];
+    const topPos: [number, number, number] = [xM, yM + heightM / 2 - frameWidth / 2, 0];
+    const topSize: [number, number, number] = [widthM, frameWidth, frameDepth];
+    const botPos: [number, number, number] = [xM, yM - heightM / 2 + frameWidth / 2, 0];
+    const botSize: [number, number, number] = [widthM, frameWidth, frameDepth];
+    const leftPos: [number, number, number] = [xM - widthM / 2 + frameWidth / 2, yM, 0];
+    const rightPos: [number, number, number] = [xM + widthM / 2 - frameWidth / 2, yM, 0];
+    const glassThickness = mmToM(5);
 
     return (
         <group>
-            {/* Top */}
             <FrameMember3D position={topPos} size={topSize} />
-            {/* Bottom */}
             <FrameMember3D position={botPos} size={botSize} />
-            {/* Left - note size swap to make it vertical if we don't rotate */}
-            <FrameMember3D position={leftPos} size={[frameWidth, height - 2 * frameWidth, frameDepth]} />
-            {/* Right */}
-            <FrameMember3D position={rightPos} size={[frameWidth, height - 2 * frameWidth, frameDepth]} />
-
-            {/* Glass Panel */}
-            <mesh position={[x, y, 0]}>
-                <boxGeometry args={[width - 2 * frameWidth, height - 2 * frameWidth, 5]} />
+            <FrameMember3D position={leftPos} size={[frameWidth, heightM - 2 * frameWidth, frameDepth]} />
+            <FrameMember3D position={rightPos} size={[frameWidth, heightM - 2 * frameWidth, frameDepth]} />
+            <mesh position={[xM, yM, 0]}>
+                <boxGeometry args={[widthM - 2 * frameWidth, heightM - 2 * frameWidth, glassThickness]} />
                 <meshPhysicalMaterial
                     color="#a5f3fc"
                     transparent
@@ -89,7 +77,7 @@ const WindowUnit3D = ({ rect, systemId }: { rect: Rectangle, systemId: string })
                     transmission={0.9}
                     roughness={0}
                     metalness={0}
-                    thickness={5}
+                    thickness={glassThickness}
                 />
             </mesh>
         </group>
@@ -100,7 +88,6 @@ export const DraftingCanvas3D: React.FC<DraftingCanvas3DProps> = ({
     rectangles,
     systemId
 }) => {
-    // Only render rectangles with valid dimensions so single-rectangle 3D preview isn't corrupted
     const validRects = useMemo(() =>
         rectangles.filter(
             r => typeof r.width === 'number' && r.width > 0 && typeof r.height === 'number' && r.height > 0
@@ -108,30 +95,44 @@ export const DraftingCanvas3D: React.FC<DraftingCanvas3DProps> = ({
         [rectangles]
     );
 
-    return (
-        <div className="w-full h-full bg-background">
-            <Canvas shadows camera={{ position: [0, 0, 2000], fov: 50 }}>
-                <OrbitControls makeDefault />
-                <Environment preset="city" />
+    const boundsKey = useMemo(
+        () => validRects.map((r) => `${r.id ?? ''}:${r.width}x${r.height}`).join('|'),
+        [validRects],
+    );
 
-                <Stage adjustCamera={1.2} intensity={0.5} shadows="contact">
-                    {validRects.map((rect, index) => (
-                        <WindowUnit3D key={rect.id ?? `rect-${index}`} rect={rect} systemId={systemId} />
-                    ))}
-                </Stage>
+    return (
+        <div className="w-full h-full bg-background relative">
+            <Canvas
+                shadows
+                dpr={[1, 1.5]}
+                frameloop="demand"
+                camera={{ position: [0, 0, 3], fov: 50 }}
+            >
+                <OrbitControls makeDefault enableDamping dampingFactor={0.1} />
+                <Environment preset="city" />
+                <ambientLight intensity={0.55} />
+                <directionalLight position={[4, 6, 4]} intensity={1.1} castShadow />
+
+                <Bounds key={boundsKey} fit clip observe margin={1.2}>
+                    <group>
+                        {validRects.map((rect, index) => (
+                            <WindowUnit3D key={rect.id ?? `rect-${index}`} rect={rect} systemId={systemId} />
+                        ))}
+                    </group>
+                </Bounds>
 
                 <Grid
                     infiniteGrid
-                    fadeDistance={5000}
-                    sectionSize={100}
-                    cellSize={10}
+                    fadeDistance={20}
+                    sectionSize={1}
+                    cellSize={0.1}
                     sectionColor="#475569"
                     cellColor="#1e293b"
                 />
             </Canvas>
             <div className="absolute bottom-4 left-4 bg-black/50 p-2 rounded text-xs text-foreground backdrop-blur">
                 <p>Orbit: Left Click | Pan: Right Click | Zoom: Scroll</p>
-                <p>Renderer: Three.js (Deterministic)</p>
+                <p>Simple preview — apply a sash template for full Window3D fidelity</p>
             </div>
         </div>
     );

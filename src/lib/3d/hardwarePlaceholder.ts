@@ -10,6 +10,12 @@
 
 import { partRefKey } from '@/lib/fabricator/assembly/partRef';
 import { normalizeOpeningType } from '@/lib/fabricator/openingType';
+import {
+  isDoorUnit,
+  isOperableLeaf,
+  isSlidingLeaf,
+  resolveCellBounds,
+} from './layoutGeometryHelpers';
 import { WindowUnit } from '@/types/fabricator';
 import { BoxGeometry, BufferGeometry, Vector3 } from 'three';
 
@@ -85,12 +91,13 @@ export function generateHardwarePlaceholders(windowUnit: WindowUnit): HardwarePl
   const refFor = (cellId: string, type: HardwarePlaceholder['type'], index: number) =>
     partRefKey({ kind: 'hardware', cellId, placement: type, index });
   
+  const door = isDoorUnit(windowUnit);
   // Process each cell
   windowUnit.grid.cells.forEach((cell, _index) => {
     if (cell.type === 'empty') return;
     
-    const isOperable = cell.type === 'sash' || (cell as any).type === 'sliding';
-    const isSliding = isOperable && ((cell as any).type === 'sliding' || unitIsSliding);
+    const isOperable = isOperableLeaf(cell);
+    const isSliding = isOperable && (isSlidingLeaf(cell, windowUnit) || unitIsSliding);
     const isCasement = isOperable && !isSliding;
     
     // Calculate cell dimensions using proportional grid (colWidths/rowHeights)
@@ -122,22 +129,20 @@ export function generateHardwarePlaceholders(windowUnit: WindowUnit): HardwarePl
       return acc - h; // Subtract because we're going DOWN from top
     }, height / 2);
     
-    // Get cell dimensions and position
-    const col = cell.col || 0;
-    const row = cell.row || 0;
-    const cellW = colSizes[col];
-    const cellH = rowSizes[row];
-    const cellX = colStarts[col] + cellW / 2;
-    const cellY = rowStarts[row] - cellH / 2;
+    const bounds = resolveCellBounds(cell, colStarts, rowStarts, colSizes, rowSizes);
+    if (!bounds) return;
+    const { width: cellW, height: cellH, centerX: cellX, centerY: cellY } = bounds;
+    // Door handles sit ~1050 mm above finished floor (Egyptian residential standard).
+    const doorHandleY = -height / 2 + Math.min(1.05, Math.max(0.9, cellH * 0.45));
     
     if (isSliding) {
-      // Sliding windows: rollers at bottom, handle on right side
+      // Sliding windows: rollers at bottom, handle on meeting stile
       const rollerGeom = new BoxGeometry(
         HARDWARE_DIMENSIONS.roller.width,
         HARDWARE_DIMENSIONS.roller.height,
         HARDWARE_DIMENSIONS.roller.depth
       );
-      // Two rollers per sash (left and right)
+      // Two rollers per sash (left and right); doors get heavier visual spacing
       const rollerX1 = cellX - cellW / 4;
       const rollerX2 = cellX + cellW / 4;
       const rollerY = cellY - cellH / 2 + HARDWARE_DIMENSIONS.roller.height / 2;
@@ -147,7 +152,7 @@ export function generateHardwarePlaceholders(windowUnit: WindowUnit): HardwarePl
         geometry: rollerGeom,
         position: new Vector3(rollerX1, rollerY, rollerZ),
         type: 'roller',
-        label: 'Roller',
+        label: door ? 'Heavy Roller' : 'Roller',
         userData: { cellId: cell.id, partRef: refFor(cell.id, 'roller', 0) }
       });
       
@@ -155,11 +160,11 @@ export function generateHardwarePlaceholders(windowUnit: WindowUnit): HardwarePl
         geometry: rollerGeom.clone(),
         position: new Vector3(rollerX2, rollerY, rollerZ),
         type: 'roller',
-        label: 'Roller',
+        label: door ? 'Heavy Roller' : 'Roller',
         userData: { cellId: cell.id, partRef: refFor(cell.id, 'roller', 1) }
       });
       
-      // Handle on the meeting-stile side (towards the window centre), middle height
+      // Handle on the meeting-stile side (towards the window centre)
       const handleGeom = new BoxGeometry(
         HARDWARE_DIMENSIONS.handle.width,
         HARDWARE_DIMENSIONS.handle.height,
@@ -167,7 +172,7 @@ export function generateHardwarePlaceholders(windowUnit: WindowUnit): HardwarePl
       );
       const towardsCentre = cellX <= 0 ? 1 : -1;
       const handleX = cellX + towardsCentre * (cellW / 2 - HARDWARE_DIMENSIONS.handle.depth / 2 - HARDWARE_DIMENSIONS.handle.width);
-      const handleY = cellY;
+      const handleY = door ? doorHandleY : cellY;
       const handleZ = 0.01;
       
       placeholders.push({
@@ -238,6 +243,17 @@ export function generateHardwarePlaceholders(windowUnit: WindowUnit): HardwarePl
         label: `Hinge (Bottom) - ${openingDirection} opening`,
         userData: { cellId: cell.id, openingDirection, partRef: refFor(cell.id, 'hinge', 1) } // Store for animation reference
       });
+
+      // Tall balcony / french door leaves get a third centre hinge.
+      if (door || cellH >= 1.8) {
+        placeholders.push({
+          geometry: hingeGeom.clone(),
+          position: new Vector3(hingeX, cellY, hingeZ),
+          type: 'hinge',
+          label: `Hinge (Middle) - ${openingDirection} opening`,
+          userData: { cellId: cell.id, openingDirection, partRef: refFor(cell.id, 'hinge', 2) },
+        });
+      }
       
       // Handle on opposite side from hinges (where you grab to open)
       const handleGeom = new BoxGeometry(
@@ -253,7 +269,7 @@ export function generateHardwarePlaceholders(windowUnit: WindowUnit): HardwarePl
         // Opening left: handle on RIGHT side (opposite from hinges)
         handleX = cellX + cellW / 2 - HARDWARE_DIMENSIONS.handle.depth / 2;
       }
-      const handleY = cellY;
+      const handleY = door ? doorHandleY : cellY;
       const handleZ = 0.01;
       
       placeholders.push({
@@ -282,6 +298,33 @@ export function generateHardwarePlaceholders(windowUnit: WindowUnit): HardwarePl
         userData: { cellId: cell.id, partRef: refFor(cell.id, 'lock', 0) }
       });
     }
+  });
+
+  // Drafting / ledger accessories without a mesh stay visible as labelled unmodelled markers
+  // instead of being silently omitted (FP-028 credibility).
+  const savedHardware = Array.isArray(windowUnit.hardware) ? windowUnit.hardware : [];
+  savedHardware.forEach((item, index) => {
+    const type = String(item.type ?? '').toLowerCase();
+    if (!type || type === 'handle' || type === 'hinge' || type === 'lock' || type === 'roller') {
+      return;
+    }
+    const marker = new BoxGeometry(0.02, 0.02, 0.02);
+    placeholders.push({
+      geometry: marker,
+      position: new Vector3(0, height / 2 - 0.05 - index * 0.03, 0.04),
+      type: 'lock',
+      label: `Unmodelled: ${item.name || item.type || 'accessory'}`,
+      userData: {
+        unmodelled: true,
+        reason: 'No mesh for accessory SKU',
+        partRef: partRefKey({
+          kind: 'hardware',
+          cellId: null,
+          placement: type || 'accessory',
+          index,
+        }),
+      },
+    });
   });
   
   return placeholders;
