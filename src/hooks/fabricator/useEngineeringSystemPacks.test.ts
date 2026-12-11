@@ -11,7 +11,7 @@ vi.mock('@/lib/supabase', () => ({ supabase: { auth: {
     return { data: { subscription: { unsubscribe: auth.unsubscribe } } };
   },
 } } }));
-vi.mock('@/lib/fabricator/systemPackSupabase', () => ({ loadCustomSystemsFromSupabase: load }));
+vi.mock('@/lib/fabricator/customSystemStorage', () => ({ loadCustomSystemsAsync: load }));
 
 type Pack = { meta: { id: string }; profiles: unknown[] };
 const pack = (id: string): Pack => ({ meta: { id }, profiles: [] });

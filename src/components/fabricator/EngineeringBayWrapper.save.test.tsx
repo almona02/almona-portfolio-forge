@@ -20,6 +20,7 @@ const mocks = vi.hoisted(() => ({
     revision: 3,
   },
   identityEnabled: true,
+  lastComplete: null as null | ((payload: Record<string, unknown>) => Promise<unknown>),
 }));
 
 vi.mock('react-router-dom', () => ({
@@ -58,21 +59,44 @@ vi.mock('./EngineeringBay', () => ({
   EngineeringBay: ({
     onDesignComplete,
   }: {
-    onDesignComplete: (payload: unknown) => void;
-  }) => (
-    <button
-      onClick={() =>
-        void onDesignComplete({
-          components: [],
-          grid: { rows: 1 },
-          systemPackId: 'custom',
-          presetId: 'sliding-2s',
-        })
-      }
-    >
-      Review BOM
-    </button>
-  ),
+    onDesignComplete: (payload: Record<string, unknown>) => Promise<unknown> | void;
+  }) => {
+    mocks.lastComplete = (payload) => Promise.resolve(onDesignComplete(payload));
+    const fire = (payload: Record<string, unknown>) => {
+      // Fire-and-forget UI path (matches validate()); swallow so Vitest
+      // does not treat intentional fail-closed throws as unhandled.
+      void Promise.resolve(onDesignComplete(payload)).catch(() => undefined);
+    };
+    return (
+      <>
+        <button
+          onClick={() =>
+            fire({
+              components: [],
+              grid: { rows: 1 },
+              systemPackId: 'custom',
+              presetId: 'sliding-2s',
+            })
+          }
+        >
+          Review BOM
+        </button>
+        <button
+          onClick={() =>
+            fire({
+              components: [],
+              grid: { rows: 1 },
+              systemPackId: 'custom',
+              presetId: 'sliding-2s',
+              persistOnly: true,
+            })
+          }
+        >
+          Persist Only
+        </button>
+      </>
+    );
+  },
 }));
 
 import { EngineeringBayWrapper } from './EngineeringBayWrapper';
@@ -81,6 +105,7 @@ describe('authoritative design completion', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.identityEnabled = true;
+    mocks.lastComplete = null;
   });
 
   it('awaits persistence with expected identity and prevents duplicate saves before advancing', async () => {
@@ -123,6 +148,58 @@ describe('authoritative design completion', () => {
       'Cannot save design: authoritative position identity is unavailable.',
     ));
     expect(mocks.save).not.toHaveBeenCalled();
+    expect(mocks.complete).not.toHaveBeenCalled();
+    expect(mocks.navigate).not.toHaveBeenCalled();
+  });
+
+  it('rejects persistOnly when upsert fails so awaiters fail closed', async () => {
+    mocks.save.mockRejectedValue(new Error('Database unavailable'));
+    render(<EngineeringBayWrapper />);
+    expect(mocks.lastComplete).toBeTruthy();
+    await expect(
+      mocks.lastComplete!({
+        components: [],
+        grid: { rows: 1 },
+        systemPackId: 'custom',
+        presetId: 'sliding-2s',
+        persistOnly: true,
+      }),
+    ).rejects.toThrow('Database unavailable');
+    expect(mocks.error).toHaveBeenCalledWith('Failed to save design: Database unavailable');
+    expect(mocks.complete).not.toHaveBeenCalled();
+    expect(mocks.navigate).not.toHaveBeenCalled();
+  });
+
+  it('rejects persistOnly when authoritative identity is missing', async () => {
+    mocks.identityEnabled = false;
+    render(<EngineeringBayWrapper />);
+    expect(mocks.lastComplete).toBeTruthy();
+    await expect(
+      mocks.lastComplete!({
+        components: [],
+        grid: { rows: 1 },
+        persistOnly: true,
+      }),
+    ).rejects.toThrow(/authoritative position identity/);
+    expect(mocks.save).not.toHaveBeenCalled();
+    expect(mocks.complete).not.toHaveBeenCalled();
+    expect(mocks.navigate).not.toHaveBeenCalled();
+  });
+
+  it('resolves persistOnly after successful upsert without advancing workflow', async () => {
+    mocks.save.mockResolvedValue(undefined);
+    render(<EngineeringBayWrapper />);
+    expect(mocks.lastComplete).toBeTruthy();
+    await expect(
+      mocks.lastComplete!({
+        components: [],
+        grid: { rows: 1 },
+        systemPackId: 'custom',
+        presetId: 'sliding-2s',
+        persistOnly: true,
+      }),
+    ).resolves.toBeUndefined();
+    expect(mocks.save).toHaveBeenCalledTimes(1);
     expect(mocks.complete).not.toHaveBeenCalled();
     expect(mocks.navigate).not.toHaveBeenCalled();
   });

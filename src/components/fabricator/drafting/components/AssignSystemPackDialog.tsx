@@ -1,9 +1,9 @@
 /**
  * AssignSystemPackDialog - Pick a system pack for the selected frame (context menu).
- * Gold-tier: list SYSTEM_PACKS by name, apply via onSelect(systemPackId).
+ * Uses the engineering catalog (built-ins + owner-saved packs), same as the drafting sidebar.
  */
 
-import { SYSTEM_PACKS } from '@/data/systemPacks';
+import { useEngineeringSystemPacks } from '@/hooks/fabricator/useEngineeringSystemPacks';
 import { Button } from '@/shared/ui/ui/button';
 import {
   Dialog,
@@ -13,19 +13,26 @@ import {
   DialogTitle,
 } from '@/shared/ui/ui/dialog';
 import { ScrollArea } from '@/shared/ui/ui/scroll-area';
+import type { SystemPack } from '@/types/fabricator';
 import React, { useCallback } from 'react';
 
 export interface AssignSystemPackDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onSelect: (systemPackId: string) => void;
+  /** Optional override — defaults to useEngineeringSystemPacks(). */
+  packs?: SystemPack[];
 }
 
 export const AssignSystemPackDialog: React.FC<AssignSystemPackDialogProps> = ({
   open,
   onOpenChange,
   onSelect,
+  packs: packsProp,
 }) => {
+  const engineeringPacks = useEngineeringSystemPacks();
+  const packs = packsProp ?? engineeringPacks;
+
   const handlePick = useCallback(
     (id: string) => {
       onSelect(id);
@@ -42,7 +49,7 @@ export const AssignSystemPackDialog: React.FC<AssignSystemPackDialogProps> = ({
         </DialogHeader>
         <ScrollArea className="max-h-[60vh] pr-2">
           <ul className="space-y-1" role="listbox">
-            {SYSTEM_PACKS.map((pack) => (
+            {packs.map((pack) => (
               <li key={pack.meta.id}>
                 <Button
                   type="button"

@@ -33,7 +33,7 @@ import { getEngineeringBayLayoutPolicy } from '@/lib/fabricator/engineering/engi
 import { assessPreviewSurfaceAuthority } from '@/lib/fabricator/engineering/previewIdentity';
 import { Profile, WindowUnit } from '@/types/fabricator';
 import { AlertCircle, Box, CheckCircle2, ChevronDown, ChevronRight, Command, Cpu, Grid3x3, Keyboard, Layers, Menu, Ruler, Settings, ShieldCheck, Wand2 } from 'lucide-react';
-import React, { useCallback, useDeferredValue, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
 
@@ -63,11 +63,18 @@ import { ArchitecturalPresetSelector, SIMPLE_PRESETS } from './drafting/prestige
 import { applyPresetIntelligence, getPresetById } from './drafting/prestige/presetApplication';
 import type { DraftingOutput } from './drafting/types/drafting';
 import { convertDraftingToWindowGrid } from './drafting/utils/draftingToWindowGrid';
+import type { DraftingSaveSnapshot } from './drafting/utils/extractDraftingSaveSnapshot';
 import { CrossSectionGenerator } from './physics/CrossSectionGenerator';
 
 import { useEngineeringEngine } from '@/hooks/fabricator/useEngineeringEngine';
 import { useModeSwitch } from '@/hooks/fabricator/usePoseSync';
+import {
+    persistDraftAwareDesign,
+    resolveCtrlSPersistMode,
+} from '@/lib/fabricator/draftAwarePersist';
+import { saveThenNavigate, type SaveThenNavigateTarget } from '@/lib/fabricator/saveThenNavigate';
 import { macroRecorder } from '@/lib/keyboard/macro-manager';
+import { PositionSwipeControls } from './shell/PositionSwipeControls';
 import { MacroRecorderPanel } from './MacroRecorderPanel';
 import { EngineeringBayWorkbenchLayout } from './layout/EngineeringBayWorkbenchLayout';
 import { BOMSidebar } from './bom/BOMSidebar';
@@ -99,6 +106,8 @@ interface EngineeringBayProps {
     CanvasComponent?: DesignCanvasComponent;
     /** Swappable preview panel (default: Window3DGenerator via React.lazy) */
     PreviewComponent?: PreviewPanelComponent;
+    /** Lets the shell/navigator reuse the same persist-only save path. */
+    onRegisterPersist?: (persist: () => Promise<boolean>) => void;
 }
 
 export const EngineeringBay: React.FC<EngineeringBayProps> = ({
@@ -112,6 +121,7 @@ export const EngineeringBay: React.FC<EngineeringBayProps> = ({
     mode = 'expert',
     CanvasComponent,
     PreviewComponent,
+    onRegisterPersist,
 }) => {
     const { t } = useTranslation('fabricator');
     const systemPacks = useEngineeringSystemPacks();
@@ -140,6 +150,21 @@ export const EngineeringBay: React.FC<EngineeringBayProps> = ({
 
     // --- UI State Management (move designMode first for hooks) ---
     const [designMode, setDesignMode] = useState<'smartdraw' | 'drafting'>('smartdraw');
+    const draftingSnapshotRef = useRef<(() => Promise<DraftingSaveSnapshot | null>) | null>(null);
+    const projectIdRef = useRef<string | null>(project?.id ?? null);
+    useEffect(() => {
+        projectIdRef.current = project?.id ?? null;
+    }, [project?.id]);
+    useEffect(() => {
+        if (designMode !== 'drafting') {
+            draftingSnapshotRef.current = null;
+        }
+    }, [designMode]);
+    const handleRegisterDraftingSnapshot = useCallback((
+        provider: (() => Promise<DraftingSaveSnapshot | null>) | null,
+    ) => {
+        draftingSnapshotRef.current = provider;
+    }, []);
 
     // Constitutional mode switching (must be called at top level before any returns)
     const { switchMode, isSwitching } = useModeSwitch({
@@ -260,8 +285,12 @@ export const EngineeringBay: React.FC<EngineeringBayProps> = ({
             draftingOutput.template
         );
 
-        // Update grid and system pack via actions
-        actions.updateFromDrafting(windowGrid, draftingOutput.suggestedSystemPack || undefined);
+        // Update grid, system pack, and template identity via actions
+        actions.updateFromDrafting(
+            windowGrid,
+            draftingOutput.suggestedSystemPack || null,
+            draftingOutput.template?.id ?? null,
+        );
 
         // Switch back to smartdraw mode
         setDesignMode('smartdraw');
@@ -337,41 +366,85 @@ export const EngineeringBay: React.FC<EngineeringBayProps> = ({
         actions.requestLayoutSuggestion();
     }, [actions]);
 
+    const resolvePoseTarget = useCallback((target: SaveThenNavigateTarget): string | null => {
+        if (!project || !relatedPositions?.length) return null;
+        const idx = relatedPositions.findIndex((u) => u.id === project.id);
+        if (target.kind === 'pose') return target.poseId;
+        if (target.kind === 'next') {
+            return idx >= 0 ? relatedPositions[idx + 1]?.id ?? null : null;
+        }
+        if (target.kind === 'prev') {
+            return idx > 0 ? relatedPositions[idx - 1]?.id ?? null : null;
+        }
+        return null;
+    }, [project, relatedPositions]);
+
+    const persistCurrentDesign = useCallback(async () => {
+        return persistDraftAwareDesign({
+            designMode,
+            expectedPoseId: projectIdRef.current,
+            getCurrentPoseId: () => projectIdRef.current,
+            getSnapshot: draftingSnapshotRef.current,
+            persistDraftAsync: actions.persistDraftAsync,
+            validateAsync: actions.validateAsync,
+        });
+    }, [actions, designMode]);
+
+    useEffect(() => {
+        onRegisterPersist?.(persistCurrentDesign);
+    }, [onRegisterPersist, persistCurrentDesign]);
+
+    const persistThenGo = useCallback(async (target: SaveThenNavigateTarget) => {
+        if (!onSelectPosition && target.kind !== 'add') return false;
+        const ok = await saveThenNavigate(target, {
+            save: persistCurrentDesign,
+            resolveTarget: resolvePoseTarget,
+            navigate: (poseId) => { onSelectPosition?.(poseId); },
+            addPose: onAddNewPose ? () => Promise.resolve(onAddNewPose()) : undefined,
+        });
+        if (!ok) {
+            toast.error(t('engineering_bay.save_before_nav_failed', 'Save failed — stayed on current position.'));
+        }
+        return ok;
+    }, [persistCurrentDesign, onSelectPosition, onAddNewPose, resolvePoseTarget, t]);
+
     const handleSaveAndNext = useCallback(() => {
-        const ok = actions.validate();
-        if (!ok) return;
-
-        // If a dedicated add‑pose handler is provided (measuring tab workflow), use it.
-        if (onAddNewPose) {
-            void Promise.resolve(onAddNewPose());
-            return;
-        }
-
-        if (!project || !relatedPositions || !onSelectPosition) return;
-
-        const currentIndex = relatedPositions.findIndex((u) => u.id === project.id);
-        if (currentIndex === -1) return;
-        const next = relatedPositions[currentIndex + 1];
-        if (next) {
-            onSelectPosition(next.id);
-        }
-    }, [actions, onAddNewPose, project, relatedPositions, onSelectPosition]);
+        void (async () => {
+            if (onAddNewPose) {
+                const ok = await persistThenGo({ kind: 'add' });
+                if (ok) toast.success(t('engineering_bay.save_and_next', 'Save & Next Pose'));
+                return;
+            }
+            const ok = await persistThenGo({ kind: 'next' });
+            if (ok) toast.success(t('engineering_bay.save_and_next', 'Save & Next Pose'));
+        })();
+    }, [onAddNewPose, persistThenGo, t]);
 
     /** Stable callback for Drafting Workbench "Save & Move to Next" (context menu / quick entry). */
     const handleMoveToNextForDrafting = useCallback(() => {
-        if (onAddNewPose) {
-            void onAddNewPose();
-            toast.success(t('engineering_bay.save_and_next', 'Save & Next Pose'));
-            return;
-        }
-        if (!project || !relatedPositions?.length || !onSelectPosition) return;
-        const idx = relatedPositions.findIndex((u) => u.id === project.id);
-        const next = idx >= 0 ? relatedPositions[idx + 1] : null;
-        if (next) {
-            onSelectPosition(next.id);
-            toast.success(t('engineering_bay.save_and_next', 'Save & Next Pose'));
-        }
-    }, [onAddNewPose, project, relatedPositions, onSelectPosition, t]);
+        void (async () => {
+            if (onAddNewPose) {
+                const ok = await persistThenGo({ kind: 'add' });
+                if (ok) toast.success(t('engineering_bay.save_and_next', 'Save & Next Pose'));
+                return;
+            }
+            const ok = await persistThenGo({ kind: 'next' });
+            if (ok) toast.success(t('engineering_bay.save_and_next', 'Save & Next Pose'));
+        })();
+    }, [onAddNewPose, persistThenGo, t]);
+
+    const handleSelectPositionGuarded = useCallback((poseId: string) => {
+        if (project?.id === poseId) return;
+        void persistThenGo({ kind: 'pose', poseId });
+    }, [persistThenGo, project?.id]);
+
+    const poseNavIndex = useMemo(() => {
+        if (!project || !relatedPositions?.length) return { index: -1, total: 0 };
+        return {
+            index: relatedPositions.findIndex((u) => u.id === project.id),
+            total: relatedPositions.length,
+        };
+    }, [project, relatedPositions]);
 
     /** Only expose Move to Next when actionable (add new pose or select next). */
     const moveToNextForDrafting = useMemo(() => {
@@ -393,9 +466,22 @@ export const EngineeringBay: React.FC<EngineeringBayProps> = ({
             const isCtrl = e.ctrlKey || e.metaKey;
             const isAlt = e.altKey;
 
-            if (isCtrl && e.key === 's') { // Save & Next
+            if (isCtrl && e.key === 's') {
                 e.preventDefault();
-                handleSaveAndNext();
+                // Drafting: persist current draft only (no pose advance).
+                // SmartDraw: keep Save & Next behaviour.
+                if (resolveCtrlSPersistMode(designMode) === 'persist-only') {
+                    void (async () => {
+                        const ok = await persistCurrentDesign();
+                        if (ok) {
+                            toast.success(t('engineering_bay.draft_saved', 'Draft saved'));
+                        } else {
+                            toast.error(t('engineering_bay.save_before_nav_failed', 'Save failed — stayed on current position.'));
+                        }
+                    })();
+                } else {
+                    handleSaveAndNext();
+                }
             } else if (isCtrl && e.key === 'Enter') { // Confirm Design
                 e.preventDefault();
                 actions.validate();
@@ -416,7 +502,7 @@ export const EngineeringBay: React.FC<EngineeringBayProps> = ({
 
         window.addEventListener('keydown', handleKeyDown);
         return () => window.removeEventListener('keydown', handleKeyDown);
-    }, [handleSaveAndNext, actions, handleSuggestLayout]);
+    }, [handleSaveAndNext, actions, handleSuggestLayout, designMode, persistCurrentDesign, t]);
 
 
     // --- Render Logic ---
@@ -466,12 +552,25 @@ export const EngineeringBay: React.FC<EngineeringBayProps> = ({
                   <DraftingWorkbench
                       onDesignValidated={handleDraftingValidated}
                       onExit={() => {
+                          draftingSnapshotRef.current = null;
                           setDesignMode('smartdraw');
                           void switchMode('smartdraw');
                       }}
                       project={project}
+                      profiles={profiles}
+                      onSystemPackChange={handleSystemPackSelect}
+                      onOptimizeRequest={(windowUnit) => {
+                          if (windowUnit.grid) {
+                              actions.updateFromDrafting(
+                                  windowUnit.grid,
+                                  windowUnit.systemPackId,
+                                  windowUnit.presetId ?? null,
+                              );
+                          }
+                      }}
                       onMoveToNext={moveToNextForDrafting}
                       onOpenPoseQuickEdit={project ? () => setShowQuickEditModal(true) : undefined}
+                      onRegisterSnapshot={handleRegisterDraftingSnapshot}
                   />
                 </React.Suspense>
                 {project && (
@@ -522,7 +621,7 @@ export const EngineeringBay: React.FC<EngineeringBayProps> = ({
                                         {relatedPositions.map((pos) => (
                                             <DropdownMenuItem
                                                 key={pos.id}
-                                                onClick={() => onSelectPosition?.(pos.id)}
+                                                onClick={() => handleSelectPositionGuarded(pos.id)}
                                                 className="focus:bg-card cursor-pointer"
                                             >
                                                 <div className="flex justify-between w-full">
@@ -533,6 +632,15 @@ export const EngineeringBay: React.FC<EngineeringBayProps> = ({
                                         ))}
                                     </DropdownMenuContent>
                                 </DropdownMenu>
+                            )}
+                            {relatedPositions && relatedPositions.length > 1 && onSelectPosition && (
+                                <PositionSwipeControls
+                                    canPrev={poseNavIndex.index > 0}
+                                    canNext={poseNavIndex.index >= 0 && poseNavIndex.index < poseNavIndex.total - 1}
+                                    label={poseNavIndex.index >= 0 ? `${poseNavIndex.index + 1} / ${poseNavIndex.total}` : undefined}
+                                    onPrev={() => { void persistThenGo({ kind: 'prev' }); }}
+                                    onNext={() => { void persistThenGo({ kind: 'next' }); }}
+                                />
                             )}
                             <Button
                                 variant="ghost"

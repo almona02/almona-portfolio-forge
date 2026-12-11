@@ -28,6 +28,10 @@ import {
   hasDraftingGeometry,
   isDraftingState,
 } from './utils/authoritativeDraftingHydration';
+import {
+  extractDraftingSaveSnapshot,
+  type DraftingSaveSnapshot,
+} from './utils/extractDraftingSaveSnapshot';
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
 import type { DraftingOutput, DraftingState } from './types/drafting'; // Added types
 
@@ -61,7 +65,21 @@ export const DraftingWorkbench: React.FC<{
   onMoveToNext?: () => void;
   /** Open pose quick-edit modal (profile color, quantity). */
   onOpenPoseQuickEdit?: () => void;
-}> = ({ onDesignValidated, profiles = [], onOptimizeRequest, onExit, project, onMoveToNext, onOpenPoseQuickEdit }) => {
+  /** Keep Engineering Bay / pose system pack in sync when drafting changes pack. */
+  onSystemPackChange?: (systemPackId: string) => void;
+  /** Pose-scoped drafting snapshot provider for save-before-navigate. */
+  onRegisterSnapshot?: (provider: (() => Promise<DraftingSaveSnapshot | null>) | null) => void;
+}> = ({
+  onDesignValidated,
+  profiles = [],
+  onOptimizeRequest,
+  onExit,
+  project,
+  onMoveToNext,
+  onOpenPoseQuickEdit,
+  onSystemPackChange,
+  onRegisterSnapshot,
+}) => {
   const { user } = useAuth();
   const { isCompactMode } = useOutletContext<{ isCompactMode?: boolean }>() || {};
 
@@ -117,6 +135,43 @@ export const DraftingWorkbench: React.FC<{
     autoSync: true,
     debounceMs: 500
   });
+
+  // Pose-scoped snapshot for Engineering Bay persist (unregister on unmount / pose change).
+  React.useEffect(() => {
+    if (!onRegisterSnapshot) return;
+    const positionId = project?.id;
+    if (!positionId) {
+      onRegisterSnapshot(null);
+      return;
+    }
+
+    const provider = async (): Promise<DraftingSaveSnapshot | null> => {
+      const templateId = draftingEngine.getActiveTemplate();
+      const template = draftingEngine.getAvailableTemplates().find((t) => t.id === templateId) ?? null;
+      const materialAwareWindows = draftingEngine.getMaterialAwareWindows?.() ?? [];
+      // Preference is only a fallback — extractDraftingSaveSnapshot prefers frame pack.
+      return extractDraftingSaveSnapshot({
+        positionId,
+        geometry: draftingEngine.getGeometry(),
+        template,
+        activeTemplateId: templateId,
+        systemPackId: state.preferences.selectedSystemPackId || project?.systemPackId || null,
+        materialWindowGrids: draftingEngine.getMaterialWindowGrids?.() ?? {},
+        materialAwareWindows,
+        fallbackProject: project,
+      });
+    };
+
+    onRegisterSnapshot(provider);
+    return () => {
+      onRegisterSnapshot(null);
+    };
+  }, [
+    onRegisterSnapshot,
+    project,
+    draftingEngine,
+    state.preferences.selectedSystemPackId,
+  ]);
 
   // Collaborative drafting (must be defined before handleCursorMove)
   const collaboration = useCollaborativeDrafting({
@@ -191,6 +246,18 @@ export const DraftingWorkbench: React.FC<{
     onHelp: () => actions.setHelpPanelOpen(true),
     onViewportNavigate: handlers.handleViewportNavigate,
   });
+
+  // Keep bay/pose pack identity in sync when the drafting sidebar changes pack.
+  const draftingActions = React.useMemo(() => ({
+    ...actions,
+    setSelectedSystemPackId: ((value: React.SetStateAction<string>) => {
+      actions.setSelectedSystemPackId((prev) => {
+        const next = typeof value === 'function' ? value(prev) : value;
+        if (next && next !== prev) onSystemPackChange?.(next);
+        return next;
+      });
+    }) as typeof actions.setSelectedSystemPackId,
+  }), [actions, onSystemPackChange]);
 
   // Live system pack from first defined frame or selected pack (gold-tier: system pack branding next to Pose No)
   const liveSystemPackId = (() => {
@@ -321,7 +388,7 @@ export const DraftingWorkbench: React.FC<{
           <>
             <DraftingWorkbenchTabs
               state={state}
-              actions={actions}
+              actions={draftingActions}
               draftingEngine={draftingEngine}
               profiles={profiles}
               collaboration={collaboration as any}
@@ -345,19 +412,19 @@ export const DraftingWorkbench: React.FC<{
         )}
       </div>
     </>
-  ), [state, actions, draftingEngine, profiles, collaboration, handlers, mode, facadeModel, handleFacadeReport, onExit, project, hasUnsavedChanges, metadata, isCompactMode, onMoveToNext, onOpenPoseQuickEdit, liveSize, liveSystemPackId]);
+  ), [state, draftingActions, draftingEngine, profiles, collaboration, handlers, mode, facadeModel, handleFacadeReport, onExit, project, hasUnsavedChanges, metadata, isCompactMode, onMoveToNext, onOpenPoseQuickEdit, liveSize, liveSystemPackId]);
 
   // Right panel content
   const rightPanelContent = React.useMemo(() => (
     <DraftingWorkbenchPanels
       state={state}
-      actions={actions}
+      actions={draftingActions}
       draftingEngine={draftingEngine}
       profiles={profiles}
       onDesignValidated={onDesignValidated}
       projectId={project?.id}
     />
-  ), [state, actions, draftingEngine, profiles, onDesignValidated, project?.id]);
+  ), [state, draftingActions, draftingEngine, profiles, onDesignValidated, project?.id]);
 
   // Safety check for React availability (handles guest user context issues)
   // MOVED: Check at the end to avoid Hook violations
@@ -382,7 +449,7 @@ export const DraftingWorkbench: React.FC<{
         <FabricatorSectionProvider sectionId="drafting">
           <DraftingWorkbenchLayout
             state={state}
-            actions={actions}
+            actions={draftingActions}
             handlers={handlers}
             draftingEngine={draftingEngine}
             mainContent={mainContent}

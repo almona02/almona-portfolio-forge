@@ -15,6 +15,7 @@ import { useAuth } from "@/context/AuthContext";
 import { Logo } from "@/components/ui/Logo";
 import { LanguageSwitcher } from "@/components/shared/LanguageSwitcher";
 import { useTranslation } from "react-i18next";
+import { fabricatorRoutes } from "@/lib/fabricator/routes";
 
 interface NavbarUser {
   name: string;
@@ -117,13 +118,13 @@ const Navbar: React.FC<NavbarProps> = ({ user: propUser, quoteItems: _quoteItems
           items: [
             { 
               name: 'Profile Studio', 
-              path: "/fabricator/profile-studio", 
+              path: fabricatorRoutes.studioDataProfileStudio(), 
               description: "Import & tune profiles",
               icon: "Factory"
             },
             { 
               name: 'System Pack Studio', 
-              path: "/fabricator/system-pack-studio", 
+              path: fabricatorRoutes.studioDataProfiles(), 
               description: "Configure system packs",
               icon: "Factory"
             },
@@ -206,7 +207,7 @@ const Navbar: React.FC<NavbarProps> = ({ user: propUser, quoteItems: _quoteItems
           },
           { 
             name: '🇹🇷 Turkish Pilot', 
-            path: "/fabricator/profile-studio", 
+            path: fabricatorRoutes.studioDataProfileStudio(), 
             description: "Custom profile import & tuning",
             icon: "Factory"
           }

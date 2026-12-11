@@ -15,6 +15,7 @@
  */
 
 import { addCustomSystemAsync } from '@/lib/fabricator/customSystemStorage';
+import { fabricatorRoutes } from '@/lib/fabricator/routes';
 import { buildCustomSystemPack } from '@/lib/fabricator/systemPackBuilder';
 import { supabase } from '@/lib/supabase';
 import { Badge } from '@/shared/ui/ui/badge';
@@ -127,13 +128,13 @@ export const UnifiedStudioWizard: React.FC<UnifiedStudioWizardProps> = ({
 
       await onComplete?.(finalData);
 
-      // Navigate to appropriate studio page
+      // Navigate to appropriate studio page (canonical /fabricator/studio/data/*)
       if (studioType === 'profile') {
-        void navigate('/fabricator/profile-studio');
+        void navigate(fabricatorRoutes.studioDataProfileStudio());
       } else if (studioType === 'system-pack') {
-        void navigate('/fabricator/system-packs');
+        void navigate(fabricatorRoutes.studioDataProfiles());
       } else {
-        void navigate('/fabricator/tuning-studio');
+        void navigate(fabricatorRoutes.studioData('tuning'));
       }
 
       onOpenChange(false);

@@ -530,14 +530,33 @@ export function useDraftingWorkbenchHandlers({
         return;
       }
 
-      const template = draftingEngine.getActiveTemplate();
+      const templateId = draftingEngine.getActiveTemplate();
+      const template = draftingEngine.getAvailableTemplates().find((t) => t.id === templateId);
       if (!template) {
         toast.warning('No template selected for optimization');
         actions.setIsOptimizing(false);
         return;
       }
 
-      const grid = convertDraftingToWindowGrid(geometry, template as any);
+      // Prefer materialWindowGrids (same authority as 3D preview) when present.
+      const materialGrids = draftingEngine.getMaterialWindowGrids?.() ?? {};
+      const materialFrames = draftingEngine.getMaterialAwareWindows?.() ?? [];
+      const firstFrameId = materialFrames[0]?.id;
+      const preferredGrid = typeof firstFrameId === 'string' && firstFrameId.length > 0
+        ? materialGrids[firstFrameId]
+        : Object.values(materialGrids)[0];
+
+      let grid;
+      try {
+        grid = preferredGrid?.cells?.length
+          ? preferredGrid
+          : convertDraftingToWindowGrid(geometry, template);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : 'Grid conversion failed';
+        toast.error(message);
+        actions.setIsOptimizing(false);
+        return;
+      }
 
       const rects = geometry.rectangles;
       const minX = Math.min(...rects.map(r => r.x));
@@ -582,15 +601,23 @@ export function useDraftingWorkbenchHandlers({
         return;
       }
 
-      // Create optimized WindowUnit
+      const profileMeters = components.reduce((sum, component) => {
+        const cuts = Array.isArray(component.cuttingLengths) ? component.cuttingLengths : [];
+        return sum + cuts.reduce((inner, length) => inner + (Number(length) || 0), 0) / 1000;
+      }, 0);
+
+      // Create optimized WindowUnit — no invented score; report measured component output.
       const optimizedWindowUnit: WindowUnit = {
         ...windowUnit,
         components,
         optimization: {
           optimizedAt: new Date(),
           algorithm: 'drafting-integration',
-          score: 0.95,
-          improvements: ['Component generation', 'Grid optimization'],
+          score: components.length,
+          improvements: [
+            `Generated ${components.length} components`,
+            `Profile stock ≈ ${profileMeters.toFixed(2)} m`,
+          ],
         } as unknown as OptimizationResult,
       };
 

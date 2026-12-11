@@ -18,8 +18,14 @@ vi.mock('@/hooks/useBOMCalculation', () => ({
   }),
 }));
 
-vi.mock('@/algorithms/smartDraw', () => ({
-  generateComponentsFromGrid: () => ({
+const smartDrawMocks = vi.hoisted(() => ({
+  generateComponentsFromGrid: vi.fn((
+    _project?: unknown,
+    _grid?: unknown,
+    _profiles?: unknown,
+    _systemPackId?: unknown,
+    _systemPack?: unknown,
+  ) => ({
     components: [
       {
         id: 'comp-frame',
@@ -32,7 +38,11 @@ vi.mock('@/algorithms/smartDraw', () => ({
       },
     ],
     hardware: [],
-  }),
+  })),
+}));
+
+vi.mock('@/algorithms/smartDraw', () => ({
+  generateComponentsFromGrid: smartDrawMocks.generateComponentsFromGrid,
 }));
 
 vi.mock('@/lib/fabricator/hardwareConnector', () => ({
@@ -173,5 +183,193 @@ describe('FP-028 / P5.3 — save persists grid/system/template identity', () => 
     expect(next.systemPackId).toBe('rock60');
     expect(next.presetId).toBe('prestige-sliding-2');
     expect(next.components).toHaveLength(1);
+  });
+
+  it('validateAsync({ persistOnly }) returns true when onDesignComplete resolves', async () => {
+    const onDesignComplete = vi.fn().mockResolvedValue(undefined);
+    const { result } = renderHook(() =>
+      useEngineeringEngine({
+        project: makeProject(),
+        profiles: [],
+        onDesignComplete,
+      })
+    );
+
+    let ok = false;
+    await act(async () => {
+      ok = await result.current.actions.validateAsync({ persistOnly: true });
+    });
+
+    expect(ok).toBe(true);
+    expect(onDesignComplete).toHaveBeenCalledWith(
+      expect.objectContaining({
+        persistOnly: true,
+        systemPackId: 'rock60',
+        presetId: 'prestige-sliding-2',
+        grid: F1_GRID,
+      }),
+    );
+    expect(result.current.error).toBeNull();
+  });
+
+  it('validateAsync({ persistOnly }) returns false when onDesignComplete rejects', async () => {
+    const onDesignComplete = vi.fn().mockRejectedValue(new Error('Database unavailable'));
+    const { result } = renderHook(() =>
+      useEngineeringEngine({
+        project: makeProject(),
+        profiles: [],
+        onDesignComplete,
+      })
+    );
+
+    let ok = true;
+    await act(async () => {
+      ok = await result.current.actions.validateAsync({ persistOnly: true });
+    });
+
+    expect(ok).toBe(false);
+    expect(result.current.error).toBe('Failed to save design before navigating.');
+  });
+
+  it('does not invent a 1×1 grid for a gridless pose so swipe persist stays fail-closed', async () => {
+    const onDesignComplete = vi.fn().mockResolvedValue(undefined);
+    const gridless = makeProject({
+      grid: undefined,
+      components: [],
+      systemPackId: 'rock60',
+      presetId: undefined,
+    });
+    const { result, rerender } = renderHook(
+      ({ project }) =>
+        useEngineeringEngine({
+          project,
+          profiles: [],
+          onDesignComplete,
+        }),
+      { initialProps: { project: makeProject() } },
+    );
+
+    // Cross-pose navigation: land on a previously invalid / gridless pose.
+    rerender({ project: gridless });
+
+    expect(result.current.currentGrid.cells).toHaveLength(0);
+
+    let ok = true;
+    await act(async () => {
+      ok = await result.current.actions.validateAsync({ persistOnly: true });
+    });
+
+    expect(ok).toBe(false);
+    expect(onDesignComplete).not.toHaveBeenCalled();
+    expect(result.current.error).toMatch(/grid has no cells/i);
+  });
+
+  it('persistDraftAsync uses candidate grid/pack even when hook still holds grid A', async () => {
+    const onDesignComplete = vi.fn().mockResolvedValue(undefined);
+    const project = makeProject({ systemPackId: 'rock60', presetId: 'prestige-sliding-2' });
+    const { result } = renderHook(() =>
+      useEngineeringEngine({
+        project,
+        profiles: [],
+        onDesignComplete,
+      }),
+    );
+
+    const draftGrid: WindowGrid = {
+      rows: 1,
+      cols: 3,
+      cells: [
+        { id: 'a', row: 0, col: 0, type: 'sliding', openingDirection: 'right' },
+        { id: 'b', row: 0, col: 1, type: 'fixed' },
+        { id: 'c', row: 0, col: 2, type: 'sliding', openingDirection: 'left' },
+      ],
+      colWidths: [1, 1, 1],
+      rowHeights: [1],
+    };
+
+    expect(result.current.currentGrid).toEqual(F1_GRID);
+
+    let ok = false;
+    await act(async () => {
+      ok = await result.current.actions.persistDraftAsync({
+        positionId: project.id,
+        grid: draftGrid,
+        systemPackId: 'rock60',
+        presetId: null,
+        overallWidth: 1800,
+        overallHeight: 1550,
+      }, { persistOnly: true });
+    });
+
+    expect(ok).toBe(true);
+    expect(onDesignComplete).toHaveBeenCalledWith(expect.objectContaining({
+      persistOnly: true,
+      grid: draftGrid,
+      systemPackId: 'rock60',
+      presetId: null,
+    }));
+    expect(result.current.currentGrid).toEqual(draftGrid);
+    expect(result.current.activeTemplateId).toBeNull();
+    expect(smartDrawMocks.generateComponentsFromGrid).toHaveBeenCalled();
+    const calls = smartDrawMocks.generateComponentsFromGrid.mock.calls as unknown as Array<[
+      unknown,
+      WindowGrid,
+      unknown,
+      string | null,
+      unknown,
+    ]>;
+    const call = calls[calls.length - 1];
+    expect(call[1]).toEqual(draftGrid);
+    expect(call[3]).toBe('rock60');
+  });
+
+  it('persistDraftAsync does not sync UI when pose identity changed during await', async () => {
+    let resolveSave!: () => void;
+    const onDesignComplete = vi.fn(() => new Promise<void>((done) => { resolveSave = done; }));
+    const projectA = makeProject({ id: 'pose-a' });
+    const projectB = makeProject({ id: 'pose-b', grid: F1_GRID, presetId: 'other' });
+    const draftFromA: WindowGrid = {
+      rows: 2,
+      cols: 1,
+      cells: [
+        { id: 't', row: 0, col: 0, type: 'fixed' },
+        { id: 'b', row: 1, col: 0, type: 'sliding', openingDirection: 'right' },
+      ],
+      colWidths: [1],
+      rowHeights: [1, 1],
+    };
+    const { result, rerender } = renderHook(
+      ({ project }) =>
+        useEngineeringEngine({
+          project,
+          profiles: [],
+          onDesignComplete,
+        }),
+      { initialProps: { project: projectA } },
+    );
+
+    let pending!: Promise<boolean>;
+    act(() => {
+      pending = result.current.actions.persistDraftAsync({
+        positionId: 'pose-a',
+        grid: draftFromA,
+        systemPackId: 'rock60',
+        presetId: 'custom-tpl',
+        overallWidth: 1210,
+        overallHeight: 1550,
+      }, { persistOnly: true });
+    });
+
+    rerender({ project: projectB });
+    resolveSave();
+    let ok = false;
+    await act(async () => {
+      ok = await pending;
+    });
+
+    expect(ok).toBe(true);
+    // Pose B's authoritative identity must remain — A's snapshot must not overwrite UI.
+    expect(result.current.currentGrid).toEqual(F1_GRID);
+    expect(result.current.activeTemplateId).toBe('other');
   });
 });

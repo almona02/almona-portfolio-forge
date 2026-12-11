@@ -56,6 +56,21 @@ const BASE_EGYPTIAN_TEMPLATES: EgyptianTemplate[] = [
     }
   },
   {
+    id: 'egyptian_sliding_1x1_fixed',
+    name: 'Sliding 1 Sash + Fixed',
+    rows: 1,
+    cols: 2,
+    cellTypes: [['sliding', 'fixed']],
+    constraints: {
+      minWidth: 900,
+      maxWidth: 1800,
+      minHeight: 1200,
+      maxHeight: 2000,
+      cellMinWidth: 450,
+      cellMinHeight: 1200
+    }
+  },
+  {
     id: 'egyptian_sliding_1x2',
     name: 'Sliding 1x2',
     rows: 1,
@@ -408,34 +423,35 @@ const BASE_EGYPTIAN_TEMPLATES: EgyptianTemplate[] = [
   },
 
   // ========== DOOR PATTERNS ==========
+  // Balcony doors are side-by-side leaves (1 row × 2 cols), not stacked rows.
   {
     id: 'egyptian_sliding_door_2x1',
-    name: 'Sliding Door 2x1',
-    rows: 2,
-    cols: 1,
-    cellTypes: [['sliding'], ['sliding']],
+    name: 'Sliding Door 2 Sash',
+    rows: 1,
+    cols: 2,
+    cellTypes: [['sliding', 'sliding']],
     constraints: {
-      minWidth: 800,
-      maxWidth: 1200,
+      minWidth: 1600,
+      maxWidth: 3200,
       minHeight: 2000,
-      maxHeight: 2400,
+      maxHeight: 2600,
       cellMinWidth: 800,
-      cellMinHeight: 1000
+      cellMinHeight: 2000
     }
   },
   {
     id: 'egyptian_french_door_2x1',
-    name: 'French Door 2x1',
-    rows: 2,
-    cols: 1,
-    cellTypes: [['casement'], ['casement']],
+    name: 'French Door 2 Sash',
+    rows: 1,
+    cols: 2,
+    cellTypes: [['casement', 'casement']],
     constraints: {
-      minWidth: 800,
-      maxWidth: 1200,
+      minWidth: 1400,
+      maxWidth: 2200,
       minHeight: 2000,
       maxHeight: 2400,
-      cellMinWidth: 800,
-      cellMinHeight: 1000
+      cellMinWidth: 700,
+      cellMinHeight: 2000
     }
   },
   {

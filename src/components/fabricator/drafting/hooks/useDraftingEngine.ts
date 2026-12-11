@@ -58,6 +58,7 @@ import {
     extendLineToLine,
     trimLineToLine
 } from '../utils/trimExtendUtils';
+import { egyptianTemplateToWindowGrid } from '../utils/draftingToWindowGrid';
 import { UndoRedoManager } from '../utils/undoRedoManager';
 
 const INITIAL_STATE: DraftingState = {
@@ -1116,7 +1117,57 @@ export const useDraftingEngine = (options?: {
   const getActiveTemplate = useCallback(() => state.activeTemplate?.id || '', [state.activeTemplate]);
   const setTemplate = useCallback((templateId: string) => {
     const template = EGYPTIAN_TEMPLATES.find(t => t.id === templateId);
-    setState(prev => ({ ...prev, activeTemplate: template || null }));
+    setState(prev => {
+      if (!template) {
+        // Mirror select: template owns sash-grid authority for 3D. Clearing activeTemplate
+        // alone left stale cells → Window3DGenerator instead of Simple preview.
+        return { ...prev, activeTemplate: null, materialWindowGrids: {} };
+      }
+      // Keep materialWindowGrids aligned with the selected template so 3D / optimize
+      // see the same grid authority as validation (not a parallel Egyptian-only path).
+      const grid = egyptianTemplateToWindowGrid(template);
+      const frames = prev.materialAwareWindows ?? [];
+      const materialWindowGrids = { ...(prev.materialWindowGrids ?? {}) };
+      if (frames.length > 0) {
+        for (const frame of frames) {
+          const frameId = typeof frame.id === 'string' && frame.id.length > 0
+            ? frame.id
+            : `frame-${Date.now()}`;
+          materialWindowGrids[frameId] = { ...grid };
+        }
+      } else if (prev.geometry.rectangles.length > 0) {
+        // Promote the first plain rectangle into a material-aware frame so preview can bind.
+        const rect = prev.geometry.rectangles[0];
+        const frameId = rect.id || `frame-${Date.now()}`;
+        const alreadyAware = prev.materialAwareWindows.some((mw) => mw.id === frameId);
+        let materialAwareWindows = prev.materialAwareWindows;
+        if (!alreadyAware) {
+          const spec = getDefaultMaterialSpec('aluminum');
+          const mw: MaterialAwareRectangle = {
+            ...rect,
+            id: frameId,
+            material: spec.material,
+            profileDepth: spec.profileDepth,
+            glazingPocket: spec.glazingPocket,
+            thermalBreak: spec.thermalBreak,
+            constraints: { minWidth: 600, maxWidth: 3000, minHeight: 600, maxHeight: 2600 },
+          };
+          materialAwareWindows = [...prev.materialAwareWindows, mw];
+        }
+        materialWindowGrids[frameId] = { ...grid };
+        return {
+          ...prev,
+          activeTemplate: template,
+          materialAwareWindows,
+          materialWindowGrids,
+        };
+      }
+      return {
+        ...prev,
+        activeTemplate: template,
+        materialWindowGrids,
+      };
+    });
 
     // Constitutional audit logging
     if (template) {

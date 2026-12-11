@@ -1,5 +1,5 @@
 import { SYSTEM_PACKS } from '@/data/systemPacks';
-import { loadCustomSystemsFromSupabase } from '@/lib/fabricator/systemPackSupabase';
+import { loadCustomSystemsAsync, type StoredSystemPack } from '@/lib/fabricator/customSystemStorage';
 import { supabase } from '@/lib/supabase';
 import { useEffect, useMemo, useState } from 'react';
 
@@ -50,8 +50,9 @@ async function loadEngineeringSystemPacksCached(ownerId: string): Promise<Engine
   if (pending) return pending;
 
   const startedIn = generationOf(ownerId);
-  const request = loadCustomSystemsFromSupabase(ownerId)
-    .then((packs) => {
+  // Same catalog path as Profile Studio: Supabase when present, else localStorage.
+  const request = loadCustomSystemsAsync(ownerId)
+    .then((packs: StoredSystemPack[]) => {
       const resolved = packs.filter((pack) => !pack.isArchived) as EngineeringPacks;
       // A response that an invalidation has superseded must not enter the cache.
       if (generationOf(ownerId) === startedIn) packCache.set(ownerId, resolved);
