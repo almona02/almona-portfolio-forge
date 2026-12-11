@@ -24,12 +24,14 @@ import { FabricationData, Profile, WindowUnit } from '@/types/fabricator';
 import { FeatureFlagManager } from '../featureFlags';
 import {
   assignSlidingTrackIndices,
+  buildAutoTransomSegments,
+  buildAutoVerticalDivideSegments,
   isDoorUnit,
   isOperableLeaf,
   isSlidingLeaf,
+  mergeGridWithPresetDefaults,
   resolveCellBounds,
-  resolveGlassThicknessM,
-  resolvePaneCount,
+  resolveGlazingStack,
   slidingLayoutUsesInterlocks,
 } from './layoutGeometryHelpers';
 import { renderFrameLevelMullions, renderSashLevelMullions } from './manualMullionRenderer';
@@ -1172,40 +1174,9 @@ export function generatePresetAwareGeometries(
     }
   }
   
-  // Prefer pattern proportions (e.g. sliding-3s centre-fixed [1,1.2,1]) over stale equal widths.
-  const gridWithPatternProportions = windowUnit.grid ? {
-    ...windowUnit.grid,
-    colWidths: pattern.gridSpec.colWidths ?? windowUnit.grid.colWidths,
-    rowHeights: pattern.gridSpec.rowHeights ?? windowUnit.grid.rowHeights,
-    // When cell count matches, align types/directions from the pattern so tilt-turn / sliding
-    // semantics survive poses that saved operable leaves as plain "sash".
-    cells: windowUnit.grid.cells.length === pattern.gridSpec.cells.length
-      ? windowUnit.grid.cells.map((cell) => {
-          const patternCell = pattern.gridSpec.cells.find(
-            (candidate) => candidate.row === cell.row && candidate.col === cell.col,
-          );
-          if (!patternCell) return cell;
-          return {
-            ...cell,
-            type: patternCell.type ?? cell.type,
-            openingDirection: patternCell.openingDirection ?? cell.openingDirection,
-          };
-        })
-      : windowUnit.grid.cells,
-  } : {
-    rows: pattern.gridSpec.rows,
-    cols: pattern.gridSpec.cols,
-    cells: pattern.gridSpec.cells.map(cell => ({
-      id: `${cell.row}-${cell.col}`,
-      row: cell.row,
-      col: cell.col,
-      type: cell.type,
-      openingDirection: cell.openingDirection
-    })),
-    colWidths: pattern.gridSpec.colWidths,
-    rowHeights: pattern.gridSpec.rowHeights
-  };
-  
+  // Authored grid wins; preset fills only missing proportions / cell fields.
+  const gridWithPatternProportions = mergeGridWithPresetDefaults(windowUnit.grid, pattern);
+
   const windowUnitWithPattern = {
     ...windowUnit,
     type: windowUnit.type || pattern.type,
@@ -1226,7 +1197,8 @@ export function generatePresetAwareGeometries(
   if (pattern.mullions && pattern.mullions.length > 0) {
     // Pattern SPECIFIES mullions (e.g., 'casement-double')
     // Generate mullion geometry at positions from pattern.mullions[]
-    baseGeometry.fixedSpacers = createMullionsFromSpec(pattern.mullions, windowUnit, baseGeometry.fixedSpacers);
+    // Use the same resolved unit so mullion positions match sash proportions.
+    baseGeometry.fixedSpacers = createMullionsFromSpec(pattern.mullions, windowUnitWithPattern, baseGeometry.fixedSpacers);
   } else {
     // Pattern has NO mullions (e.g., 'sliding-2s' uses interlock)
     // CLEAR structural mullions from fixedSpacers but keep tracks / glass spacers / thresholds.
@@ -1250,7 +1222,7 @@ export function generatePresetAwareGeometries(
   
   // Handle Transoms (horizontal divisions)
   if (pattern.transoms && pattern.transoms.length > 0) {
-    const transomGeometries = createTransomsFromSpec(pattern.transoms, windowUnit);
+    const transomGeometries = createTransomsFromSpec(pattern.transoms, windowUnitWithPattern);
     baseGeometry.fixedSpacers = [...baseGeometry.fixedSpacers, ...transomGeometries];
   }
   
@@ -1667,8 +1639,10 @@ function generateGenericGeometries(
     const resolvedPattern = pattern ?? (windowUnit.presetId ? getPatternById(windowUnit.presetId) : null);
     const resolvedProfiles = resolveSystemProfiles(windowUnit, baseProfile, resolvedPattern);
     const doorUnit = isDoorUnit(windowUnit, resolvedPattern?.type);
-    const glassThicknessBase = resolveGlassThicknessM(windowUnit);
-    const paneCount = resolvePaneCount(windowUnit);
+    const glazingStack = resolveGlazingStack(windowUnit);
+    const glassThicknessBase = glazingStack.totalThicknessM;
+    const paneCount = glazingStack.paneCount;
+    const paneThicknessM = glazingStack.paneThicknessM;
 
     const frameProfile = generateProfileCrossSection(resolvedProfiles.frameProfile);
     const sashProfile = generateProfileCrossSection(resolvedProfiles.sashProfile);
@@ -1765,53 +1739,70 @@ function generateGenericGeometries(
         const glassInset = Math.min(sashProfile.width * 0.35, 0.008);
         const usesInterlocks = slidingLayoutUsesInterlocks(windowUnit, windowUnit.grid);
 
-        // 1. Automatic Grid Mullions / Interlocks
+        // 1. Automatic Grid Mullions / Interlocks / Transoms
         // Sliding patterns with empty mullion specs still need interlocks at leaf meetings.
         // Structural mullions are skipped when the pattern already supplies mullion geometry.
+        // Transoms are independent of interlocks so multi-row sliding keeps horizontal dividers.
         const patternDeclaresMullions = Boolean(
           resolvedPattern?.mullions && resolvedPattern.mullions.length > 0
         );
+        const patternDeclaresTransoms = Boolean(
+          resolvedPattern?.transoms && resolvedPattern.transoms.length > 0
+        );
+        const isCustomGrid = !windowUnit.presetId && !windowUnit.presetData;
         const shouldAutoDivide =
-          (!windowUnit.presetId && !windowUnit.presetData) ||
-          (usesInterlocks && !patternDeclaresMullions);
+          isCustomGrid || (usesInterlocks && !patternDeclaresMullions);
+        // Transoms are independent of mullion/interlock eligibility: multi-row
+        // layouts that retain a mullion-declaring presetId still need horizontal
+        // dividers unless the pattern already supplies explicit transoms.
+        const shouldAutoGenerateTransoms = rows > 1 && !patternDeclaresTransoms;
 
-        if (shouldAutoDivide) {
-            if (cols > 1 && colStarts.length >= cols) {
-                for (let c = 1; c < cols; c++) {
-                    const x = colStarts[c];
-                    if (x === undefined || !Number.isFinite(x)) continue;
-                    const leftCell = cells.find((cell) => cell.row === 0 && cell.col === c - 1);
-                    const rightCell = cells.find((cell) => cell.row === 0 && cell.col === c);
-                    const meetingSliding =
-                      usesInterlocks &&
-                      leftCell &&
-                      rightCell &&
-                      isSlidingLeaf(leftCell, windowUnit) &&
-                      isSlidingLeaf(rightCell, windowUnit);
-                    // Fixed↔sliding junctions keep a structural mullion even on sliding units.
-                    const kind = meetingSliding ? 'interlock' : 'mullion';
-                    if (patternDeclaresMullions && kind === 'mullion') continue;
-                    // Interlock slightly wider than prior 0.7×frame so the meeting joint
-                    // reads at 3/4 views (Muse aesthetic FOLLOWUP a1); still ≤ frame bar.
-                    const mullionW = kind === 'interlock'
-                      ? Math.min(Math.max(frameProfile.width * 0.9, 0.028), 0.048)
-                      : frameProfile.width;
-                    const mullionD = frameProfile.depth;
-                    const bar = new BoxGeometry(mullionW, height - frameProfile.width * 2, mullionD);
-                    bar.translate(x, 0, 0);
-                    muntins.push(tagPart(bar, partRefKey({ kind, cellId: null, placement: null, index: c - 1 })));
-                }
+        if (shouldAutoDivide && cols > 1 && colStarts.length >= cols) {
+            const verticalSegments = buildAutoVerticalDivideSegments(
+              windowUnit,
+              windowUnit.grid,
+              colStarts,
+              rowStarts,
+              rowSizes,
+              { usesInterlocks },
+            );
+            for (const segment of verticalSegments) {
+              if (patternDeclaresMullions && segment.kind === 'mullion') continue;
+              const mullionW = segment.kind === 'interlock'
+                ? Math.min(Math.max(frameProfile.width * 0.9, 0.028), 0.048)
+                : frameProfile.width;
+              const bar = new BoxGeometry(mullionW, segment.length, frameProfile.depth);
+              bar.translate(segment.axis, segment.center, 0);
+              const partIndex = segment.subIndex > 0
+                ? segment.index * 100 + segment.subIndex
+                : segment.index;
+              muntins.push(tagPart(bar, partRefKey({
+                kind: segment.kind,
+                cellId: null,
+                placement: null,
+                index: partIndex,
+              })));
             }
-            if (rows > 1 && rowStarts.length >= rows && !usesInterlocks) {
-                for (let r = 1; r < rows; r++) {
-                    const y = rowStarts[r];
-                    if (y === undefined || !Number.isFinite(y)) continue;
-                    const transomH = frameProfile.width;
-                    const transomD = frameProfile.depth;
-                    const bar = new BoxGeometry(width - frameProfile.width * 2, transomH, transomD);
-                    bar.translate(0, y, 0);
-                    muntins.push(tagPart(bar, partRefKey({ kind: 'transom', cellId: null, placement: null, index: r - 1 })));
-                }
+        }
+        if (shouldAutoGenerateTransoms && rows > 1 && rowStarts.length >= rows) {
+            const transomSegments = buildAutoTransomSegments(
+              windowUnit.grid,
+              colStarts,
+              rowStarts,
+              colSizes,
+            );
+            for (const segment of transomSegments) {
+              const bar = new BoxGeometry(segment.length, frameProfile.width, frameProfile.depth);
+              bar.translate(segment.center, segment.axis, 0);
+              const partIndex = segment.subIndex > 0
+                ? segment.index * 100 + segment.subIndex
+                : segment.index;
+              muntins.push(tagPart(bar, partRefKey({
+                kind: 'transom',
+                cellId: null,
+                placement: null,
+                index: partIndex,
+              })));
             }
         }
 
@@ -1893,15 +1884,11 @@ function generateGenericGeometries(
                 const localGlassY = glassBounds.y - cellY;
 
                 const glassGeoms: BufferGeometry[] = [];
-                const paneGap = paneCount > 1 ? Math.min(0.012, glassThickness * 0.5) : 0;
-                const stackSpan = paneCount > 1 ? (paneCount - 1) * (glassThickness + paneGap) : 0;
+                // Clamp the full IGU stack once; individual panes are offsets of that centre.
+                const stackZ = clampWithinFrameDepth(glassZ, glassThickness, slidingDepthBudget);
                 for (let pane = 0; pane < paneCount; pane++) {
-                  const paneZ = clampWithinFrameDepth(
-                    glassZ - stackSpan / 2 + pane * (glassThickness + paneGap),
-                    glassThickness,
-                    frameProfile.depth,
-                  );
-                  const glassGeom = new BoxGeometry(glassBounds.width, glassBounds.height, glassThickness);
+                  const paneZ = stackZ + (glazingStack.paneOffsetsM[pane] ?? 0);
+                  const glassGeom = new BoxGeometry(glassBounds.width, glassBounds.height, paneThicknessM);
                   glassGeom.translate(localGlassX, localGlassY, paneZ);
                   tagPart(glassGeom, partRefKey({ kind: 'glass', cellId: cell.id, placement: null, index: paneCount > 1 ? pane : null }));
                   glassGeoms.push(glassGeom);
@@ -2015,15 +2002,10 @@ function generateGenericGeometries(
                 );
                 const spacerZ = clampWithinFrameDepth(0, spacerThickness, frameProfile.depth);
 
-                const paneGap = paneCount > 1 ? Math.min(0.012, glassThickness * 0.5) : 0;
-                const stackSpan = paneCount > 1 ? (paneCount - 1) * (glassThickness + paneGap) : 0;
+                const stackZ = clampWithinFrameDepth(fixedGlassZ, glassThickness, frameProfile.depth);
                 for (let pane = 0; pane < paneCount; pane++) {
-                  const paneZ = clampWithinFrameDepth(
-                    fixedGlassZ - stackSpan / 2 + pane * (glassThickness + paneGap),
-                    glassThickness,
-                    frameProfile.depth,
-                  );
-                  const glassGeom = new BoxGeometry(glassBounds.width, glassBounds.height, glassThickness);
+                  const paneZ = stackZ + (glazingStack.paneOffsetsM[pane] ?? 0);
+                  const glassGeom = new BoxGeometry(glassBounds.width, glassBounds.height, paneThicknessM);
                   glassGeom.translate(glassBounds.x, glassBounds.y, paneZ);
                   fixedGlass.push(tagPart(glassGeom, partRefKey({ kind: 'glass', cellId: cell.id, placement: null, index: paneCount > 1 ? pane : null })));
                 }

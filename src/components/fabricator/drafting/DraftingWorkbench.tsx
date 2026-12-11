@@ -28,6 +28,10 @@ import {
   hasDraftingGeometry,
   isDraftingState,
 } from './utils/authoritativeDraftingHydration';
+import {
+  extractDraftingSaveSnapshot,
+  type DraftingSaveSnapshot,
+} from './utils/extractDraftingSaveSnapshot';
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
 import type { DraftingOutput, DraftingState } from './types/drafting'; // Added types
 
@@ -63,6 +67,8 @@ export const DraftingWorkbench: React.FC<{
   onOpenPoseQuickEdit?: () => void;
   /** Keep Engineering Bay / pose system pack in sync when drafting changes pack. */
   onSystemPackChange?: (systemPackId: string) => void;
+  /** Pose-scoped drafting snapshot provider for save-before-navigate. */
+  onRegisterSnapshot?: (provider: (() => Promise<DraftingSaveSnapshot | null>) | null) => void;
 }> = ({
   onDesignValidated,
   profiles = [],
@@ -72,6 +78,7 @@ export const DraftingWorkbench: React.FC<{
   onMoveToNext,
   onOpenPoseQuickEdit,
   onSystemPackChange,
+  onRegisterSnapshot,
 }) => {
   const { user } = useAuth();
   const { isCompactMode } = useOutletContext<{ isCompactMode?: boolean }>() || {};
@@ -128,6 +135,43 @@ export const DraftingWorkbench: React.FC<{
     autoSync: true,
     debounceMs: 500
   });
+
+  // Pose-scoped snapshot for Engineering Bay persist (unregister on unmount / pose change).
+  React.useEffect(() => {
+    if (!onRegisterSnapshot) return;
+    const positionId = project?.id;
+    if (!positionId) {
+      onRegisterSnapshot(null);
+      return;
+    }
+
+    const provider = async (): Promise<DraftingSaveSnapshot | null> => {
+      const templateId = draftingEngine.getActiveTemplate();
+      const template = draftingEngine.getAvailableTemplates().find((t) => t.id === templateId) ?? null;
+      const materialAwareWindows = draftingEngine.getMaterialAwareWindows?.() ?? [];
+      // Preference is only a fallback — extractDraftingSaveSnapshot prefers frame pack.
+      return extractDraftingSaveSnapshot({
+        positionId,
+        geometry: draftingEngine.getGeometry(),
+        template,
+        activeTemplateId: templateId,
+        systemPackId: state.preferences.selectedSystemPackId || project?.systemPackId || null,
+        materialWindowGrids: draftingEngine.getMaterialWindowGrids?.() ?? {},
+        materialAwareWindows,
+        fallbackProject: project,
+      });
+    };
+
+    onRegisterSnapshot(provider);
+    return () => {
+      onRegisterSnapshot(null);
+    };
+  }, [
+    onRegisterSnapshot,
+    project,
+    draftingEngine,
+    state.preferences.selectedSystemPackId,
+  ]);
 
   // Collaborative drafting (must be defined before handleCursorMove)
   const collaboration = useCollaborativeDrafting({

@@ -16,10 +16,12 @@ import { useTranslation } from 'react-i18next';
 // EngineeringBay was in src/components/fabricator/EngineeringBay.tsx
 // mergeHardwareArrays was imported from './utils/hardwareMergingUtils' -> src/components/fabricator/utils/hardwareMergingUtils
 import { transformWorkerResultToBOMData } from '@/components/fabricator/bom/utils/transformBOMResult';
+import type { DraftingSaveSnapshot } from '@/components/fabricator/drafting/utils/extractDraftingSaveSnapshot';
 import { useBOMCalculation } from '@/hooks/useBOMCalculation';
 import { mergeHardwareArrays } from '../../components/fabricator/utils/hardwareMergingUtils';
 
 export type { DesignCompletionPayload, DesignCompleteHandler } from '@/lib/fabricator/engineering/designCompletion';
+export type { DraftingSaveSnapshot } from '@/components/fabricator/drafting/utils/extractDraftingSaveSnapshot';
 
 interface UseEngineeringEngineProps {
     project: WindowUnit | null;
@@ -82,6 +84,12 @@ export const useEngineeringEngine = ({
     const [activeTemplateId, setActiveTemplateId] = useState<string | null>(project?.presetId || null);
     const [error, setError] = useState<string | null>(null);
     const [pendingGeometryAction, setPendingGeometryAction] = useState<PendingGeometryAction | null>(null);
+
+    // Live pose identity for post-await race checks (stale closures must not update UI).
+    const projectIdRef = useRef<string | null>(project?.id ?? null);
+    useEffect(() => {
+        projectIdRef.current = project?.id ?? null;
+    }, [project?.id]);
 
     // Sync state when the master project object changes
     useEffect(() => {
@@ -449,11 +457,123 @@ export const useEngineeringEngine = ({
     }, []);
 
     // For updates that might come from drafting
-    const updateFromDrafting = useCallback((grid: WindowGrid, systemId?: string) => {
+    const updateFromDrafting = useCallback((
+        grid: WindowGrid,
+        systemId?: string | null,
+        presetId?: string | null,
+    ) => {
         setPendingGeometryAction(null);
         setCurrentGrid(grid);
-        if (systemId) setActiveSystemPackId(systemId);
+        if (systemId !== undefined) {
+            setActiveSystemPackId(systemId || null);
+        }
+        if (presetId !== undefined) {
+            setActiveTemplateId(presetId);
+        }
     }, []);
+
+    /**
+     * Persist an explicit drafting snapshot without relying on React state flush.
+     * Resolves profiles from the snapshot pack and regenerates components from the
+     * candidate grid/pack/dimensions. Syncs UI only after a successful save when
+     * the pose identity is still current.
+     */
+    const persistDraftAsync = useCallback(async (
+        snapshot: DraftingSaveSnapshot,
+        options?: { persistOnly?: boolean },
+    ): Promise<boolean> => {
+        if (!project) {
+            setError('Cannot complete design: project data is missing.');
+            return false;
+        }
+        if (!snapshot?.positionId || snapshot.positionId !== project.id) {
+            setError('Cannot complete design: drafting snapshot does not match the current position.');
+            return false;
+        }
+        if (!snapshot.systemPackId) {
+            setError('Cannot complete design: select a system pack first.');
+            return false;
+        }
+        if (!snapshot.grid?.cells?.length) {
+            setError('Cannot complete design: the grid has no cells. Apply a pattern or draw the layout.');
+            return false;
+        }
+
+        const candidatePack =
+            systemPacks.find((pack) => pack.meta.id === snapshot.systemPackId) || null;
+        const packProfiles =
+            candidatePack?.profiles && candidatePack.profiles.length > 0
+                ? candidatePack.profiles
+                : resolveSystemPackProfiles(candidatePack);
+        const catalogProfiles = packProfiles.length > 0
+            ? [
+                ...packProfiles,
+                ...profiles.filter((profile) => !packProfiles.some((packProfile) => packProfile.id === profile.id)),
+              ]
+            : profiles;
+
+        if (catalogProfiles.length === 0) {
+            setError('Cannot complete design: no frame/sash profiles resolved for this system pack.');
+            return false;
+        }
+
+        const validation = validateDesign(
+            snapshot.overallWidth || project.overallWidth,
+            snapshot.overallHeight || project.overallHeight,
+            snapshot.grid,
+            snapshot.systemPackId || 'generic',
+        );
+        if (!validation.isValid) {
+            setError(validation.errors.join(' '));
+            return false;
+        }
+
+        const candidateProject: WindowUnit = {
+            ...project,
+            overallWidth: snapshot.overallWidth || project.overallWidth,
+            overallHeight: snapshot.overallHeight || project.overallHeight,
+            grid: snapshot.grid,
+            systemPackId: snapshot.systemPackId,
+            presetId: snapshot.presetId ?? undefined,
+        };
+
+        const { components } = generateComponentsFromGrid(
+            candidateProject,
+            snapshot.grid,
+            catalogProfiles,
+            snapshot.systemPackId,
+            candidatePack,
+        );
+
+        if (!components.length) {
+            setError(
+                'Cannot complete design: no cut components were generated. Check system pack profiles and grid layout.',
+            );
+            return false;
+        }
+
+        setError(null);
+        try {
+            await Promise.resolve(onDesignComplete({
+                ...(options?.persistOnly ? { persistOnly: true as const } : {}),
+                components,
+                grid: snapshot.grid,
+                systemPackId: snapshot.systemPackId,
+                presetId: snapshot.presetId,
+            }));
+        } catch {
+            setError('Failed to save design before navigating.');
+            return false;
+        }
+
+        // Race guard: do not apply position A's save onto position B's UI.
+        if (projectIdRef.current !== snapshot.positionId) {
+            return true;
+        }
+
+        updateFromDrafting(snapshot.grid, snapshot.systemPackId, snapshot.presetId);
+        return true;
+    }, [project, systemPacks, profiles, onDesignComplete, updateFromDrafting]);
 
     return {
         // Data
@@ -474,6 +594,7 @@ export const useEngineeringEngine = ({
             dismissPendingGeometryAction,
             validate,
             validateAsync,
+            persistDraftAsync,
             setError,
             applyGrid,
             updateFromDrafting,

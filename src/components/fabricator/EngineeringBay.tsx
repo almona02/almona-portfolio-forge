@@ -33,7 +33,7 @@ import { getEngineeringBayLayoutPolicy } from '@/lib/fabricator/engineering/engi
 import { assessPreviewSurfaceAuthority } from '@/lib/fabricator/engineering/previewIdentity';
 import { Profile, WindowUnit } from '@/types/fabricator';
 import { AlertCircle, Box, CheckCircle2, ChevronDown, ChevronRight, Command, Cpu, Grid3x3, Keyboard, Layers, Menu, Ruler, Settings, ShieldCheck, Wand2 } from 'lucide-react';
-import React, { useCallback, useDeferredValue, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
 
@@ -63,10 +63,15 @@ import { ArchitecturalPresetSelector, SIMPLE_PRESETS } from './drafting/prestige
 import { applyPresetIntelligence, getPresetById } from './drafting/prestige/presetApplication';
 import type { DraftingOutput } from './drafting/types/drafting';
 import { convertDraftingToWindowGrid } from './drafting/utils/draftingToWindowGrid';
+import type { DraftingSaveSnapshot } from './drafting/utils/extractDraftingSaveSnapshot';
 import { CrossSectionGenerator } from './physics/CrossSectionGenerator';
 
 import { useEngineeringEngine } from '@/hooks/fabricator/useEngineeringEngine';
 import { useModeSwitch } from '@/hooks/fabricator/usePoseSync';
+import {
+    persistDraftAwareDesign,
+    resolveCtrlSPersistMode,
+} from '@/lib/fabricator/draftAwarePersist';
 import { saveThenNavigate, type SaveThenNavigateTarget } from '@/lib/fabricator/saveThenNavigate';
 import { macroRecorder } from '@/lib/keyboard/macro-manager';
 import { PositionSwipeControls } from './shell/PositionSwipeControls';
@@ -145,6 +150,21 @@ export const EngineeringBay: React.FC<EngineeringBayProps> = ({
 
     // --- UI State Management (move designMode first for hooks) ---
     const [designMode, setDesignMode] = useState<'smartdraw' | 'drafting'>('smartdraw');
+    const draftingSnapshotRef = useRef<(() => Promise<DraftingSaveSnapshot | null>) | null>(null);
+    const projectIdRef = useRef<string | null>(project?.id ?? null);
+    useEffect(() => {
+        projectIdRef.current = project?.id ?? null;
+    }, [project?.id]);
+    useEffect(() => {
+        if (designMode !== 'drafting') {
+            draftingSnapshotRef.current = null;
+        }
+    }, [designMode]);
+    const handleRegisterDraftingSnapshot = useCallback((
+        provider: (() => Promise<DraftingSaveSnapshot | null>) | null,
+    ) => {
+        draftingSnapshotRef.current = provider;
+    }, []);
 
     // Constitutional mode switching (must be called at top level before any returns)
     const { switchMode, isSwitching } = useModeSwitch({
@@ -265,8 +285,12 @@ export const EngineeringBay: React.FC<EngineeringBayProps> = ({
             draftingOutput.template
         );
 
-        // Update grid and system pack via actions
-        actions.updateFromDrafting(windowGrid, draftingOutput.suggestedSystemPack || undefined);
+        // Update grid, system pack, and template identity via actions
+        actions.updateFromDrafting(
+            windowGrid,
+            draftingOutput.suggestedSystemPack || null,
+            draftingOutput.template?.id ?? null,
+        );
 
         // Switch back to smartdraw mode
         setDesignMode('smartdraw');
@@ -355,10 +379,16 @@ export const EngineeringBay: React.FC<EngineeringBayProps> = ({
         return null;
     }, [project, relatedPositions]);
 
-    const persistCurrentDesign = useCallback(
-        () => actions.validateAsync({ persistOnly: true }),
-        [actions],
-    );
+    const persistCurrentDesign = useCallback(async () => {
+        return persistDraftAwareDesign({
+            designMode,
+            expectedPoseId: projectIdRef.current,
+            getCurrentPoseId: () => projectIdRef.current,
+            getSnapshot: draftingSnapshotRef.current,
+            persistDraftAsync: actions.persistDraftAsync,
+            validateAsync: actions.validateAsync,
+        });
+    }, [actions, designMode]);
 
     useEffect(() => {
         onRegisterPersist?.(persistCurrentDesign);
@@ -436,9 +466,22 @@ export const EngineeringBay: React.FC<EngineeringBayProps> = ({
             const isCtrl = e.ctrlKey || e.metaKey;
             const isAlt = e.altKey;
 
-            if (isCtrl && e.key === 's') { // Save & Next
+            if (isCtrl && e.key === 's') {
                 e.preventDefault();
-                handleSaveAndNext();
+                // Drafting: persist current draft only (no pose advance).
+                // SmartDraw: keep Save & Next behaviour.
+                if (resolveCtrlSPersistMode(designMode) === 'persist-only') {
+                    void (async () => {
+                        const ok = await persistCurrentDesign();
+                        if (ok) {
+                            toast.success(t('engineering_bay.draft_saved', 'Draft saved'));
+                        } else {
+                            toast.error(t('engineering_bay.save_before_nav_failed', 'Save failed — stayed on current position.'));
+                        }
+                    })();
+                } else {
+                    handleSaveAndNext();
+                }
             } else if (isCtrl && e.key === 'Enter') { // Confirm Design
                 e.preventDefault();
                 actions.validate();
@@ -459,7 +502,7 @@ export const EngineeringBay: React.FC<EngineeringBayProps> = ({
 
         window.addEventListener('keydown', handleKeyDown);
         return () => window.removeEventListener('keydown', handleKeyDown);
-    }, [handleSaveAndNext, actions, handleSuggestLayout]);
+    }, [handleSaveAndNext, actions, handleSuggestLayout, designMode, persistCurrentDesign, t]);
 
 
     // --- Render Logic ---
@@ -509,6 +552,7 @@ export const EngineeringBay: React.FC<EngineeringBayProps> = ({
                   <DraftingWorkbench
                       onDesignValidated={handleDraftingValidated}
                       onExit={() => {
+                          draftingSnapshotRef.current = null;
                           setDesignMode('smartdraw');
                           void switchMode('smartdraw');
                       }}
@@ -517,11 +561,16 @@ export const EngineeringBay: React.FC<EngineeringBayProps> = ({
                       onSystemPackChange={handleSystemPackSelect}
                       onOptimizeRequest={(windowUnit) => {
                           if (windowUnit.grid) {
-                              actions.updateFromDrafting(windowUnit.grid, windowUnit.systemPackId);
+                              actions.updateFromDrafting(
+                                  windowUnit.grid,
+                                  windowUnit.systemPackId,
+                                  windowUnit.presetId ?? null,
+                              );
                           }
                       }}
                       onMoveToNext={moveToNextForDrafting}
                       onOpenPoseQuickEdit={project ? () => setShowQuickEditModal(true) : undefined}
+                      onRegisterSnapshot={handleRegisterDraftingSnapshot}
                   />
                 </React.Suspense>
                 {project && (

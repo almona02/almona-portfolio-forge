@@ -115,14 +115,24 @@ describe('3D layout accuracy — sliding family', () => {
 });
 
 describe('3D layout accuracy — casement / tilt-turn / openable 2', () => {
-  it('tilt-turn: single operable sash with glass thickness from glazing', () => {
+  it('tilt-turn: double IGU uses pane thickness, not total thickness per pane', () => {
     const { unit, pattern } = unitFromPattern('tilt-turn', { w: 900, h: 1400 });
     const geometry = generateModelGeometries(unit, pattern, { forceRegenerate: true });
     const glazed = geometry.sashes.filter((s) => s.sashKind !== 'screen');
     expect(glazed).toHaveLength(1);
-    glazed[0].glass[0].computeBoundingBox();
-    const size = glazed[0].glass[0].boundingBox!.getSize(new Vector3());
-    expect(size.z).toBeCloseTo(0.024, 3);
+    expect(glazed[0].glass).toHaveLength(2);
+    const panes = glazed[0].glass.map((g) => {
+      g.computeBoundingBox();
+      const size = g.boundingBox!.getSize(new Vector3());
+      const center = g.boundingBox!.getCenter(new Vector3());
+      return { size, center };
+    }).sort((a, b) => a.center.z - b.center.z);
+    expect(panes[0].size.z).toBeCloseTo(0.004, 3);
+    expect(panes[1].size.z).toBeCloseTo(0.004, 3);
+    const gap = panes[1].center.z - panes[0].center.z - panes[0].size.z;
+    expect(gap).toBeGreaterThan(0.01);
+    const span = panes[1].center.z + panes[1].size.z / 2 - (panes[0].center.z - panes[0].size.z / 2);
+    expect(span).toBeCloseTo(0.024, 3);
   });
 
   it('casement-2sash: two openable leaves with centre mullion', () => {
@@ -191,5 +201,169 @@ describe('3D scale accuracy — meters vs overall mm', () => {
     });
     expect(section.width).toBeCloseTo(0.05, 6);
     expect(section.depth).toBeCloseTo(0.05, 6);
+  });
+});
+
+describe('authored grid precedence over preset defaults', () => {
+  it('preserves custom column proportions on sliding-3s-center-fixed', () => {
+    const { unit, pattern } = unitFromPattern('sliding-3s-center-fixed', { w: 2400, h: 1800 }, {
+      grid: {
+        rows: 1,
+        cols: 3,
+        colWidths: [2, 1, 1],
+        rowHeights: [1],
+        cells: [
+          { id: '0-0', row: 0, col: 0, type: 'sliding', openingDirection: 'right' },
+          { id: '0-1', row: 0, col: 1, type: 'fixed' },
+          { id: '0-2', row: 0, col: 2, type: 'sliding', openingDirection: 'left' },
+        ],
+      },
+    });
+    const geometry = generateModelGeometries(unit, pattern, { forceRegenerate: true });
+    const left = geometry.sashes.find((s) => s.cellId === '0-0')!;
+    // Authored [2,1,1] → left centre near -0.6 m (not preset [1,1.2,1] ≈ -0.825).
+    expect(left.openingPath.position.x).toBeCloseTo(-0.6, 2);
+  });
+
+  it('preserves same-count type edits while retaining presetId', () => {
+    const { unit, pattern } = unitFromPattern('sliding-2s', { w: 1500, h: 1800 }, {
+      grid: {
+        rows: 1,
+        cols: 2,
+        colWidths: [1, 1],
+        rowHeights: [1],
+        cells: [
+          { id: '0-0', row: 0, col: 0, type: 'fixed' },
+          { id: '0-1', row: 0, col: 1, type: 'sliding', openingDirection: 'left' },
+        ],
+      },
+    });
+    const geometry = generateModelGeometries(unit, pattern, { forceRegenerate: true });
+    expect(geometry.sashes.filter((s) => s.sashKind !== 'screen')).toHaveLength(1);
+    expect(geometry.fixedGlass.length).toBeGreaterThan(0);
+  });
+});
+
+describe('multi-row sliding dividers and spans', () => {
+  it('multi-row grid retaining mullion-declaring sliding preset still gets a transom', () => {
+    const { unit, pattern } = unitFromPattern('sliding-3s-center-fixed', { w: 2400, h: 1800 }, {
+      grid: {
+        rows: 2,
+        cols: 3,
+        colWidths: [1, 1.2, 1],
+        rowHeights: [1, 1],
+        cells: [
+          { id: '0-0', row: 0, col: 0, type: 'fixed' },
+          { id: '0-1', row: 0, col: 1, type: 'fixed' },
+          { id: '0-2', row: 0, col: 2, type: 'fixed' },
+          { id: '1-0', row: 1, col: 0, type: 'sliding', openingDirection: 'right' },
+          { id: '1-1', row: 1, col: 1, type: 'fixed' },
+          { id: '1-2', row: 1, col: 2, type: 'sliding', openingDirection: 'left' },
+        ],
+      },
+    });
+    expect(pattern.mullions?.length).toBeGreaterThan(0);
+    expect(pattern.transoms?.length ?? 0).toBe(0);
+    const geometry = generateModelGeometries(unit, pattern, { forceRegenerate: true });
+    const transoms = (geometry.muntins as import('three').BufferGeometry[])
+      .filter((g) => String(g.userData.partRef).startsWith('transom|'));
+    expect(transoms.length).toBeGreaterThanOrEqual(1);
+  });
+
+  it('custom 2×2 fixed upper + sliding lower keeps one transom and a lower interlock', () => {
+    const unit = {
+      id: 'custom-2x2-sliding',
+      type: 'sliding',
+      overallWidth: 1600,
+      overallHeight: 1600,
+      systemPackId: 'caluminium-ps',
+      components: [],
+      glazing: { type: 'double', thickness: 24 },
+      hardware: [],
+      grid: {
+        rows: 2,
+        cols: 2,
+        colWidths: [1, 1],
+        rowHeights: [1, 1],
+        cells: [
+          { id: '0-0', row: 0, col: 0, type: 'fixed' },
+          { id: '0-1', row: 0, col: 1, type: 'fixed' },
+          { id: '1-0', row: 1, col: 0, type: 'sliding', openingDirection: 'right' },
+          { id: '1-1', row: 1, col: 1, type: 'sliding', openingDirection: 'left' },
+        ],
+      },
+    } as unknown as WindowUnit;
+    const geometry = generateModelGeometries(unit, undefined, { forceRegenerate: true });
+    const muntins = geometry.muntins as import('three').BufferGeometry[];
+    const transoms = muntins.filter((g) => String(g.userData.partRef).startsWith('transom|'));
+    const interlocks = muntins.filter((g) => String(g.userData.partRef).startsWith('interlock|'));
+    expect(transoms).toHaveLength(1);
+    expect(interlocks.length).toBeGreaterThanOrEqual(1);
+    interlocks[0].computeBoundingBox();
+    const size = interlocks[0].boundingBox!.getSize(new Vector3());
+    // Lower-row-only interlock, not full unit height.
+    expect(size.y).toBeLessThan(1.2);
+  });
+
+  it('rowSpan cell suppresses transom across the spanning leaf', () => {
+    const unit = {
+      id: 'rowspan-transom',
+      type: 'casement',
+      overallWidth: 1600,
+      overallHeight: 1600,
+      systemPackId: 'caluminium-ps',
+      components: [],
+      glazing: { type: 'single', thickness: 6 },
+      hardware: [],
+      grid: {
+        rows: 2,
+        cols: 2,
+        colWidths: [1, 1],
+        rowHeights: [1, 1],
+        cells: [
+          { id: 'span', row: 0, col: 0, type: 'fixed', rowSpan: 2 },
+          { id: 'top-r', row: 0, col: 1, type: 'sash', openingDirection: 'right' },
+          { id: 'bot-r', row: 1, col: 1, type: 'sash', openingDirection: 'right' },
+        ],
+      },
+    } as unknown as WindowUnit;
+    const geometry = generateModelGeometries(unit, undefined, { forceRegenerate: true });
+    const transoms = (geometry.muntins as import('three').BufferGeometry[])
+      .filter((g) => String(g.userData.partRef).startsWith('transom|'));
+    expect(transoms).toHaveLength(1);
+    transoms[0].computeBoundingBox();
+    const size = transoms[0].boundingBox!.getSize(new Vector3());
+    expect(size.x).toBeLessThan(1.0);
+  });
+
+  it('colSpan cell suppresses vertical divider across the spanning leaf', () => {
+    const unit = {
+      id: 'colspan-mullion',
+      type: 'casement',
+      overallWidth: 1600,
+      overallHeight: 1600,
+      systemPackId: 'caluminium-ps',
+      components: [],
+      glazing: { type: 'single', thickness: 6 },
+      hardware: [],
+      grid: {
+        rows: 2,
+        cols: 2,
+        colWidths: [1, 1],
+        rowHeights: [1, 1],
+        cells: [
+          { id: 'top-span', row: 0, col: 0, type: 'fixed', colSpan: 2 },
+          { id: 'bot-l', row: 1, col: 0, type: 'sash', openingDirection: 'left' },
+          { id: 'bot-r', row: 1, col: 1, type: 'sash', openingDirection: 'right' },
+        ],
+      },
+    } as unknown as WindowUnit;
+    const geometry = generateModelGeometries(unit, undefined, { forceRegenerate: true });
+    const mullions = (geometry.muntins as import('three').BufferGeometry[])
+      .filter((g) => String(g.userData.partRef).startsWith('mullion|'));
+    expect(mullions).toHaveLength(1);
+    mullions[0].computeBoundingBox();
+    const size = mullions[0].boundingBox!.getSize(new Vector3());
+    expect(size.y).toBeLessThan(1.0);
   });
 });

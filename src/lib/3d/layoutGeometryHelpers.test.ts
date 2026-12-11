@@ -1,12 +1,16 @@
 import { describe, expect, it } from 'vitest';
-import type { GridCell, WindowUnit } from '@/types/fabricator';
+import type { GridCell, WindowGrid, WindowUnit } from '@/types/fabricator';
 import {
   assignSlidingTrackIndices,
+  buildAutoTransomSegments,
+  buildAutoVerticalDivideSegments,
   isDoorUnit,
   isSlidingLeaf,
+  mergeGridWithPresetDefaults,
   mmToM,
   resolveCellBounds,
   resolveGlassThicknessM,
+  resolveGlazingStack,
   resolveGridAxisSizesM,
   slidingLayoutUsesInterlocks,
 } from './layoutGeometryHelpers';
@@ -85,5 +89,104 @@ describe('layoutGeometryHelpers', () => {
     expect(sizes[0]).toBeCloseTo(0.6, 6);
     expect(sizes[1]).toBeCloseTo(1.2, 6);
     expect(sizes[2]).toBeCloseTo(0.6, 6);
+  });
+
+  it('mergeGridWithPresetDefaults preserves authored proportions and fills missing only', () => {
+    const pattern = {
+      id: 'sliding-3s-center-fixed',
+      gridSpec: {
+        rows: 1,
+        cols: 3,
+        colWidths: [1, 1.2, 1],
+        cells: [
+          { row: 0, col: 0, type: 'sliding' as const, openingDirection: 'right' as const },
+          { row: 0, col: 1, type: 'fixed' as const },
+          { row: 0, col: 2, type: 'sliding' as const, openingDirection: 'left' as const },
+        ],
+      },
+    };
+    const authored: WindowGrid = {
+      rows: 1,
+      cols: 3,
+      colWidths: [2, 1, 1],
+      cells: [
+        cell({ id: '0-0', row: 0, col: 0, type: 'sliding', openingDirection: 'left' }),
+        cell({ id: '0-1', row: 0, col: 1, type: 'fixed' }),
+        cell({ id: '0-2', row: 0, col: 2, type: 'fixed' }),
+      ],
+    };
+    const merged = mergeGridWithPresetDefaults(authored, pattern);
+    expect(merged.colWidths).toEqual([2, 1, 1]);
+    expect(merged.cells[0].openingDirection).toBe('left');
+    expect(merged.cells[2].type).toBe('fixed');
+
+    const missingWeights = mergeGridWithPresetDefaults(
+      { ...authored, colWidths: undefined },
+      pattern,
+    );
+    expect(missingWeights.colWidths).toEqual([1, 1.2, 1]);
+  });
+
+  it('resolveGlazingStack decomposes total IGU and preserves explicit pane specs', () => {
+    const doubleDefault = resolveGlazingStack({
+      glazing: { type: 'double', thickness: 24 },
+    } as WindowUnit);
+    expect(doubleDefault.paneCount).toBe(2);
+    expect(doubleDefault.paneThicknessM).toBeCloseTo(0.004, 6);
+    expect(doubleDefault.cavityThicknessM).toBeCloseTo(0.016, 6);
+    expect(doubleDefault.totalThicknessM).toBeCloseTo(0.024, 6);
+
+    const explicit = resolveGlazingStack({
+      glazing: {
+        type: 'double',
+        thickness: 28,
+        paneThicknessMm: 5,
+        cavityThicknessMm: 18,
+      },
+    } as unknown as WindowUnit);
+    expect(explicit.paneThicknessM).toBeCloseTo(0.005, 6);
+    expect(explicit.cavityThicknessM).toBeCloseTo(0.018, 6);
+    expect(explicit.totalThicknessM).toBeCloseTo(0.028, 6);
+  });
+
+  it('buildAutoTransomSegments skips rowSpan crossings', () => {
+    const grid: WindowGrid = {
+      rows: 2,
+      cols: 2,
+      cells: [
+        cell({ id: 'span', row: 0, col: 0, type: 'fixed', rowSpan: 2 }),
+        cell({ id: 'top-r', row: 0, col: 1, type: 'fixed' }),
+        cell({ id: 'bot-r', row: 1, col: 1, type: 'sliding' }),
+      ],
+    };
+    const segments = buildAutoTransomSegments(grid, [-1, 0], [1, 0], [1, 1]);
+    expect(segments).toHaveLength(1);
+    expect(segments[0].center).toBeCloseTo(0.5, 6);
+    expect(segments[0].length).toBeCloseTo(1, 6);
+  });
+
+  it('buildAutoVerticalDivideSegments skips colSpan and limits interlocks to sliding meetings', () => {
+    const unit = { type: 'sliding' } as WindowUnit;
+    const grid: WindowGrid = {
+      rows: 2,
+      cols: 2,
+      cells: [
+        cell({ id: 'top-span', row: 0, col: 0, type: 'fixed', colSpan: 2 }),
+        cell({ id: 'bot-l', row: 1, col: 0, type: 'sliding' }),
+        cell({ id: 'bot-r', row: 1, col: 1, type: 'sliding' }),
+      ],
+    };
+    const segments = buildAutoVerticalDivideSegments(
+      unit,
+      grid,
+      [-1, 0],
+      [1, 0],
+      [1, 1],
+      { usesInterlocks: true },
+    );
+    expect(segments).toHaveLength(1);
+    expect(segments[0].kind).toBe('interlock');
+    expect(segments[0].center).toBeCloseTo(-0.5, 6);
+    expect(segments[0].length).toBeCloseTo(1, 6);
   });
 });
