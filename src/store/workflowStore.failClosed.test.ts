@@ -76,4 +76,15 @@ describe('alignShellProject pose switching (F03)', () => {
     });
     expect(useWorkflowStore.getState().bom).not.toBeNull();
   });
+
+  it('A→B pose switch clears quote and production documents (F03 regression)', () => {
+    seedPoseAArtifacts();
+    useWorkflowStore.getState().alignShellProject(poseB);
+    const state = useWorkflowStore.getState();
+    expect(state.currentProject?.id).toBe('position-2');
+    expect(state.optimizationResult).toBeNull();
+    expect(state.quote).toBeNull();
+    expect(state.productionDocuments).toBeNull();
+    expect(state.bom).toBeNull();
+  });
 });

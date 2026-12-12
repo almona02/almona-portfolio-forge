@@ -58,7 +58,8 @@ class TestAllOrNothingExport:
         )
         assert response.status_code == 400
         detail = response.json()[DETAIL_KEY]
-        assert "all-or-nothing" in detail
+        # Gate or converter — either path must reject with no partial file.
+        assert "no partial file" in detail or "all-or-nothing" in detail or "release gate" in detail
         assert "bad" in detail
 
     def test_rejects_malformed_entries_instead_of_dropping_them(self):
@@ -91,8 +92,9 @@ class TestAllOrNothingExport:
             asyncio.run(generate_alm6510_mdb(request))
         except HTTPException as exc:
             assert exc.status_code == 400
-            assert "malformed" in exc.detail
+            # Release gate or malformed-entry path — both refuse a partial file.
             assert "no partial file" in exc.detail
+            assert "malformed" in exc.detail or "release gate" in exc.detail or "invalid length" in exc.detail
         else:
             raise AssertionError("expected HTTP 400 for malformed entries")
 
@@ -149,6 +151,30 @@ class TestBinaryMdbFile:
         )
         assert response.status_code == 400
         assert calls == []
+
+
+class TestEndAnglesFailClosed:
+    """F02/F04: missing end angles reject the whole export (no invented 90°)."""
+
+    def test_rejects_cut_with_no_angle(self):
+        bad = _cut()
+        del bad["angle"]
+        response = client.post(URL, json=_payload([_cut(), bad]))
+        assert response.status_code == 400
+        detail = response.json()[DETAIL_KEY]
+        assert "release gate" in detail or "end angle" in detail or "all-or-nothing" in detail
+
+
+class TestRevisionGate:
+    """F04: mismatched revisions reject the export."""
+
+    def test_rejects_revision_mismatch(self):
+        payload = _payload([_cut()])
+        payload["expectedRevision"] = 5
+        payload["artifactRevision"] = 4
+        response = client.post(URL, json=payload)
+        assert response.status_code == 400
+        assert "revision" in response.json()[DETAIL_KEY].lower()
 
 
 class TestIntermediateFormatLabeling:

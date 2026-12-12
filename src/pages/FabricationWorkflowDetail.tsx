@@ -120,7 +120,7 @@ const FabricationWorkflowDetail = () => {
             "Inconsistent tempering quality"
           ],
           solutions: [
-            "Source from certified suppliers like Egyptian Aluminum",
+            "Source from qualified suppliers such as Egyptian Aluminum",
             "Implement on-site hardness testing"
           ]
         },
@@ -148,7 +148,7 @@ const FabricationWorkflowDetail = () => {
             "Moisture absorption in humid areas"
           ],
           solutions: [
-            "Use Egyptian-certified thermal breaks",
+            "Use Egyptian-market thermal breaks suitable for local climate",
             "Apply hydrophobic coatings"
           ]
         },
@@ -176,7 +176,7 @@ const FabricationWorkflowDetail = () => {
             "Glass thermal stress cracking"
           ],
           solutions: [
-            "Use Egyptian-certified high-temperature silicones",
+            "Use high-temperature silicones suitable for Egyptian climate",
             "Install thermal stress relief joints"
           ]
         }

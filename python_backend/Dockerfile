@@ -57,4 +57,5 @@ HEALTHCHECK --interval=30s --timeout=10s --start-period=40s --retries=3 \
 # Run the application
 # Railway sets PORT automatically, we use it with fallback to 8000
 # API_WORKERS defaults to 4 if not set
-CMD sh -c "uvicorn api.prestige_endpoints:app --host 0.0.0.0 --port ${PORT:-8000} --workers ${API_WORKERS:-4}"
+# Canonical FastAPI target (FP-029 W0-B): apis.main:app — matches railway.json / Dockerfile.realistic / Dockerfile.prod.
+CMD sh -c "uvicorn apis.main:app --host 0.0.0.0 --port ${PORT:-8000} --workers ${API_WORKERS:-1}"

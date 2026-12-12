@@ -77,7 +77,12 @@ export class ProductionBOMBuilder {
       items,
       totalCost: completeBOM.cost.totalCost,
       generatedAt: new Date().toISOString(),
-      accuracy: completeBOM.accuracy
+      // Prefer measured evidence; fall back to configured target only for legacy ProductionBOM shape.
+      accuracy:
+        completeBOM.validation?.measuredAccuracy ??
+        completeBOM.accuracy ??
+        completeBOM.validation?.configuredTargetAccuracy ??
+        0,
     };
   }
 

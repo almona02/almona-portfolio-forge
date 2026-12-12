@@ -3,7 +3,7 @@
  * 
  * Gold Tier Admin Interface for the Grand Synthesis architecture.
  * This is where "Maalems" (Master Craftsmen) and "Grand Viziers" 
- * calibrate the system to achieve 99.8% accuracy.
+ * calibrate fabrication tolerances against operator-measured evidence.
  * 
  * Features:
  * - DXF Ingestion: Drag-and-drop profile CAD files
@@ -175,7 +175,7 @@ export const TheFoundry: React.FC = () => {
         >
           <h1 className="typography-h1 font-cairo text-primary">The Foundry</h1>
           <p className="text-muted-foreground mt-2">
-            Master Craftsman's Tuning Studio - Calibrate for 99.8% Accuracy
+            Master Craftsman's Tuning Studio - Calibrate against measured evidence
           </p>
         </motion.div>
 
@@ -241,7 +241,7 @@ export const TheFoundry: React.FC = () => {
                   Micron-Level Calibration
                 </CardTitle>
                 <CardDescription>
-                  Configure fabrication tolerances for 99.8% accuracy
+                  Configure fabrication tolerances from approved evidence
                 </CardDescription>
               </CardHeader>
               <CardContent className="space-y-6">

@@ -1319,5 +1319,15 @@
     "low_stock": "مخزون منخفض",
     "out_of_stock": "نفد المخزون",
     "total_value": "القيمة الإجمالية"
+  },
+  "kiosk": {
+    "operator": {
+      "scan_success": "تم المسح بنجاح",
+      "scan_error": "خطأ في المسح",
+      "last_piece": "آخر قطعة",
+      "offline_banner": "غير متصل — تُحفظ عمليات المسح محلياً حتى إعادة الاتصال",
+      "passport_link": "جواز سفر الماكينة",
+      "frame_right": "إطار يمين"
+    }
   }
 }

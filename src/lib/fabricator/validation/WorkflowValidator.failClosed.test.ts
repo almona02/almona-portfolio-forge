@@ -81,4 +81,32 @@ describe('workflow fail-closed validation', () => {
       optimizationResult: null,
     }, 'optimization').errors.map(issue => issue.code)).toContain('BOM_NOT_QUALIFIED');
   });
+
+  it('rejects unknown steps instead of returning valid (F07)', () => {
+    const result = validateStepTransition(
+      { measurementData: null, currentProject: project, bom: null, optimizationResult: null },
+      'not-a-real-step' as never,
+    );
+    expect(result.valid).toBe(false);
+    expect(result.errors.map((issue) => issue.code)).toContain('UNKNOWN_STEP');
+  });
+
+  it('includes commercial in the step model and blocks empty-state commercial (F07)', () => {
+    const empty = validateStepTransition(
+      { measurementData: null, currentProject: null, bom: null, optimizationResult: null },
+      'commercial',
+    );
+    expect(empty.valid).toBe(false);
+    expect(WorkflowValidator.validateOptimizationToCommercial(null).passed).toBe(false);
+  });
+
+  it('treats bom as a known step and blocks design without grid/preset (F07)', () => {
+    const result = validateStepTransition(
+      { measurementData: null, currentProject: project, bom: null, optimizationResult: null },
+      'bom',
+    );
+    expect(result.errors.map((issue) => issue.code)).not.toContain('UNKNOWN_STEP');
+    expect(result.valid).toBe(false);
+    expect(result.errors.map((issue) => issue.code)).toContain('D005');
+  });
 });

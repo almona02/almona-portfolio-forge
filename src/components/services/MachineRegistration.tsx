@@ -108,7 +108,7 @@ export const MachineRegistrationEnhanced = withErrorBoundary(() => {
       setMachine({ ...machine, digitalTwinId: `DT-${Math.random().toString(36).substring(2, 10).toUpperCase()}` });
       setStep("confirm");
       setIsProcessing(false);
-      toast.success("Digital Twin Created", { description: "Your machine now has a virtual representation" });
+      toast.success("Machine profile created", { description: "Your machine registration record is ready for review" });
     }, 2000);
   };
 
@@ -366,7 +366,7 @@ export const MachineRegistrationEnhanced = withErrorBoundary(() => {
                 <div className="flex justify-between mt-6">
                   <Button onClick={() => setStep("scan")} className="border border-border">Back</Button>
                   <Button onClick={generateDigitalTwin} disabled={!machine.installationDate || isProcessing} className="bg-gradient-to-r from-amber-500 to-red-500">
-                    {isProcessing ? "Processing..." : "Generate Digital Twin"}
+                    {isProcessing ? "Processing..." : "Create machine profile"}
                     <ChevronRight className="ml-2 h-4 w-4" />
                   </Button>
                 </div>
@@ -394,7 +394,7 @@ export const MachineRegistrationEnhanced = withErrorBoundary(() => {
                         {machine.digitalTwinId && (
                           <div className="flex items-center justify-between">
                             <div>
-                              <p className="text-sm text-muted-foreground">Digital Twin ID</p>
+                              <p className="text-sm text-muted-foreground">Machine profile ID</p>
                               <p className="font-mono  status-valid">{machine.digitalTwinId}</p>
                             </div>
                             <Button
@@ -425,7 +425,7 @@ export const MachineRegistrationEnhanced = withErrorBoundary(() => {
                         </LazyMotion>
                         <LazyMotion component="li" className="flex items-start" initial={{ opacity: 0, x: -20 }} animate={{ opacity: 1, x: 0 }} transition={{ delay: 0.2 }}>
                           <CheckCircle2 className="h-5 w-5  mr-2 mt-0.5 status-valid" />
-                          <div><p className="font-medium">Digital Twin Created</p><p className="text-sm text-muted-foreground">Virtual representation ready</p></div>
+                          <div><p className="font-medium">Machine profile created</p><p className="text-sm text-muted-foreground">Registration record ready</p></div>
                         </LazyMotion>
                         <LazyMotion component="li" className="flex items-start" initial={{ opacity: 0, x: -20 }} animate={{ opacity: 1, x: 0 }} transition={{ delay: 0.3 }}>
                           <CheckCircle2 className="h-5 w-5  mr-2 mt-0.5 status-valid" />

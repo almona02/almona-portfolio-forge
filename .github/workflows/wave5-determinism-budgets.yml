@@ -1,0 +1,47 @@
+# FP-029 W5-D — Determinism + performance budgets enforced in CI.
+# Fails the check when golden/conservation suites fail or product-path budgets breach.
+name: Wave 5 Determinism Budgets
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: wave5-budgets-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  determinism-and-budgets:
+    name: Golden + Conservation + Workshop Budgets
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node (engines floor >=22.19)
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22.22.2"
+          cache: "npm"
+
+      - name: Install deps
+        run: npm ci --no-audit --no-fund
+        env:
+          NPM_CONFIG_PRODUCTION: "false"
+
+      - name: Golden replay (fp024c13)
+        run: npx vitest run src/tests/fabricator/fp024c13GoldenReplay.test.ts --maxWorkers=2
+
+      - name: Conservation / export-gate suite
+        run: >
+          npx vitest run
+          src/tests/fabricator/dowinOptimizationStateProvenance.test.ts
+          src/lib/fabricator/production/machineExportPreflight.gate.test.ts
+          --maxWorkers=2
+
+      - name: Workshop scale budgets (fail on path/shift breach)
+        run: npm run benchmark:workshop-scale
+        env:
+          CI: "true"

@@ -20,7 +20,7 @@ interface PrestigeLoaderProps {
 export const PrestigeLoader: React.FC<PrestigeLoaderProps> = ({ children }) => {
   const [isLoaded, setIsLoaded] = useState(false);
   const [loadingProgress, setLoadingProgress] = useState(0);
-  const [loadingMessage, setLoadingMessage] = useState('Initializing Industry 4.0 Platform...');
+  const [loadingMessage, setLoadingMessage] = useState('Starting ALMONA workspace...');
   const [showWelcome, setShowWelcome] = useState(false);
   const [showParticles, setShowParticles] = useState(false);
   const [currentStage, setCurrentStage] = useState(0);
@@ -28,13 +28,13 @@ export const PrestigeLoader: React.FC<PrestigeLoaderProps> = ({ children }) => {
 
   useEffect(() => {
     const loadingSteps = [
-      { progress: 10, message: 'Initializing IoT Networks...', stage: 0 },
-      { progress: 20, message: 'Connecting Smart Factories...', stage: 1 },
-      { progress: 35, message: 'Loading automation Systems...', stage: 2 },
-      { progress: 50, message: 'Synchronizing Data Analytics...', stage: 3 },
-      { progress: 65, message: 'Activating Digital Twins...', stage: 4 },
-      { progress: 80, message: 'Optimizing Production Lines...', stage: 5 },
-      { progress: 95, message: 'Finalizing Industry 4.0 Setup...', stage: 6 },
+      { progress: 10, message: 'Loading workshop tools...', stage: 0 },
+      { progress: 20, message: 'Preparing catalogue data...', stage: 1 },
+      { progress: 35, message: 'Loading fabrication modules...', stage: 2 },
+      { progress: 50, message: 'Synchronizing workspace data...', stage: 3 },
+      { progress: 65, message: 'Preparing project previews...', stage: 4 },
+      { progress: 80, message: 'Optimizing UI resources...', stage: 5 },
+      { progress: 95, message: 'Finalizing workspace setup...', stage: 6 },
       { progress: 100, message: 'Welcome to Almona Forge', stage: 7 }
     ];
 
@@ -173,7 +173,7 @@ export const PrestigeLoader: React.FC<PrestigeLoaderProps> = ({ children }) => {
 
         {/* Main content container - Optimized spacing for mobile */}
         <div className="relative z-10 flex flex-col items-center justify-center text-center space-y-3 sm:space-y-6 md:space-y-8 px-4 sm:px-6 md:px-8 w-full max-w-full">
-          {/* Enhanced Logo with Industry 4.0 Elements */}
+          {/* Enhanced Logo */}
           <motion.div 
             className="relative flex items-center justify-center"
             initial={{ scale: 0.8, opacity: 0 }}
@@ -189,7 +189,7 @@ export const PrestigeLoader: React.FC<PrestigeLoaderProps> = ({ children }) => {
             </motion.div>
           </motion.div>
 
-          {/* Industry 4.0 Welcome Text */}
+          {/* Welcome Text */}
           <motion.div 
             className="space-y-6"
             initial={{ y: 50, opacity: 0 }}
@@ -241,7 +241,7 @@ export const PrestigeLoader: React.FC<PrestigeLoaderProps> = ({ children }) => {
               </div>
             </motion.div>
 
-            {/* Industry 4.0 Status Indicators - Optimized for mobile */}
+            {/* Status Indicators - Optimized for mobile */}
             <AnimatePresence>
               {showIndustryIcons && (
                 <motion.div
@@ -252,11 +252,11 @@ export const PrestigeLoader: React.FC<PrestigeLoaderProps> = ({ children }) => {
                   transition={{ duration: 0.5 }}
                 >
                   {[
-                    { icon: Factory, label: "Smart Factory", active: currentStage >= 1 },
-                    { icon: Network, label: "IoT Network", active: currentStage >= 2 },
-                    { icon: Cpu, label: "automation Systems", active: currentStage >= 3 },
-                    { icon: Database, label: "Data Analytics", active: currentStage >= 4 },
-                    { icon: Cloud, label: "Digital Twins", active: currentStage >= 5 },
+                    { icon: Factory, label: "Workshop", active: currentStage >= 1 },
+                    { icon: Network, label: "Connectivity", active: currentStage >= 2 },
+                    { icon: Cpu, label: "Modules", active: currentStage >= 3 },
+                    { icon: Database, label: "Catalogue", active: currentStage >= 4 },
+                    { icon: Cloud, label: "Projects", active: currentStage >= 5 },
                     { icon: TrendingUp, label: "Optimization", active: currentStage >= 6 }
                   ].map(({ icon: Icon, label, active }, index) => (
                     <motion.div
@@ -293,7 +293,7 @@ export const PrestigeLoader: React.FC<PrestigeLoaderProps> = ({ children }) => {
             </div>
           </motion.div>
 
-          {/* Industry 4.0 Progress Bar - Optimized for mobile */}
+          {/* Progress Bar - Optimized for mobile */}
           <motion.div 
             className="w-full max-w-lg space-y-2 sm:space-y-4 md:space-y-6 px-2 sm:px-4"
             initial={{ y: 30, opacity: 0 }}
@@ -342,7 +342,7 @@ export const PrestigeLoader: React.FC<PrestigeLoaderProps> = ({ children }) => {
                 <div className="absolute top-0 left-0 w-full h-1/2 bg-gradient-to-b from-white/20 to-transparent rounded-full"></div>
               </div>
 
-              {/* Progress percentage with Industry 4.0 styling - Optimized for mobile */}
+              {/* Progress percentage - Optimized for mobile */}
               <motion.div 
                 className="absolute -top-8 sm:-top-10 md:-top-12 left-1/2 transform -translate-x-1/2 text-base sm:text-lg md:text-xl font-bold text-amber-400 drop-shadow-lg"
                 animate={{ scale: [1, 1.1, 1] }}
@@ -355,7 +355,7 @@ export const PrestigeLoader: React.FC<PrestigeLoaderProps> = ({ children }) => {
               </motion.div>
             </div>
 
-            {/* Industry 4.0 Loading Indicators - Smaller on mobile */}
+            {/* Loading Indicators - Smaller on mobile */}
             <div className="flex justify-center space-x-2 sm:space-x-3 md:space-x-4">
               {[...Array(7)].map((_, i) => (
                 <motion.div
@@ -385,16 +385,16 @@ export const PrestigeLoader: React.FC<PrestigeLoaderProps> = ({ children }) => {
             animate={{ opacity: 1 }}
             transition={{ duration: 1, delay: 1 }}
           >
-            <span className="relative z-10">Industry 4.0 • Smart Manufacturing • Digital Innovation</span>
+            <span className="relative z-10">ALMONA • Fabrication Workspace • Egypt</span>
             <div className="absolute inset-0 text-amber-400/15 sm:text-amber-400/20 blur-sm">
-              Industry 4.0 • Smart Manufacturing • Digital Innovation
+              ALMONA • Fabrication Workspace • Egypt
             </div>
           </motion.div>
         </div>
 
-        {/* Industry 4.0 Background Elements */}
+        {/* Background Elements */}
         <div className="absolute inset-0 overflow-hidden pointer-events-none">
-          {/* Floating Industry 4.0 Icons - Hidden on mobile for performance */}
+          {/* Floating Icons - Hidden on mobile for performance */}
           <motion.div 
             className="hidden sm:block absolute top-1/4 left-1/4"
             animate={{ rotate: 360 }}
@@ -425,7 +425,7 @@ export const PrestigeLoader: React.FC<PrestigeLoaderProps> = ({ children }) => {
             </div>
           </motion.div>
 
-          {/* Additional Industry 4.0 Elements - Hidden on mobile */}
+          {/* Additional decorative elements - Hidden on mobile */}
           <motion.div 
             className="hidden lg:block absolute top-1/2 right-1/5"
             animate={{ rotate: [0, 180, 360] }}

@@ -25,7 +25,7 @@ interface SEOProps {
 const SEO = ({
   title = 'YILMAZ Machinery Egypt & Fabricator Pro | Almona',
   description = 'ALMONA supplies YILMAZ machinery in Egypt and Fabricator Pro for aluminium and UPVC fabrication, with machinery maintenance, training and support.',
-  keywords = 'Yilmaz Egypt, Yilmaz authorized dealer, Yilmaz machines Egypt, Yilmaz CNC, industrial machinery Egypt, aluminium fabrication Egypt, smart manufacturing Egypt, Industry 4.0 Egypt, منشار, منشار طبلية, منشار طبليه, فريزة موبينه, فريزة موتور, فريزة, ماكينة سقاس, ماكينة لحام, لحام بي في سي, لحام upvc, لحام pvc, يلمز, يلماز, ديسك رأسي, ديسك يلمز, ديسك المز, مصنع الومنيوم, مكن الوميتال, مكن الومنيوم, خط انتاج, مصنع بي في سي, مكن بي في سي',
+  keywords = 'Yilmaz Egypt, Yilmaz authorized dealer, Yilmaz machines Egypt, Yilmaz CNC, industrial machinery Egypt, aluminium fabrication Egypt, UPVC fabrication Egypt, منشار, فريزة, ماكينة سقاس, ماكينة لحام, لحام upvc, يلمز, مصنع الومنيوم, مكن الومنيوم, مصنع بي في سي',
   image = '/logo.svg',
   url = String(import.meta.env.VITE_APP_URL || 'https://www.almona02.com'),
   type = 'website',
@@ -55,10 +55,9 @@ const SEO = ({
       <meta name="language" content="ar" />
       <meta name="revisit-after" content="7 days" />
 
-      {/* Industry 4.0 Specific Meta Tags */}
+      {/* Industry meta — descriptive only; no unsupported accuracy/ROI/certification claims */}
       <meta name="industry" content="Manufacturing, Construction, Industrial Machinery" />
-      <meta name="technology" content="Industry 4.0, automation, Machine Learning, IoT, Digital Twin, Smart Manufacturing" />
-      <meta name="application-category" content="Industrial Software, Manufacturing Platform, ERP" />
+      <meta name="application-category" content="Industrial Software, Manufacturing Workspace" />
       <meta name="target-audience" content="Manufacturers, Fabricators, Industrial Companies, Construction Companies" />
 
       {/* Open Graph Meta Tags */} 
@@ -176,16 +175,11 @@ const SEO = ({
             import.meta.env.VITE_INSTAGRAM_URL
           ].filter(Boolean),
           "knowsAbout": [
-            "Industry 4.0",
-            "Smart Manufacturing",
-            "software assistance",
-            "Machine Learning",
-            "Digital Twin",
-            "Predictive Maintenance",
             "CNC Machining",
             "Aluminum Fabrication",
             "UPVC Processing",
-            "Industrial Automation"
+            "Industrial Machinery Egypt",
+            "Yilmaz Machinery"
           ]
         })}
       </script>
