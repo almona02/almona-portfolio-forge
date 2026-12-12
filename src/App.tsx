@@ -155,6 +155,8 @@ const BatchCutListDemo = lazyRetry(() => import("./pages/BatchCutListDemo.tsx"),
 
 // Ticket Details - lazy loaded
 const TicketDetailPage = lazy(() => import("./pages/TicketDetailPage.tsx"));
+const SupportDeskPage = lazy(() => import("./pages/SupportDeskPage.tsx"));
+const SupportRoutineReviewPage = lazy(() => import("./pages/SupportRoutineReviewPage.tsx"));
 
 // Role dashboards
 const TechnicianDashboard = lazy(() => import("./pages/technician/TechnicianDashboard.tsx"));
@@ -434,8 +436,10 @@ const App = memo(() => {
                                   <Route path="/services/egypt/maintenance-centers" element={<Suspense fallback={getLoadingComponent('/services')}><Services /></Suspense>} />
                                   <Route path="/services/training" element={<Suspense fallback={getLoadingComponent('/services')}><TrainingServicesPage /></Suspense>} />
 
-                                  {/* Support Ticket Routes */}
+                                  {/* Support ticket detail — auth gated inside page so ?share= stays public */}
                                   <Route path="/support/tickets/:ticketId" element={<Suspense fallback={getLoadingComponent('/support')}><TicketDetailPage /></Suspense>} />
+                                  <Route path="/support/desk" element={<Suspense fallback={getLoadingComponent('/support')}><ProtectedRoute requireRoles={['admin', 'support']}><SupportDeskPage /></ProtectedRoute></Suspense>} />
+                                  <Route path="/support/routines" element={<Suspense fallback={getLoadingComponent('/support')}><ProtectedRoute requireRoles={['admin', 'support']}><SupportRoutineReviewPage /></ProtectedRoute></Suspense>} />
 
                                   {/* Workflows */}
                                   <Route path="/workflows/upvc-fabrication" element={<Suspense fallback={getLoadingComponent('/workflows')}><WorkflowDetail /></Suspense>} />
@@ -665,7 +669,7 @@ const App = memo(() => {
                                   <Route path="/support/tickets/new" element={<Suspense fallback={getLoadingComponent('/support')}><ProtectedRoute><CreateTicketPage /></ProtectedRoute></Suspense>} />
                                   <Route path="/support/new" element={<Navigate to="/support/tickets/new" replace />} />
                                   <Route path="/portal/register-machine" element={<Suspense fallback={getLoadingComponent('/portal')}><ProtectedRoute><RegisterMachinePage /></ProtectedRoute></Suspense>} />
-                                  <Route path="/technician" element={<Suspense fallback={getLoadingComponent('/technician')}><ProtectedRoute><TechnicianDashboard /></ProtectedRoute></Suspense>} />
+                                  <Route path="/technician" element={<Suspense fallback={getLoadingComponent('/technician')}><ProtectedRoute requireRoles={['technician', 'admin', 'support']}><TechnicianDashboard /></ProtectedRoute></Suspense>} />
                                   <Route path="/fabricator-admin" element={<Suspense fallback={getLoadingComponent('/fabricator-admin')}><ProtectedRoute><FabricatorAdminDashboard /></ProtectedRoute></Suspense>} />
 
                                   {/* Admin */}
