@@ -31,7 +31,19 @@ jobs:
           cache: 'npm'
 
       - name: Install dependencies
-        run: npm ci
+        run: npm ci --no-audit --no-fund
+        env:
+          NPM_CONFIG_PRODUCTION: "false"
+
+      # FP-029 W0-B: mandatory checks on the exact SHA before production promote.
+      - name: Lint
+        run: npm run lint
+
+      - name: Type check (baseline-delta)
+        run: npm run type-check
+
+      - name: Unit tests
+        run: npm run test -- --run
 
       - name: Build (local verification)
         run: npm run build

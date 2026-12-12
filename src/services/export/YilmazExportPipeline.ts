@@ -10,6 +10,7 @@
 
 import type { CuttingPlan, OptimizationResult, WindowUnit } from '@/types/fabricator';
 import { validateOptimizationReconciliation } from '@/lib/fabricator/validation/WorkflowValidator';
+import { evaluateProductionExportGate } from '@/lib/fabricator/production/machineExportPreflight';
 import {
   YilmazGCodeGenerator,
   MACHINE_SPECS,
@@ -292,6 +293,22 @@ export class YilmazExportPipeline {
     // Stage 1: Validate
     this.emitProgress('validating', 10, 'Validating against machine constraints…', 'التحقق من قيود الماكينة…');
     const validation = this.preFlight(project, optimization);
+
+    // F04: shared production export gate (revision identity + unplaced + formats).
+    const gateFormat =
+      this.config.format === 'mdb' ? 'mdb' : this.config.format === 'csv' ? 'csv' : 'gcode';
+    const releaseGate = evaluateProductionExportGate(project, optimization, gateFormat);
+    if (!releaseGate.allowed) {
+      for (const reason of releaseGate.blockingReasons) {
+        validation.issues.push({
+          severity: 'error',
+          code: 'RELEASE_GATE',
+          message: reason,
+          messageAr: reason,
+        });
+      }
+      validation.valid = false;
+    }
 
     if (!validation.valid) {
       this.emitProgress('error', 0, 'Validation failed', 'فشل التحقق');

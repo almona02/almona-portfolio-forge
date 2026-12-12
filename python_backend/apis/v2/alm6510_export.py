@@ -20,6 +20,12 @@ import logging
 import json
 from pathlib import Path
 
+from services.production_export_gate import (
+    ProductionExportGateError,
+    assert_production_export_allowed,
+    flatten_cutting_plan_cuts,
+)
+
 router = APIRouter(prefix="/alm6510", tags=["alm6510-export"])
 logger = logging.getLogger(__name__)
 
@@ -80,6 +86,14 @@ class ALM6510ExportRequest(BaseModel):
     cuttingPlan: List[Dict[str, Any]] = Field(..., description="Cutting plan data")
     profiles: List[Dict[str, Any]] = Field(default_factory=list, description="Profile information")
     project: Optional[Dict[str, Any]] = Field(None, description="Project metadata")
+    #: Pose revision the operator approved (F04 revision integrity).
+    expectedRevision: Optional[int] = Field(None, description="Approved pose revision")
+    #: Revision stamped on the optimization artifact being exported.
+    artifactRevision: Optional[int] = Field(None, description="Optimization artifact revision")
+    #: Approved manufacturing settings snapshot (kerf/trim). Optional unless enforced.
+    approvedSettings: Optional[Dict[str, Any]] = Field(
+        None, description="Approved manufacturing settings (sawKerfMm, trimCutMm)"
+    )
 
 
 # ============================================================================
@@ -105,17 +119,32 @@ def convert_cut_to_alm6510_record(
     if length_mm <= 0:
         raise ValueError(f"Invalid cut length: {length_mm}. Length must be greater than 0.")
 
-    # Validate and extract angle
-    angle_deg = cut.get("angle", 90)
-    if not isinstance(angle_deg, (int, float)):
-        try:
-            angle_deg = float(angle_deg)
-        except (ValueError, TypeError):
-            angle_deg = 90
+    # Validate and extract both end angles (fail-closed: never invent 90°).
+    # Prefer explicit left/right when present; otherwise require a single angle
+    # and apply it to both ends.
+    def _require_angle(raw, label: str) -> float:
+        if raw is None:
+            raise ValueError(f"Missing {label}: both end angles are required.")
+        if isinstance(raw, (int, float)):
+            value = float(raw)
+        else:
+            try:
+                value = float(raw)
+            except (ValueError, TypeError) as exc:
+                raise ValueError(f"Invalid {label}: {raw!r}") from exc
+        if not (value == value) or value <= 0 or value > 180:  # NaN check
+            raise ValueError(f"Invalid {label}: {value}. Angle must be in (0, 180].")
+        return value
+
+    left_raw = cut.get("leftAngle", cut.get("LEFT_ANGLE", cut.get("angle")))
+    right_raw = cut.get("rightAngle", cut.get("RIGHT_ANGLE", cut.get("angle")))
+    left_angle_deg = _require_angle(left_raw, "left end angle")
+    right_angle_deg = _require_angle(right_raw, "right end angle")
 
     # ALM 6510 format: length * 10, angle * 10
     length_formatted = str(int(round(length_mm * 10)))
-    angle_formatted = int(round(angle_deg * 10))
+    left_angle_formatted = int(round(left_angle_deg * 10))
+    right_angle_formatted = int(round(right_angle_deg * 10))
 
     # Get profile info with safe defaults
     profile = cut.get("profile", {})
@@ -157,8 +186,8 @@ def convert_cut_to_alm6510_record(
         POSE_NO=safe_int(config.get("POSE_NO", 1)),
         TROLLEY=bar_index,
         UNIT=1,
-        LEFT_ANGLE=angle_formatted,
-        RIGHT_ANGLE=angle_formatted,
+        LEFT_ANGLE=left_angle_formatted,
+        RIGHT_ANGLE=right_angle_formatted,
         SIDE=4,
         CUTTED=1,
         HEIGHT=safe_int(cut.get("height", 0)),
@@ -216,6 +245,27 @@ def build_alm6510_records(request: ALM6510ExportRequest) -> List[ALM6510CutRecor
     Shared by the intermediate-JSON and binary-MDB endpoints so both formats
     always carry identical records. Raises HTTPException on any failure.
     """
+    # F04: server-enforced release gate — direct API calls cannot bypass
+    # length / both-end-angle / revision checks that the UI gate enforces.
+    try:
+        flat_cuts = flatten_cutting_plan_cuts(request.cuttingPlan)
+        assert_production_export_allowed(
+            flat_cuts,
+            expected_revision=request.expectedRevision,
+            artifact_revision=request.artifactRevision,
+            approved_settings=request.approvedSettings,
+            # When the client supplies a settings snapshot, it must be complete.
+            require_approved_settings=request.approvedSettings is not None,
+        )
+    except ProductionExportGateError as gate_error:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=(
+                "Export rejected by release gate (no partial file was produced): "
+                + "; ".join(gate_error.reasons)
+            ),
+        ) from gate_error
+
     # Validate request
     if not request.cuttingPlan:
         raise HTTPException(

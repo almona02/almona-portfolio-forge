@@ -688,6 +688,14 @@ export interface OptimizationResult {
   algorithm?: string;
   score?: number;
   improvements?: string[];
+  /** Pose revision identity this result was computed from (F04; number, not a content hash). */
+  revision?: number;
+  /**
+   * Approved manufacturing settings snapshot carried with the artifact.
+   * When present, the export gate enforces sawKerfMm/trimCutMm.
+   * Never invent platform defaults here.
+   */
+  manufacturingSettings?: { sawKerfMm: number; trimCutMm: number };
 }
 
 /**

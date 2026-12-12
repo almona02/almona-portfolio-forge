@@ -22,6 +22,7 @@ import {
 import { WorkflowValidationGate } from '@/components/fabricator/workflow/WorkflowValidationGate';
 import { useAuth } from '@/context/AuthContext';
 import { recordOptimizationEvidence } from '@/lib/fabricator/commercial/recordOptimizationEvidence';
+import { assertProductionExportAllowed } from '@/lib/fabricator/production/machineExportPreflight';
 import { fabricatorRoutes } from '@/lib/fabricator/routes';
 import { completeDesignLedger, validateOptimizationReconciliation, validateStepTransition } from '@/lib/fabricator/validation/WorkflowValidator';
 import { useWorkflowStore } from '@/store/workflowStore';
@@ -228,6 +229,12 @@ export const OptimizationPage: React.FC = () => {
                     stockByProfile: resolved.stockByProfile,
                     systemPackId: currentProject.systemPackId ?? undefined,
                     poseQuantity: currentProject.quantity ?? 1,
+                    // F04 provenance for export gate — approved authority only, never invent.
+                    poseRevision: revision,
+                    manufacturingSettings: {
+                        sawKerfMm: authority.manufacturingSettings.sawKerfMm,
+                        trimCutMm: authority.manufacturingSettings.trimCutMm,
+                    },
                 };
             } else {
                 // Explicit inventory-free simulation: approved machining/stock when resolvable,
@@ -242,6 +249,13 @@ export const OptimizationPage: React.FC = () => {
                         stockByProfile: resolved.stockByProfile,
                         systemPackId: currentProject.systemPackId ?? undefined,
                         poseQuantity: currentProject.quantity ?? 1,
+                        poseRevision: revision,
+                        manufacturingSettings: authority
+                            ? {
+                                sawKerfMm: authority.manufacturingSettings.sawKerfMm,
+                                trimCutMm: authority.manufacturingSettings.trimCutMm,
+                            }
+                            : undefined,
                     };
                 } else {
                     solverProfiles = profiles.map(profile => ({
@@ -258,13 +272,23 @@ export const OptimizationPage: React.FC = () => {
                         defaultStockLength: 6000,
                         systemPackId: currentProject.systemPackId ?? undefined,
                         poseQuantity: currentProject.quantity ?? 1,
+                        // No approved authority — leave manufacturingSettings absent (gate fails closed).
+                        poseRevision: revision >= 1 ? revision : undefined,
                     };
                 }
             }
             // Algorithm selection stays rule-based inside the solver (AICS-001 / FP-025A): the
             // operator never picks it here, so nothing on this page can present a choice as authority.
             const solverConfig: AdaptiveSolverConfig = { maxSolvingTime: 30, complexityThresholds: { simple: 50, medium: 500 } };
-            const optimizationResult: OptimizationResult = await new AdaptiveSolver(solverConfig).solve(job, solverProfiles);
+            let optimizationResult: OptimizationResult = await new AdaptiveSolver(solverConfig).solve(job, solverProfiles);
+            // Belt-and-suspenders stamp at page level (AdaptiveSolver also stamps from job).
+            optimizationResult = {
+                ...optimizationResult,
+                revision: job.poseRevision ?? optimizationResult.revision,
+                ...(job.manufacturingSettings
+                    ? { manufacturingSettings: job.manufacturingSettings }
+                    : {}),
+            };
             if (!mountedRef.current || runId !== activeRunRef.current || runProjectIdentity !== projectIdentityRef.current || runProject !== activeProjectRef.current) return;
             const resultValidation = validateOptimizationReconciliation(optimizationResult, { ...runProject, components });
             if (!resultValidation.valid) throw new Error(resultValidation.errors[0]?.message ?? 'Optimization result is invalid.');
@@ -292,7 +316,7 @@ export const OptimizationPage: React.FC = () => {
                 throw new Error(recorded.error);
             }
             if (!mountedRef.current || runId !== activeRunRef.current || runProjectIdentity !== projectIdentityRef.current || runProject !== activeProjectRef.current) return;
-            alignShellProject({ ...runProject, components, status: 'optimized', updatedAt: new Date() });
+            alignShellProject({ ...runProject, components, status: 'optimized', updatedAt: new Date(), revision });
             setSimulationResult(null);
             setOptimizationResult(optimizationResult);
             if (!completeStep('optimization')) throw new Error('Optimization evidence could not be verified.');
@@ -415,6 +439,7 @@ export const OptimizationPage: React.FC = () => {
                                     if (!currentProject || !optimizationResult) return;
                                     setIsExporting(true);
                                     try {
+                                        assertProductionExportAllowed(currentProject, optimizationResult, 'pdf');
                                         const { PDFExportService } = await import('@/modules/reporting/PDFExportService');
                                         const branding = { companyName: 'ALMONA' };
                                         const blob = await new PDFExportService(branding).generateCuttingListPDF(currentProject, optimizationResult, { branding });

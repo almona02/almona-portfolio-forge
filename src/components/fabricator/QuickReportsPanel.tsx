@@ -1,6 +1,7 @@
 ﻿import ErrorBoundary from '@/components/ErrorBoundary';
 import { track } from '@/lib/analytics';
 import { ExportService } from '@/lib/exports';
+import { assertProductionExportAllowed } from '@/lib/fabricator/production/machineExportPreflight';
 import { trackError } from '@/lib/performance-monitoring';
 import { PricingEngine } from '@/lib/pricing/PricingEngine';
 import { AccessoriesReport } from '@/modules/reporting/AccessoriesReport';
@@ -35,6 +36,7 @@ const QuickReportsPanelComponent: React.FC<QuickReportsPanelProps> = ({
 
     setGeneratingReport('cutting');
     try {
+      assertProductionExportAllowed(project, optimization, 'pdf');
       const { PDFExportGenerator } = await import('@/lib/exports/PDFExportGenerator');
       const generator = new PDFExportGenerator();
 

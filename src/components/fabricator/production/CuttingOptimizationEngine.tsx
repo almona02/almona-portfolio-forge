@@ -26,12 +26,13 @@ import {
   TrendingUp
 } from 'lucide-react';
 import React, { useState } from 'react';
-import { toast } from 'sonner';
 // PHASE 4: PDFExportService is now lazy-loaded - see handleExportReport
 import { WasteComparisonReport } from '@/components/analytics/WasteComparisonReport';
 import { calculateManualCuttingPlan, compareWaste } from '@/lib/analytics/WasteCalculator';
 import { ALM6510ExportOptions, alm6510MDBExport } from '@/lib/exports/ALM6510MDBExport';
 import { lazyExportPDF } from '@/lib/exports/lazyExportHandlers';
+import { assertProductionExportAllowed } from '@/lib/fabricator/production/machineExportPreflight';
+import { assertMachineSendAvailable } from '@/lib/fabricator/production/machineSendAvailability';
 import { SafetyLoggingService } from '@/lib/safety/SafetyLoggingService';
 import { useCompanyBranding } from '@/modules/reporting/useCompanyBranding';
 import { BarDrawing } from '../BarDrawing';
@@ -161,6 +162,8 @@ export const CuttingOptimizationEngine: React.FC<CuttingOptimizationEngineProps>
     setExportSuccess(false);
 
     try {
+      assertProductionExportAllowed(project, optimization, 'gcode');
+
       // Validate cutting plan
       const validator = new MachineValidator(selectedMachine);
       const validation = validator.validateCuttingPlan(optimization.cuttingPlan);
@@ -225,7 +228,14 @@ export const CuttingOptimizationEngine: React.FC<CuttingOptimizationEngineProps>
 
 
   const handleDownloadGCode = () => {
-    if (!gCodePreview) return;
+    if (!gCodePreview || !project || !optimization) return;
+
+    try {
+      assertProductionExportAllowed(project, optimization, 'gcode');
+    } catch (error) {
+      setExportError(error instanceof Error ? error.message : 'G-code download blocked');
+      return;
+    }
 
     const blob = new Blob([gCodePreview], { type: 'text/plain' });
     const url = URL.createObjectURL(blob);
@@ -253,6 +263,7 @@ export const CuttingOptimizationEngine: React.FC<CuttingOptimizationEngineProps>
     setExportError(null);
 
     try {
+      assertProductionExportAllowed(project, optimization, 'pdf');
       // PHASE 4: Lazy load PDF export library only when user clicks export
       const blob = await lazyExportPDF(project, optimization, { branding });
 
@@ -282,32 +293,12 @@ export const CuttingOptimizationEngine: React.FC<CuttingOptimizationEngineProps>
     setExportError(null);
 
     try {
-      // In a real implementation, this would connect to the actual machine
-      // For now, we'll simulate the connection
-      // const networkConfig = {
-      //   host: '192.168.1.100', // Example IP - would come from machine settings
-      //   port: 8080,
-      //   timeout: 30000,
-      //   retryAttempts: 3,
-      //   retryDelay: 1000
-      // };
-
-      // Note: In production, you would instantiate YilmazCNC and send the G-code
-      // const cnc = new YilmazCNC('machine-1', selectedMachine, selectedMachine, networkConfig);
-      // await cnc.connect();
-      // const commands = parseGCodeString(gCodePreview);
-      // await cnc.sendGCode(commands);
-
-      // Simulate success
-      await new Promise(resolve => setTimeout(resolve, MACHINE_CONSTANTS.SIMULATION_DELAY_MS));
-      setExportSuccess(true);
-      toast.success('G-code Sent to Machine', {
-        description: `G-code has been successfully sent to ${selectedMachine}.`,
-        duration: 4000,
-      });
+      // F01: no transport — never simulate success.
+      assertMachineSendAvailable();
     } catch (error) {
       console.error('Machine send error:', error);
       setExportError(error instanceof Error ? error.message : 'Failed to send to machine');
+      setExportSuccess(false);
     } finally {
       setIsSendingToMachine(false);
     }
@@ -321,6 +312,8 @@ export const CuttingOptimizationEngine: React.FC<CuttingOptimizationEngineProps>
     setExportSuccess(false);
 
     try {
+      // Client gate + revision/settings forwarded inside alm6510MDBExport.
+      assertProductionExportAllowed(project, optimization, 'mdb');
       const options: ALM6510ExportOptions = {
         orderNumber: project.orderNumber || `ORDER-${Date.now()}`,
         customerCode: project.customer || '',
@@ -328,6 +321,9 @@ export const CuttingOptimizationEngine: React.FC<CuttingOptimizationEngineProps>
         project: {
           positionNumber: parseInt(project.posNumber || String(MACHINE_CONSTANTS.DEFAULT_POSITION_NUMBER)),
         },
+        expectedRevision: project.revision ?? null,
+        artifactRevision: optimization.revision ?? project.revision ?? null,
+        approvedSettings: optimization.manufacturingSettings ?? null,
       };
 
       await alm6510MDBExport.downloadMDB(project, optimization, options);

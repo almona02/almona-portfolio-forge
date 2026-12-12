@@ -1,0 +1,51 @@
+# FP-029 / W0-B — Mandatory release gate on the exact promoted SHA.
+# lint + type-check (baseline-delta) + unit tests + production build.
+# Vercel production deploy must not proceed without this workflow succeeding
+# on the same commit (configure as a required check named "Release Gate").
+name: Release Gate
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: release-gate-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  release-gate:
+    name: Release Gate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22.22.2"
+          cache: "npm"
+
+      - name: Install deps
+        run: npm ci --no-audit --no-fund
+        env:
+          NPM_CONFIG_PRODUCTION: "false"
+
+      - name: Lint (errors must be 0)
+        run: npm run lint
+
+      - name: Type check (baseline-delta on exact SHA)
+        run: npm run type-check
+
+      - name: Unit tests
+        run: npm run test -- --run
+
+      - name: Production build
+        run: npm run build
+
+      - name: Record SHA
+        run: |
+          echo "Release gate passed for SHA ${{ github.sha }}"
+          git rev-parse HEAD

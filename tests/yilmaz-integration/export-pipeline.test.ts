@@ -78,6 +78,8 @@ const createMockOptimization = (plans: CuttingPlan[]): OptimizationResult => {
     glazingCost: 300,
     totalCost: 1100,
   },
+  // F04: approved settings stamp required for export gate (no invented defaults in prod).
+  manufacturingSettings: { sawKerfMm: 4, trimCutMm: 0 },
   };
 };
 

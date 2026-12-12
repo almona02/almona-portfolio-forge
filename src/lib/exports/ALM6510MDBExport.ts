@@ -6,9 +6,16 @@
  * the backend. This is not a binary MDB file and must not be presented as
  * controller-ready: verify it in the Yilmaz controller software before any
  * production use.
+ *
+ * F04: client gate runs before the network call; revision identity and
+ * approved settings are forwarded so the server gate is not inert.
  */
 
 import { CuttingPlan, OptimizationResult, WindowUnit } from '@/types/fabricator';
+import {
+  assertProductionExportAllowed,
+  buildProductionExportGateContext,
+} from '@/lib/fabricator/production/machineExportPreflight';
 
 export interface ALM6510ExportOptions {
   orderNumber: string;
@@ -16,8 +23,14 @@ export interface ALM6510ExportOptions {
   customerName?: string;
   project?: {
     positionNumber?: number;
-    [key: string]: any;
+    [key: string]: unknown;
   };
+  /** Pose revision identity (number). Defaults from project.revision. */
+  expectedRevision?: number | null;
+  /** Optimization artifact revision identity (number). Defaults from optimization.revision. */
+  artifactRevision?: number | null;
+  /** Approved manufacturing settings snapshot forwarded to the server gate. */
+  approvedSettings?: { sawKerfMm: number; trimCutMm: number } | null;
 }
 
 export class ALM6510MDBExportService {
@@ -27,15 +40,41 @@ export class ALM6510MDBExportService {
     this.apiBaseUrl = apiBaseUrl;
   }
 
+  private buildRequestBody(
+    project: WindowUnit,
+    optimization: OptimizationResult,
+    options: ALM6510ExportOptions,
+    cuttingPlanData: ReturnType<ALM6510MDBExportService['prepareCuttingPlanData']>,
+    profilesData: Array<{ id: string; name: string; code: string; material: string }>
+  ): Record<string, unknown> {
+    const gateContext = buildProductionExportGateContext(project, optimization, {
+      expectedRevision: options.expectedRevision,
+      artifactRevision: options.artifactRevision,
+      approvedSettings: options.approvedSettings,
+    });
+    return {
+      orderNumber: options.orderNumber || project.orderNumber || `ORDER-${Date.now()}`,
+      customerCode: options.customerCode || project.customer || '',
+      customerName: options.customerName || project.customer || '',
+      cuttingPlan: cuttingPlanData,
+      profiles: profilesData,
+      project: options.project || {
+        positionNumber: parseInt(project.posNumber || '1'),
+      },
+      expectedRevision: gateContext.expectedRevision ?? undefined,
+      artifactRevision: gateContext.artifactRevision ?? undefined,
+      approvedSettings: gateContext.approvedSettings ?? undefined,
+    };
+  }
+
   /**
-   * Generate ALM 6510 MDB file from optimization result
+   * Generate ALM 6510 intermediate JSON from optimization result.
    */
   async generateMDB(
     project: WindowUnit,
     optimization: OptimizationResult,
     options: ALM6510ExportOptions
   ): Promise<Blob> {
-    // Validate inputs
     if (!project || !optimization) {
       throw new Error('Project and optimization data are required');
     }
@@ -44,38 +83,34 @@ export class ALM6510MDBExportService {
       throw new Error('No cutting plan data available. Please generate optimization first.');
     }
 
-    // Prepare cutting plan data
+    assertProductionExportAllowed(project, optimization, 'mdb', {
+      expectedRevision: options.expectedRevision,
+      artifactRevision: options.artifactRevision,
+      approvedSettings: options.approvedSettings,
+    });
+
     const cuttingPlanData = this.prepareCuttingPlanData(optimization.cuttingPlan);
 
     if (cuttingPlanData.length === 0) {
       throw new Error('No cuts found in cutting plan. Please check your design.');
     }
 
-    // Prepare profiles data
-    const profilesData = project.components.map(comp => ({
+    const profilesData = project.components.map((comp) => ({
       id: comp.profile?.id || '',
       name: comp.profile?.name || '',
-      code: comp.profile?.id || '', // Use id as code if code doesn't exist
+      code: comp.profile?.id || '',
       material: comp.profile?.material || 'aluminum',
     }));
 
     try {
-      // Call backend API
       const response = await fetch(`${this.apiBaseUrl}/alm6510/generate-mdb`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({
-          orderNumber: options.orderNumber || project.orderNumber || `ORDER-${Date.now()}`,
-          customerCode: options.customerCode || project.customer || '',
-          customerName: options.customerName || project.customer || '',
-          cuttingPlan: cuttingPlanData,
-          profiles: profilesData,
-          project: options.project || {
-            positionNumber: parseInt(project.posNumber || '1'),
-          },
-        }),
+        body: JSON.stringify(
+          this.buildRequestBody(project, optimization, options, cuttingPlanData, profilesData)
+        ),
       });
 
       if (!response.ok) {
@@ -85,7 +120,6 @@ export class ALM6510MDBExportService {
           errorMessage = errorData.detail || errorData.message || errorMessage;
           console.error('ALM 6510 API error:', errorData);
         } catch {
-          // If response is not JSON, try to get text
           try {
             const errorText = await response.text();
             errorMessage = errorText || errorMessage;
@@ -97,7 +131,6 @@ export class ALM6510MDBExportService {
         throw new Error(errorMessage);
       }
 
-      // Backend returns JSON structure, convert to blob
       let jsonData;
       try {
         jsonData = await response.json();
@@ -111,9 +144,7 @@ export class ALM6510MDBExportService {
       }
 
       const jsonString = JSON.stringify(jsonData, null, 2);
-      const blob = new Blob([jsonString], { type: 'application/json' });
-
-      return blob;
+      return new Blob([jsonString], { type: 'application/json' });
     } catch (error) {
       console.error('ALM 6510 MDB generation error:', error);
       if (error instanceof Error) {
@@ -139,11 +170,18 @@ export class ALM6510MDBExportService {
     if (!optimization.cuttingPlan || optimization.cuttingPlan.length === 0) {
       throw new Error('No cutting plan data available. Please generate optimization first.');
     }
+
+    assertProductionExportAllowed(project, optimization, 'mdb', {
+      expectedRevision: options.expectedRevision,
+      artifactRevision: options.artifactRevision,
+      approvedSettings: options.approvedSettings,
+    });
+
     const cuttingPlanData = this.prepareCuttingPlanData(optimization.cuttingPlan);
     if (cuttingPlanData.length === 0) {
       throw new Error('No cuts found in cutting plan. Please check your design.');
     }
-    const profilesData = project.components.map(comp => ({
+    const profilesData = project.components.map((comp) => ({
       id: comp.profile?.id || '',
       name: comp.profile?.name || '',
       code: comp.profile?.id || '',
@@ -153,14 +191,9 @@ export class ALM6510MDBExportService {
     const response = await fetch(`${this.apiBaseUrl}/alm6510/generate-mdb-file`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        orderNumber: options.orderNumber || project.orderNumber || `ORDER-${Date.now()}`,
-        customerCode: options.customerCode || project.customer || '',
-        customerName: options.customerName || project.customer || '',
-        cuttingPlan: cuttingPlanData,
-        profiles: profilesData,
-        project: options.project || { positionNumber: parseInt(project.posNumber || '1') },
-      }),
+      body: JSON.stringify(
+        this.buildRequestBody(project, optimization, options, cuttingPlanData, profilesData)
+      ),
     });
 
     if (!response.ok) {
@@ -190,7 +223,7 @@ export class ALM6510MDBExportService {
   }
 
   /**
-   * Download MDB file
+   * Download intermediate JSON (.mdb.json).
    */
   async downloadMDB(
     project: WindowUnit,
@@ -200,12 +233,10 @@ export class ALM6510MDBExportService {
     try {
       const blob = await this.generateMDB(project, optimization, options);
 
-      // Create download link
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = url;
 
-      // Generate filename with timestamp
       const timestamp = new Date().toISOString().split('T')[0].replace(/-/g, '');
       const orderNum = options.orderNumber || project.orderNumber || 'ORDER';
       link.download = `ALM6510_${orderNum}_${timestamp}.mdb.json`;
@@ -213,7 +244,6 @@ export class ALM6510MDBExportService {
       document.body.appendChild(link);
       link.click();
 
-      // Clean up after a short delay
       setTimeout(() => {
         document.body.removeChild(link);
         URL.revokeObjectURL(url);
@@ -227,15 +257,16 @@ export class ALM6510MDBExportService {
   /**
    * Prepare cutting plan data for API
    */
-  private prepareCuttingPlanData(cuttingPlans: CuttingPlan[]): any[] {
-    const cuts: any[] = [];
+  private prepareCuttingPlanData(cuttingPlans: CuttingPlan[]): Array<Record<string, unknown>> {
+    const cuts: Array<Record<string, unknown>> = [];
 
     cuttingPlans.forEach((plan, planIndex) => {
       const profile = plan.profile;
       plan.cuts.forEach((cut, cutIndex) => {
         cuts.push({
           length: cut.length,
-          angle: cut.angle || 90,
+          // Fail-closed: never invent 90° — missing angle is rejected by the gate/server.
+          angle: cut.angle,
           width: profile.width || 0,
           height: profile.height || 0,
           barIndex: planIndex + 1,
@@ -245,13 +276,13 @@ export class ALM6510MDBExportService {
           profile: {
             id: profile.id || '',
             name: profile.name || '',
-            code: profile.id || '', // Use id as code if code doesn't exist
+            code: profile.id || '',
             material: profile.material || 'aluminum',
           },
-          operationCode: null, // Not available in Cut interface
-          robotY: 0, // Not available in Cut interface
-          robotZ: 0, // Not available in Cut interface
-          robotVertical: 0, // Not available in Cut interface
+          operationCode: null,
+          robotY: 0,
+          robotZ: 0,
+          robotVertical: 0,
         });
       });
     });

@@ -39,6 +39,9 @@ export default defineConfig({
       'fabricator-mobile/**',
       '.tmp-pr-assess/**',
       '**/.tmp-pr-assess/**',
+      // Scratch / diagnostic probes (gitignored) — never part of the release suite.
+      '.artifacts/**',
+      '**/.artifacts/**',
       'src/pages/Services.test.tsx',
       'src/integration/presets/Phase1Integration.test.ts',
       'src/tests/e2e/SpecialPresets.e2e.test.ts',

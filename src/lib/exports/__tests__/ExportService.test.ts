@@ -3,7 +3,8 @@
  * Week 4: Comprehensive Testing Suite
  */
 
-import { OptimizationResult, WindowUnit } from '@/types/fabricator';
+import { physicalCutForOccurrence } from '@/lib/fabricator/optimization/physicalCutContract';
+import type { OptimizationResult, Profile, WindowComponent, WindowUnit } from '@/types/fabricator';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ExportService } from '../ExportService';
 import { ExportFormat, PDFExportOptions } from '../types';
@@ -20,6 +21,34 @@ vi.mock('../PDFExportGenerator', () => ({
     }
   },
 }));
+
+const gateProfile: Profile = {
+  id: 'PS-6601-FRAME', name: 'Frame', material: 'aluminum', width: 97.15, color: '#fff', costPerMeter: 10,
+  cuttingAllowance: 3, stockQuantity: 0, minStockLevel: 0, supplier: 'x', profileRole: 'frame',
+  specifications: { sawKerf: 3, barEndTrim: 0 },
+} as Profile;
+
+const gateComponents: WindowComponent[] = [
+  { id: 'frame_top', type: 'frame', profile: gateProfile, quantity: 1, cuttingLengths: [1500], angles: [45] },
+  { id: 'frame_bottom', type: 'frame', profile: gateProfile, quantity: 1, cuttingLengths: [1500], angles: [45] },
+] as unknown as WindowComponent[];
+
+function reconciledOptimization(): OptimizationResult {
+  const cuts = gateComponents.map((c) => physicalCutForOccurrence(c, 0, gateProfile, 'caluminium-ps'));
+  const used = cuts.reduce((sum, cut) => sum + cut.length, 0);
+  const stockLength = 6000;
+  const totalWaste = stockLength - used;
+  return {
+    materialUsage: used / stockLength,
+    wastePercentage: (totalWaste / stockLength) * 100,
+    nestingEfficiency: 100 - (totalWaste / stockLength) * 100,
+    estimatedProductionTime: 1,
+    cuttingPlan: [{ profile: gateProfile, stockLength, cuts, totalWaste, utilization: (used / stockLength) * 100 }],
+    costBreakdown: { materialCost: 1, laborCost: 0, hardwareCost: 0, glazingCost: 0, totalCost: 1 },
+    revision: 3,
+    manufacturingSettings: { sawKerfMm: 4, trimCutMm: 0 },
+  };
+}
 
 describe('ExportService', () => {
   let exportService: ExportService;
@@ -55,7 +84,30 @@ describe('ExportService', () => {
   });
 
   describe('exportProject', () => {
-    it('should export project to PDF format', async () => {
+    it('allows PDF export when the cut list reconciles and provenance is stamped (F04 allow-path)', async () => {
+      const project = {
+        id: 'pose',
+        orderNumber: 'ORD-GATE-OK',
+        revision: 3,
+        systemPackId: 'caluminium-ps',
+        components: gateComponents,
+      } as unknown as WindowUnit;
+      const optimization = reconciledOptimization();
+
+      const result = await exportService.exportProject(project, optimization, 'pdf', {
+        language: 'en',
+        includeQRCode: true,
+        includeDiagrams: true,
+      });
+
+      expect(result.success).toBe(true);
+      expect(result.format).toBe('pdf');
+      expect(result.blob).toBeDefined();
+      expect(result.filename).toContain('ORD-GATE-OK');
+      expect(result.filename).toContain('.pdf');
+    }, 30000);
+
+    it('blocks PDF export when the cut list does not reconcile (F04 gate)', async () => {
       const options: PDFExportOptions = {
         language: 'en',
         includeQRCode: true,
@@ -69,14 +121,12 @@ describe('ExportService', () => {
         options
       );
 
-      expect(result.success).toBe(true);
-      expect(result.format).toBe('pdf');
-      expect(result.blob).toBeDefined();
-      expect(result.filename).toContain('ORD-001');
-      expect(result.filename).toContain('.pdf');
-    }, 30000); // Extended timeout for PDF generation in CI
+      // Empty cutting plan + incomplete project must fail the shared release gate.
+      expect(result.success).toBe(false);
+      expect(result.error).toMatch(/reconcile|required|empty|missing|unplaced|invalid/i);
+    }, 30000);
 
-    it('should export project to CSV format', async () => {
+    it('blocks CSV export when the cut list does not reconcile (F04 gate)', async () => {
       const options = {
         language: 'en',
         excelCompatible: true,
@@ -89,13 +139,11 @@ describe('ExportService', () => {
         options as any
       );
 
-      expect(result.success).toBe(true);
-      expect(result.format).toBe('csv');
-      expect(result.blob).toBeDefined();
-      expect(result.filename).toContain('.csv');
+      expect(result.success).toBe(false);
+      expect(result.error).toBeDefined();
     });
 
-    it('should export project to DXF format', async () => {
+    it('blocks DXF export when the cut list does not reconcile (F04 gate)', async () => {
       const options = {
         language: 'en',
         units: 'mm' as const,
@@ -108,10 +156,8 @@ describe('ExportService', () => {
         options as any
       );
 
-      expect(result.success).toBe(true);
-      expect(result.format).toBe('dxf');
-      expect(result.blob).toBeDefined();
-      expect(result.filename).toContain('.dxf');
+      expect(result.success).toBe(false);
+      expect(result.error).toBeDefined();
     });
 
     it('should handle export errors gracefully', async () => {

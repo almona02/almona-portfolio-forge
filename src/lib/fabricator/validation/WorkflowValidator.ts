@@ -311,6 +311,7 @@ const STEP_ORDER: WorkflowStep[] = [
   'measuring',
   'design',
   'preview3d',
+  'bom',
   'optimization',
   'commercial',
   'inventory',
@@ -332,6 +333,19 @@ export function validateStepTransition(
   const targetIndex = STEP_ORDER.indexOf(targetStep);
   if (targetIndex < 0) {
     return { valid: false, errors: [{ type: 'error', code: 'UNKNOWN_STEP', message: 'Unknown workflow step.' }], warnings: [] };
+  }
+
+  // Design → BOM: need currentProject with components (same geometry gate as ValidationGate)
+  if (targetStep === 'bom') {
+    const designGate = WorkflowValidator.validateDesignToBOM(state.currentProject);
+    for (const issue of designGate.issues) {
+      errors.push({
+        type: 'error',
+        code: issue.code,
+        message: issue.message,
+        step: 'design',
+      });
+    }
   }
 
   // Measuring → Design: need measurementData with width/height

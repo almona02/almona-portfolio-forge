@@ -10,9 +10,17 @@ import { useLocation } from 'react-router-dom';
  * and the page content. Shows errors, warnings, and pass status based on
  * the current workflow step's prerequisites.
  *
+ * FP-029 / F07: when validation fails, callers must not render the step
+ * outlet (`blocksOutlet`). Banner alone is not a gate.
+ *
  * Continuous workflow plausibility checks.
  */
-export const ValidationGate: React.FC = () => {
+export function useWorkflowStepValidation(): {
+  activeStep: string | null;
+  validation: ValidationResult | null;
+  /** True when the step has blocking errors — outlet must not render. */
+  blocksOutlet: boolean;
+} {
   const location = useLocation();
   const { currentProject, measurementData, bom, optimizationResult } = useWorkflowStore();
 
@@ -23,6 +31,8 @@ export const ValidationGate: React.FC = () => {
     if (path.endsWith('/optimization')) return 'optimization';
     if (path.endsWith('/commercial')) return 'commercial';
     if (path.endsWith('/production')) return 'production';
+    if (path.endsWith('/inventory')) return 'inventory';
+    if (path.endsWith('/quality-control') || path.endsWith('/qc')) return 'quality-control';
     return null;
   }, [location.pathname]);
 
@@ -40,10 +50,25 @@ export const ValidationGate: React.FC = () => {
         return WorkflowValidator.validateOptimizationToCommercial(optimizationResult);
       case 'production':
         return WorkflowValidator.validateCommercialToProduction(optimizationResult, currentProject);
+      case 'inventory':
+        // Inventory requires a manufacturing-qualified optimization path.
+        return WorkflowValidator.validateOptimizationToCommercial(optimizationResult);
+      case 'quality-control':
+        return WorkflowValidator.validateCommercialToProduction(optimizationResult, currentProject);
       default:
         return null;
     }
   }, [activeStep, currentProject, measurementData, bom, optimizationResult]);
+
+  return {
+    activeStep,
+    validation,
+    blocksOutlet: Boolean(validation && !validation.passed),
+  };
+}
+
+export const ValidationGate: React.FC = () => {
+  const { validation } = useWorkflowStepValidation();
 
   if (!validation) return null;
   if (validation.passed && validation.warnings.length === 0) return null;

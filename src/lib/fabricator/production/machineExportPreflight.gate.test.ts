@@ -35,6 +35,7 @@ function resultFor(cuts: ReturnType<typeof physicalCutForOccurrence>[]): Optimiz
     estimatedProductionTime: 1,
     cuttingPlan: [{ profile, stockLength, cuts, totalWaste, utilization: (used / stockLength) * 100 }],
     costBreakdown: { materialCost: 1, laborCost: 0, hardwareCost: 0, glazingCost: 0, totalCost: 1 },
+    manufacturingSettings: { sawKerfMm: 4, trimCutMm: 0 },
   };
 }
 
@@ -76,5 +77,39 @@ describe('evaluateProductionExportGate', () => {
   it('blocks a missing plan instead of exporting nothing', () => {
     const gated = evaluateProductionExportGate(project, null, 'gcode');
     expect(gated.allowed).toBe(false);
+  });
+
+  it('blocks when artifact revision identity does not match the approved pose revision', () => {
+    const optimization = resultFor([cut(components[0]), cut(components[1])]);
+    const gated = evaluateProductionExportGate(project, optimization, 'pdf', {
+      expectedRevision: 4,
+      artifactRevision: 3,
+    });
+    expect(gated.allowed).toBe(false);
+    expect(gated.blockingReasons.join('; ')).toMatch(/revision identity/i);
+  });
+
+  it('derives unplaced physical cuts from the design ledger (non-inert)', () => {
+    const gated = evaluateProductionExportGate(project, resultFor([cut(components[0])]), 'gcode');
+    expect(gated.allowed).toBe(false);
+    expect(gated.blockingReasons.join('; ')).toMatch(/unplaced|reconcile/i);
+  });
+
+  it('blocks when approved settings are required but missing', () => {
+    const optimization = resultFor([cut(components[0]), cut(components[1])]);
+    const gated = evaluateProductionExportGate(project, optimization, 'mdb', {
+      approvedSettings: null,
+      requireApprovedSettings: true,
+    });
+    expect(gated.allowed).toBe(false);
+    expect(gated.blockingReasons.join('; ')).toMatch(/manufacturing settings/i);
+  });
+
+  it('allows pdf, csv, dxf and splitpo when the plan reconciles', () => {
+    const optimization = resultFor([cut(components[0]), cut(components[1])]);
+    expect(evaluateProductionExportGate(project, optimization, 'pdf').allowed).toBe(true);
+    expect(evaluateProductionExportGate(project, optimization, 'csv').allowed).toBe(true);
+    expect(evaluateProductionExportGate(project, optimization, 'dxf').allowed).toBe(true);
+    expect(evaluateProductionExportGate(project, optimization, 'splitpo').allowed).toBe(true);
   });
 });
