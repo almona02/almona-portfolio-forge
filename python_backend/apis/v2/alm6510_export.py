@@ -3,9 +3,11 @@ ALM 6510 MDB Export API
 =======================
 
 Produces an INTERMEDIATE JSON representation of the Table1 rows expected by
-Yilmaz ALM 6510 machine software. This is not a binary MDB file and must not
-be presented as controller-ready: it is a debug/interchange format until a
-real MDB encoder plus controller-import acceptance exist.
+Yilmaz ALM 6510 machine software (`mdb-json-intermediate`). This is not a
+binary MDB file and must not be presented as controller-ready. A binary Jet
+encoder exists in ``services.alm6510_mdb_writer``; controller-import
+acceptance remains PENDING until
+``docs/plans/ALM6510_CONTROLLER_ACCEPTANCE.md`` is signed.
 
 All-or-nothing: any malformed or unconvertible cut rejects the entire export.
 A partial cut list must never reach the shop floor as if it were complete.

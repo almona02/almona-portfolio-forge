@@ -1,0 +1,727 @@
+{
+  "ranAt": "2026-12-12T21:16:09.550Z",
+  "node": "v22.21.0",
+  "platform": "win32",
+  "budgetsPath": "docs/evidence/wave3/budgets.json",
+  "productPaths": [
+    {
+      "measured": {
+        "path": "bom_worker_pipeline",
+        "size": "small",
+        "samples": 7,
+        "failures": 0,
+        "failureRate": 0,
+        "p50LatencyMs": 0.9315999999962514,
+        "p95LatencyMs": 1.2505000000091968,
+        "p99LatencyMs": 1.2505000000091968,
+        "queueWaitP50Ms": 0,
+        "queueWaitP95Ms": 0,
+        "heapUsedMb": 787.9203948974609,
+        "rssMb": 1564.4921875,
+        "eventLoopDelayP99Ms": 0.000511
+      },
+      "comparisons": {
+        "p50LatencyMs": {
+          "measured": 0.9315999999962514,
+          "budget": 2500,
+          "pass": true
+        },
+        "p95LatencyMs": {
+          "measured": 1.2505000000091968,
+          "budget": 4000,
+          "pass": true
+        },
+        "p99LatencyMs": {
+          "measured": 1.2505000000091968,
+          "budget": 6000,
+          "pass": true
+        },
+        "heapUsedMb": {
+          "measured": 787.9203948974609,
+          "budget": 1400,
+          "pass": true
+        },
+        "rssMb": {
+          "measured": 1564.4921875,
+          "budget": 1800,
+          "pass": true
+        },
+        "eventLoopDelayP99Ms": {
+          "measured": 0.000511,
+          "budget": 100,
+          "pass": true
+        },
+        "queueWaitP95Ms": {
+          "measured": 0,
+          "budget": 50,
+          "pass": true
+        }
+      },
+      "pass": true,
+      "budget": {
+        "p50LatencyMs": 2500,
+        "p95LatencyMs": 4000,
+        "p99LatencyMs": 6000,
+        "heapUsedMb": 1400,
+        "rssMb": 1800,
+        "eventLoopDelayP99Ms": 100,
+        "queueWaitP95Ms": 50
+      },
+      "passWithFailures": true
+    },
+    {
+      "measured": {
+        "path": "bom_worker_pipeline",
+        "size": "medium",
+        "samples": 7,
+        "failures": 0,
+        "failureRate": 0,
+        "p50LatencyMs": 0.9424999999901047,
+        "p95LatencyMs": 1.1637999999948079,
+        "p99LatencyMs": 1.1637999999948079,
+        "queueWaitP50Ms": 0,
+        "queueWaitP95Ms": 0,
+        "heapUsedMb": 790.4790420532227,
+        "rssMb": 1564.90234375,
+        "eventLoopDelayP99Ms": 0.000511
+      },
+      "comparisons": {
+        "p50LatencyMs": {
+          "measured": 0.9424999999901047,
+          "budget": 3000,
+          "pass": true
+        },
+        "p95LatencyMs": {
+          "measured": 1.1637999999948079,
+          "budget": 5000,
+          "pass": true
+        },
+        "p99LatencyMs": {
+          "measured": 1.1637999999948079,
+          "budget": 7000,
+          "pass": true
+        },
+        "heapUsedMb": {
+          "measured": 790.4790420532227,
+          "budget": 1500,
+          "pass": true
+        },
+        "rssMb": {
+          "measured": 1564.90234375,
+          "budget": 1900,
+          "pass": true
+        },
+        "eventLoopDelayP99Ms": {
+          "measured": 0.000511,
+          "budget": 120,
+          "pass": true
+        },
+        "queueWaitP95Ms": {
+          "measured": 0,
+          "budget": 50,
+          "pass": true
+        }
+      },
+      "pass": true,
+      "budget": {
+        "p50LatencyMs": 3000,
+        "p95LatencyMs": 5000,
+        "p99LatencyMs": 7000,
+        "heapUsedMb": 1500,
+        "rssMb": 1900,
+        "eventLoopDelayP99Ms": 120,
+        "queueWaitP95Ms": 50
+      },
+      "passWithFailures": true
+    },
+    {
+      "measured": {
+        "path": "bom_worker_pipeline",
+        "size": "large",
+        "samples": 7,
+        "failures": 0,
+        "failureRate": 0,
+        "p50LatencyMs": 1.1596000000135973,
+        "p95LatencyMs": 1.2479999999923166,
+        "p99LatencyMs": 1.2479999999923166,
+        "queueWaitP50Ms": 0,
+        "queueWaitP95Ms": 0,
+        "heapUsedMb": 794.9108428955078,
+        "rssMb": 1565.2890625,
+        "eventLoopDelayP99Ms": 0.000511
+      },
+      "comparisons": {
+        "p50LatencyMs": {
+          "measured": 1.1596000000135973,
+          "budget": 4000,
+          "pass": true
+        },
+        "p95LatencyMs": {
+          "measured": 1.2479999999923166,
+          "budget": 7000,
+          "pass": true
+        },
+        "p99LatencyMs": {
+          "measured": 1.2479999999923166,
+          "budget": 10000,
+          "pass": true
+        },
+        "heapUsedMb": {
+          "measured": 794.9108428955078,
+          "budget": 1600,
+          "pass": true
+        },
+        "rssMb": {
+          "measured": 1565.2890625,
+          "budget": 2000,
+          "pass": true
+        },
+        "eventLoopDelayP99Ms": {
+          "measured": 0.000511,
+          "budget": 160,
+          "pass": true
+        },
+        "queueWaitP95Ms": {
+          "measured": 0,
+          "budget": 50,
+          "pass": true
+        }
+      },
+      "pass": true,
+      "budget": {
+        "p50LatencyMs": 4000,
+        "p95LatencyMs": 7000,
+        "p99LatencyMs": 10000,
+        "heapUsedMb": 1600,
+        "rssMb": 2000,
+        "eventLoopDelayP99Ms": 160,
+        "queueWaitP95Ms": 50
+      },
+      "passWithFailures": true
+    },
+    {
+      "measured": {
+        "path": "adaptive_solver",
+        "size": "small",
+        "samples": 7,
+        "failures": 0,
+        "failureRate": 0,
+        "p50LatencyMs": 0.12370000001101289,
+        "p95LatencyMs": 0.4860999999946216,
+        "p99LatencyMs": 0.4860999999946216,
+        "queueWaitP50Ms": 0,
+        "queueWaitP95Ms": 0,
+        "heapUsedMb": 795.4297180175781,
+        "rssMb": 1565.69921875,
+        "eventLoopDelayP99Ms": 0.000511
+      },
+      "comparisons": {
+        "p50LatencyMs": {
+          "measured": 0.12370000001101289,
+          "budget": 150,
+          "pass": true
+        },
+        "p95LatencyMs": {
+          "measured": 0.4860999999946216,
+          "budget": 400,
+          "pass": true
+        },
+        "p99LatencyMs": {
+          "measured": 0.4860999999946216,
+          "budget": 800,
+          "pass": true
+        },
+        "heapUsedMb": {
+          "measured": 795.4297180175781,
+          "budget": 1400,
+          "pass": true
+        },
+        "rssMb": {
+          "measured": 1565.69921875,
+          "budget": 1800,
+          "pass": true
+        },
+        "eventLoopDelayP99Ms": {
+          "measured": 0.000511,
+          "budget": 80,
+          "pass": true
+        },
+        "queueWaitP95Ms": {
+          "measured": 0,
+          "budget": 50,
+          "pass": true
+        }
+      },
+      "pass": true,
+      "budget": {
+        "p50LatencyMs": 150,
+        "p95LatencyMs": 400,
+        "p99LatencyMs": 800,
+        "heapUsedMb": 1400,
+        "rssMb": 1800,
+        "eventLoopDelayP99Ms": 80,
+        "queueWaitP95Ms": 50
+      },
+      "passWithFailures": true
+    },
+    {
+      "measured": {
+        "path": "adaptive_solver",
+        "size": "medium",
+        "samples": 7,
+        "failures": 0,
+        "failureRate": 0,
+        "p50LatencyMs": 0.19069999999192078,
+        "p95LatencyMs": 0.25210000001243316,
+        "p99LatencyMs": 0.25210000001243316,
+        "queueWaitP50Ms": 0,
+        "queueWaitP95Ms": 0,
+        "heapUsedMb": 796.9502639770508,
+        "rssMb": 1566.07421875,
+        "eventLoopDelayP99Ms": 0.000511
+      },
+      "comparisons": {
+        "p50LatencyMs": {
+          "measured": 0.19069999999192078,
+          "budget": 400,
+          "pass": true
+        },
+        "p95LatencyMs": {
+          "measured": 0.25210000001243316,
+          "budget": 1000,
+          "pass": true
+        },
+        "p99LatencyMs": {
+          "measured": 0.25210000001243316,
+          "budget": 2000,
+          "pass": true
+        },
+        "heapUsedMb": {
+          "measured": 796.9502639770508,
+          "budget": 1500,
+          "pass": true
+        },
+        "rssMb": {
+          "measured": 1566.07421875,
+          "budget": 1900,
+          "pass": true
+        },
+        "eventLoopDelayP99Ms": {
+          "measured": 0.000511,
+          "budget": 120,
+          "pass": true
+        },
+        "queueWaitP95Ms": {
+          "measured": 0,
+          "budget": 50,
+          "pass": true
+        }
+      },
+      "pass": true,
+      "budget": {
+        "p50LatencyMs": 400,
+        "p95LatencyMs": 1000,
+        "p99LatencyMs": 2000,
+        "heapUsedMb": 1500,
+        "rssMb": 1900,
+        "eventLoopDelayP99Ms": 120,
+        "queueWaitP95Ms": 50
+      },
+      "passWithFailures": true
+    },
+    {
+      "measured": {
+        "path": "adaptive_solver",
+        "size": "large",
+        "samples": 7,
+        "failures": 0,
+        "failureRate": 0,
+        "p50LatencyMs": 16.238799999991897,
+        "p95LatencyMs": 20.592499999998836,
+        "p99LatencyMs": 20.592499999998836,
+        "queueWaitP50Ms": 0,
+        "queueWaitP95Ms": 0,
+        "heapUsedMb": 810.2878723144531,
+        "rssMb": 1567.9296875,
+        "eventLoopDelayP99Ms": 0.000511
+      },
+      "comparisons": {
+        "p50LatencyMs": {
+          "measured": 16.238799999991897,
+          "budget": 1500,
+          "pass": true
+        },
+        "p95LatencyMs": {
+          "measured": 20.592499999998836,
+          "budget": 3500,
+          "pass": true
+        },
+        "p99LatencyMs": {
+          "measured": 20.592499999998836,
+          "budget": 6000,
+          "pass": true
+        },
+        "heapUsedMb": {
+          "measured": 810.2878723144531,
+          "budget": 1600,
+          "pass": true
+        },
+        "rssMb": {
+          "measured": 1567.9296875,
+          "budget": 2100,
+          "pass": true
+        },
+        "eventLoopDelayP99Ms": {
+          "measured": 0.000511,
+          "budget": 200,
+          "pass": true
+        },
+        "queueWaitP95Ms": {
+          "measured": 0,
+          "budget": 120,
+          "pass": true
+        }
+      },
+      "pass": true,
+      "budget": {
+        "p50LatencyMs": 1500,
+        "p95LatencyMs": 3500,
+        "p99LatencyMs": 6000,
+        "heapUsedMb": 1600,
+        "rssMb": 2100,
+        "eventLoopDelayP99Ms": 200,
+        "queueWaitP95Ms": 120
+      },
+      "passWithFailures": true
+    },
+    {
+      "measured": {
+        "path": "commercial_quote_pdf",
+        "size": "small",
+        "samples": 7,
+        "failures": 0,
+        "failureRate": 0,
+        "p50LatencyMs": 4.104300000006333,
+        "p95LatencyMs": 7.345400000005611,
+        "p99LatencyMs": 7.345400000005611,
+        "queueWaitP50Ms": 0,
+        "queueWaitP95Ms": 0,
+        "heapUsedMb": 872.7224273681641,
+        "rssMb": 1587.67578125,
+        "eventLoopDelayP99Ms": 0.000511
+      },
+      "comparisons": {
+        "p50LatencyMs": {
+          "measured": 4.104300000006333,
+          "budget": 200,
+          "pass": true
+        },
+        "p95LatencyMs": {
+          "measured": 7.345400000005611,
+          "budget": 500,
+          "pass": true
+        },
+        "p99LatencyMs": {
+          "measured": 7.345400000005611,
+          "budget": 900,
+          "pass": true
+        },
+        "heapUsedMb": {
+          "measured": 872.7224273681641,
+          "budget": 1550,
+          "pass": true
+        },
+        "rssMb": {
+          "measured": 1587.67578125,
+          "budget": 1800,
+          "pass": true
+        },
+        "eventLoopDelayP99Ms": {
+          "measured": 0.000511,
+          "budget": 80,
+          "pass": true
+        },
+        "queueWaitP95Ms": {
+          "measured": 0,
+          "budget": 50,
+          "pass": true
+        }
+      },
+      "pass": true,
+      "budget": {
+        "p50LatencyMs": 200,
+        "p95LatencyMs": 500,
+        "p99LatencyMs": 900,
+        "heapUsedMb": 1550,
+        "rssMb": 1800,
+        "eventLoopDelayP99Ms": 80,
+        "queueWaitP95Ms": 50
+      },
+      "passWithFailures": true
+    },
+    {
+      "measured": {
+        "path": "commercial_quote_pdf",
+        "size": "medium",
+        "samples": 7,
+        "failures": 0,
+        "failureRate": 0,
+        "p50LatencyMs": 6.017500000001746,
+        "p95LatencyMs": 15.143899999995483,
+        "p99LatencyMs": 15.143899999995483,
+        "queueWaitP50Ms": 0,
+        "queueWaitP95Ms": 0,
+        "heapUsedMb": 876.8261871337891,
+        "rssMb": 1587.9609375,
+        "eventLoopDelayP99Ms": 0.000511
+      },
+      "comparisons": {
+        "p50LatencyMs": {
+          "measured": 6.017500000001746,
+          "budget": 250,
+          "pass": true
+        },
+        "p95LatencyMs": {
+          "measured": 15.143899999995483,
+          "budget": 600,
+          "pass": true
+        },
+        "p99LatencyMs": {
+          "measured": 15.143899999995483,
+          "budget": 1000,
+          "pass": true
+        },
+        "heapUsedMb": {
+          "measured": 876.8261871337891,
+          "budget": 1550,
+          "pass": true
+        },
+        "rssMb": {
+          "measured": 1587.9609375,
+          "budget": 1800,
+          "pass": true
+        },
+        "eventLoopDelayP99Ms": {
+          "measured": 0.000511,
+          "budget": 100,
+          "pass": true
+        },
+        "queueWaitP95Ms": {
+          "measured": 0,
+          "budget": 50,
+          "pass": true
+        }
+      },
+      "pass": true,
+      "budget": {
+        "p50LatencyMs": 250,
+        "p95LatencyMs": 600,
+        "p99LatencyMs": 1000,
+        "heapUsedMb": 1550,
+        "rssMb": 1800,
+        "eventLoopDelayP99Ms": 100,
+        "queueWaitP95Ms": 50
+      },
+      "passWithFailures": true
+    },
+    {
+      "measured": {
+        "path": "commercial_quote_pdf",
+        "size": "large",
+        "samples": 7,
+        "failures": 0,
+        "failureRate": 0,
+        "p50LatencyMs": 18.17359999999462,
+        "p95LatencyMs": 21.45799999999872,
+        "p99LatencyMs": 21.45799999999872,
+        "queueWaitP50Ms": 0,
+        "queueWaitP95Ms": 0,
+        "heapUsedMb": 874.5710525512695,
+        "rssMb": 1584.53125,
+        "eventLoopDelayP99Ms": 0.000511
+      },
+      "comparisons": {
+        "p50LatencyMs": {
+          "measured": 18.17359999999462,
+          "budget": 400,
+          "pass": true
+        },
+        "p95LatencyMs": {
+          "measured": 21.45799999999872,
+          "budget": 900,
+          "pass": true
+        },
+        "p99LatencyMs": {
+          "measured": 21.45799999999872,
+          "budget": 1500,
+          "pass": true
+        },
+        "heapUsedMb": {
+          "measured": 874.5710525512695,
+          "budget": 1600,
+          "pass": true
+        },
+        "rssMb": {
+          "measured": 1584.53125,
+          "budget": 1900,
+          "pass": true
+        },
+        "eventLoopDelayP99Ms": {
+          "measured": 0.000511,
+          "budget": 120,
+          "pass": true
+        },
+        "queueWaitP95Ms": {
+          "measured": 0,
+          "budget": 50,
+          "pass": true
+        }
+      },
+      "pass": true,
+      "budget": {
+        "p50LatencyMs": 400,
+        "p95LatencyMs": 900,
+        "p99LatencyMs": 1500,
+        "heapUsedMb": 1600,
+        "rssMb": 1900,
+        "eventLoopDelayP99Ms": 120,
+        "queueWaitP95Ms": 50
+      },
+      "passWithFailures": true
+    }
+  ],
+  "saturation": {
+    "path": "adaptive_solver",
+    "size": "large",
+    "steps": [
+      {
+        "measured": {
+          "workshops": 1,
+          "concurrencyPerWorkshop": 2,
+          "jobs": 6,
+          "failures": 0,
+          "failureRate": 0,
+          "p50LatencyMs": 27.81479999999283,
+          "p95LatencyMs": 30.69310000000405,
+          "p99LatencyMs": 30.69310000000405,
+          "queueWaitP95Ms": 58,
+          "heapUsedMb": 890.3115310668945,
+          "rssMb": 1585.046875,
+          "eventLoopDelayP99Ms": 0.000511
+        },
+        "comparisons": {
+          "p50LatencyMs": {
+            "measured": 27.81479999999283,
+            "budget": 1500,
+            "pass": true
+          },
+          "p95LatencyMs": {
+            "measured": 30.69310000000405,
+            "budget": 3500,
+            "pass": true
+          },
+          "p99LatencyMs": {
+            "measured": 30.69310000000405,
+            "budget": 6000,
+            "pass": true
+          },
+          "heapUsedMb": {
+            "measured": 890.3115310668945,
+            "budget": 1600,
+            "pass": true
+          },
+          "rssMb": {
+            "measured": 1585.046875,
+            "budget": 2100,
+            "pass": true
+          },
+          "eventLoopDelayP99Ms": {
+            "measured": 0.000511,
+            "budget": 200,
+            "pass": true
+          },
+          "queueWaitP95Ms": {
+            "measured": 58,
+            "budget": 120,
+            "pass": true
+          }
+        },
+        "pass": true
+      },
+      {
+        "measured": {
+          "workshops": 2,
+          "concurrencyPerWorkshop": 2,
+          "jobs": 12,
+          "failures": 0,
+          "failureRate": 0,
+          "p50LatencyMs": 27.11229999999341,
+          "p95LatencyMs": 28.708299999998417,
+          "p99LatencyMs": 28.708299999998417,
+          "queueWaitP95Ms": 137,
+          "heapUsedMb": 901.2168197631836,
+          "rssMb": 1585.5859375,
+          "eventLoopDelayP99Ms": 0.000511
+        },
+        "comparisons": {
+          "p50LatencyMs": {
+            "measured": 27.11229999999341,
+            "budget": 1500,
+            "pass": true
+          },
+          "p95LatencyMs": {
+            "measured": 28.708299999998417,
+            "budget": 3500,
+            "pass": true
+          },
+          "p99LatencyMs": {
+            "measured": 28.708299999998417,
+            "budget": 6000,
+            "pass": true
+          },
+          "heapUsedMb": {
+            "measured": 901.2168197631836,
+            "budget": 1600,
+            "pass": true
+          },
+          "rssMb": {
+            "measured": 1585.5859375,
+            "budget": 2100,
+            "pass": true
+          },
+          "eventLoopDelayP99Ms": {
+            "measured": 0.000511,
+            "budget": 200,
+            "pass": true
+          },
+          "queueWaitP95Ms": {
+            "measured": 137,
+            "budget": 120,
+            "pass": false
+          }
+        },
+        "pass": false
+      }
+    ],
+    "firstBreach": {
+      "workshops": 2,
+      "concurrencyPerWorkshop": 2,
+      "metric": "queueWaitP95Ms",
+      "measured": 137,
+      "budget": 120
+    },
+    "saturated": true
+  },
+  "shiftStability": {
+    "path": "adaptive_solver",
+    "size": "small",
+    "iterations": 60,
+    "heapStartMb": 901.2393493652344,
+    "heapEndMb": 903.5012130737305,
+    "heapGrowthMb": 2.2618637084960938,
+    "budgetMaxHeapGrowthMb": 200,
+    "pass": true
+  },
+  "allPass": true,
+  "disclaimer": "Product-path measurements (BOM worker pipeline, AdaptiveSolver, CommercialPDF). Not manufacturing-ready; not a claimed product speedup."
+}

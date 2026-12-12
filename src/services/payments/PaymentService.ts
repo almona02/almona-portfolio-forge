@@ -122,16 +122,23 @@ export class PaymentService {
     }
   }
 
+  /**
+   * FP-029 W2-C: idempotencyKey is required (caller-held). Never invent a random
+   * key per attempt — retries must reuse the same key to avoid double payment.
+   */
   static async createManualPayment(
     invoiceId: string | null,
     amount: number,
     currency: string = 'USD',
     method: Payment['method'] = 'cash',
     notes?: string,
-    idempotencyKey: string = crypto.randomUUID(),
+    idempotencyKey?: string,
   ): Promise<string> {
     try {
       if (!invoiceId) throw new Error('A persisted invoice is required for a manual payment.');
+      if (!idempotencyKey || !String(idempotencyKey).trim()) {
+        throw new Error('idempotencyKey is required for manual payments (W2-C).');
+      }
       const rpc = supabase as unknown as {
         rpc(name: string, args: Record<string, unknown>): PromiseLike<{
           data: unknown; error: { message: string } | null;

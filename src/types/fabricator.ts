@@ -1165,7 +1165,10 @@ export interface FabricationData {
   metadata: {
     generationTimestamp: string;
     patternUsed: string;
-    accuracyScore: number;   // 99.8% guaranteed
+    /** Configured fabrication target — NOT measured accuracy (FP-029 W1-B). */
+    configuredTargetAccuracy: number;
+    /** @deprecated Alias of configuredTargetAccuracy — never treat as measured. */
+    accuracyScore?: number;
     crossCheckStatus: 'passed' | 'warnings' | 'failed';
     checksum: string;       // SHA-256 for data integrity
     version: string;        // "dual-output-v1.0"

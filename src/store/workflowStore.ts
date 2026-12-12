@@ -35,6 +35,14 @@ export interface WorkflowQuote {
   projectTitle?: string;
   createdAt?: string;
   validUntil?: string;
+  /** FP-029 W1-B provenance */
+  sourceBomHash?: string;
+  sourceOptimizationHash?: string;
+  catalogueVersion?: string;
+  ruleVersion?: string;
+  priceRevision?: number;
+  priceAsOf?: string;
+  moneyRounding?: { policy: 'half-away-from-zero'; decimals: number };
 }
 
 export interface CutSheetItem {

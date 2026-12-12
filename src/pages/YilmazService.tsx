@@ -18,7 +18,7 @@ const YilmazService = () => {
           <div className="max-w-3xl mx-auto text-center mb-12">
             <h1 className="typography-h1 mb-4">Yilmaz Service Center Egypt</h1>
             <p className="text-xl text-muted-foreground dark:text-muted-foreground">
-              Keep your production running smoothly with our certified technical support and maintenance services.
+              Keep your production running smoothly with our trained technical support and maintenance services.
             </p>
           </div>
 

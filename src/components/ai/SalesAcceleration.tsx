@@ -143,7 +143,7 @@ const mockLeads: Lead[] = [
     engagementScore: 68,
     lastActivity: '2024-03-08T10:15:00Z',
     aiRecommendations: [
-      'Emphasize ROI and cost savings',
+      'Emphasize measurable cost outcomes (no unverified ROI %)',
       'Provide Spanish-language materials',
       'Offer flexible payment terms',
       'Share similar Spanish customer success stories'
@@ -250,7 +250,7 @@ export const SalesAcceleration: React.FC = () => {
         risks: ['Brand recognition', 'Established relationships']
       },
       customization: `Tailored for ${lead.industry} with German compliance standards`,
-      roi: '280% ROI within 18 months',
+      roi: 'ROI not published without workshop-measured evidence',
       timeline: '8-10 weeks delivery and installation',
       generatedAt: new Date().toISOString(),
       status: 'draft'

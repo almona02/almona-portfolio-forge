@@ -1,4 +1,4 @@
-﻿// IoT Sensor Integration Framework for Industry 4.0
+﻿// IoT Sensor Integration Framework for workshop connectivity
 // Handles real-time sensor data collection, processing, and analytics
 
 import { supabase } from '@/lib/supabase';

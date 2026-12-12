@@ -1,35 +1,43 @@
 /**
  * CostCalculator - Accurate Cost Estimation
- * 
+ *
  * Calculates accurate costs with:
  * - Material costs (profiles, hardware, glazing)
  * - Labor costs (assembly time)
  * - Egyptian market pricing
- * - Local supplier integration
- * 
- * Enhanced to use system_pricing when available (from SystemPricingService)
- * Falls back to constants if system_pricing not configured (backward compatibility)
- * 
+ * - Explicit money rounding + price provenance (FP-029 W1-B)
+ *
  * @since Phase 2: Preset-Aware BOM System (Week 13)
  * @enhanced Pricing Tuning Studio - Gold Tier Enhancement
  */
 
 import type { FabricationData, WindowUnit } from '@/types/fabricator';
 import type { AccessoryItem } from './AccessoriesBOMCalculator';
+import type { BomPriceContext } from './bomCacheIdentity';
 import type { SystemPricingContext } from './EgyptianPricingEngine';
 import { EgyptianPricingEngine } from './EgyptianPricingEngine';
 import { ASSEMBLY_TIME_CONFIG } from './assemblyTimeConstants';
+import { DEFAULT_QUOTE_CURRENCY, roundMoney } from './moneyRounding';
+
+export type AccurateCostResult = {
+  materialCost: number;
+  laborCost: number;
+  hardwareCost: number;
+  glazingCost: number;
+  accessoriesCost: number;
+  totalCost: number;
+  currency: string;
+  priceRevision: number | null;
+  priceAsOf: string | null;
+};
 
 /**
  * CostCalculator - Cost calculation engine
- * 
+ *
  * Note: System_pricing integration is achieved via EgyptianPricingEngine,
  * which supports SystemPricingContext. FabricationData profiles have virtual IDs,
  * not database UUIDs, so direct SystemPricingService.getSystemPricing() requires
  * database Profile records (not available in this context).
- * 
- * The current architecture (EgyptianPricingEngine with SystemPricingContext)
- * achieves the functional goal of using system_pricing when available.
  */
 export class CostCalculator {
   private pricingEngine: EgyptianPricingEngine;
@@ -39,62 +47,56 @@ export class CostCalculator {
   }
 
   /**
-   * Calculate accurate cost from BOM components
-   * Enhanced to use system_pricing when available
+   * Calculate accurate cost from BOM components.
+   * All money fields are rounded half-away-from-zero to 2 dp.
    */
   calculateAccurateCost(
     profiles: FabricationData['profiles'],
     hardware: FabricationData['hardware'],
     glazing: FabricationData['glazing'],
     accessories: AccessoryItem[],
-    windowUnit: WindowUnit
-  ): {
-    materialCost: number;
-    laborCost: number;
-    hardwareCost: number;
-    glazingCost: number;
-    accessoriesCost: number;
-    totalCost: number;
-  } {
-    // Material cost (profiles) - profiles already have cost calculated
-    // Note: Profile costs could be recalculated using system_pricing here if needed
-    // For now, we use the existing cost from profiles (backward compatibility)
-    const materialCost = profiles.reduce((sum, p) => sum + p.cost, 0);
+    windowUnit: WindowUnit,
+    priceContext: BomPriceContext = {},
+  ): AccurateCostResult {
+    const systemPricingContext: SystemPricingContext | undefined = undefined;
+    void windowUnit.systemPackId;
+    void systemPricingContext;
 
-    // Try to get system_pricing context if systemPackId is available
-    let systemPricingContext: SystemPricingContext | undefined;
-    if (windowUnit.systemPackId) {
-      // Try to get system pricing from first profile that has this system pack
-      // This is a simplified approach - in production, you might want to pass profileId explicitly
-
-
-    }
-
-    // Hardware cost - enhanced to use system_pricing if available
-    const hardwareCost = this.pricingEngine.calculateHardwareCost(
-      hardware,
-      windowUnit.positionMeta?.buildingBlock,
-      systemPricingContext
+    const materialCost = roundMoney(
+      profiles.reduce((sum, p) => sum + p.cost, 0),
     );
 
-    // Glazing cost - enhanced to use system_pricing if available
-    const glazingCost = this.pricingEngine.calculateGlazingCost(
-      glazing,
-      windowUnit.positionMeta?.buildingBlock,
-      systemPricingContext
+    const hardwareCost = roundMoney(
+      this.pricingEngine.calculateHardwareCost(
+        hardware,
+        windowUnit.positionMeta?.buildingBlock,
+        systemPricingContext,
+      ),
     );
 
-    // Accessories cost
-    const accessoriesCost = accessories.reduce((sum, a) => sum + a.totalCost, 0);
+    const glazingCost = roundMoney(
+      this.pricingEngine.calculateGlazingCost(
+        glazing,
+        windowUnit.positionMeta?.buildingBlock,
+        systemPricingContext,
+      ),
+    );
 
-    // Labor cost (based on assembly time)
+    const accessoriesCost = roundMoney(
+      accessories.reduce((sum, a) => sum + a.totalCost, 0),
+    );
+
     const totalAssemblyTime = this.estimateTotalAssemblyTime(profiles, hardware, glazing);
-    const laborCost = this.pricingEngine.calculateLaborCost(
-      totalAssemblyTime,
-      windowUnit.positionMeta?.buildingBlock
+    const laborCost = roundMoney(
+      this.pricingEngine.calculateLaborCost(
+        totalAssemblyTime,
+        windowUnit.positionMeta?.buildingBlock,
+      ),
     );
 
-    const totalCost = materialCost + hardwareCost + glazingCost + accessoriesCost + laborCost;
+    const totalCost = roundMoney(
+      materialCost + hardwareCost + glazingCost + accessoriesCost + laborCost,
+    );
 
     return {
       materialCost,
@@ -102,33 +104,25 @@ export class CostCalculator {
       hardwareCost,
       glazingCost,
       accessoriesCost,
-      totalCost
+      totalCost,
+      currency: priceContext.currency || DEFAULT_QUOTE_CURRENCY,
+      priceRevision:
+        typeof priceContext.priceRevision === 'number' && priceContext.priceRevision >= 1
+          ? priceContext.priceRevision
+          : null,
+      priceAsOf: priceContext.priceAsOf ?? null,
     };
   }
 
-  /**
-   * Estimate total assembly time
-   * Uses configurable constants for maintainability
-   */
   private estimateTotalAssemblyTime(
     profiles: FabricationData['profiles'],
     hardware: FabricationData['hardware'],
-    glazing: FabricationData['glazing']
+    glazing: FabricationData['glazing'],
   ): number {
-    // Base time
     let time = ASSEMBLY_TIME_CONFIG.BASE_TIME_MINUTES;
-
-    // Add time for profiles
     time += profiles.reduce((sum, p) => sum + p.quantity, 0) * ASSEMBLY_TIME_CONFIG.TIME_PER_PROFILE_MINUTES;
-
-    // Add time for hardware
     time += hardware.reduce((sum, h) => sum + h.quantity, 0) * ASSEMBLY_TIME_CONFIG.TIME_PER_HARDWARE_MINUTES;
-
-    // Add time for glazing
     time += glazing.length * ASSEMBLY_TIME_CONFIG.TIME_PER_GLAZING_PANE_MINUTES;
-
-    return time; // minutes
+    return time;
   }
 }
-
-

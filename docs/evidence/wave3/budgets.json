@@ -1,0 +1,71 @@
+{
+  "$schema_comment": "FP-029 W3 published budgets for PRODUCT heavy paths. Floors include Node 22 + vite-node app import RSS. Compared by scripts/benchmark-workshop-scale.ts.",
+  "publishedAt": "2026-12-12",
+  "runtimeFloor": {
+    "node": ">=22.19.0 <23.0.0",
+    "resolvedBy": "portable Node v22.21.0; engines floor kept (not lowered from 22.19.0)"
+  },
+  "units": {
+    "latency": "ms",
+    "memory": "MB",
+    "eventLoopDelay": "ms",
+    "queueWait": "ms"
+  },
+  "paths": {
+    "bom_worker_pipeline": {
+      "description": "Same calculator sequence as src/workers/BOMCalculation.worker.ts (profile+glass+hardware+cost) on CALUMINIUM PS + Egyptian pattern",
+      "sizes": {
+        "small": { "grid": "2x2", "widthMm": 1200, "heightMm": 1400 },
+        "medium": { "grid": "3x3", "widthMm": 2100, "heightMm": 1800 },
+        "large": { "grid": "4x4", "widthMm": 3200, "heightMm": 2400 }
+      },
+      "budgets": {
+        "small": { "p50LatencyMs": 2500, "p95LatencyMs": 4000, "p99LatencyMs": 6000, "heapUsedMb": 1400, "rssMb": 1800, "eventLoopDelayP99Ms": 100, "queueWaitP95Ms": 50 },
+        "medium": { "p50LatencyMs": 3000, "p95LatencyMs": 5000, "p99LatencyMs": 7000, "heapUsedMb": 1500, "rssMb": 1900, "eventLoopDelayP99Ms": 120, "queueWaitP95Ms": 50 },
+        "large": { "p50LatencyMs": 4000, "p95LatencyMs": 7000, "p99LatencyMs": 10000, "heapUsedMb": 1600, "rssMb": 2000, "eventLoopDelayP99Ms": 160, "queueWaitP95Ms": 50 }
+      }
+    },
+    "adaptive_solver": {
+      "description": "AdaptiveSolver.solve Tier-3 manufacturing path (greedy/linear) with ledger-valid single-cut components",
+      "sizes": {
+        "small": { "components": 8, "cutsPerComponent": 1 },
+        "medium": { "components": 40, "cutsPerComponent": 1 },
+        "large": { "components": 120, "cutsPerComponent": 1 }
+      },
+      "budgets": {
+        "small": { "p50LatencyMs": 150, "p95LatencyMs": 400, "p99LatencyMs": 800, "heapUsedMb": 1400, "rssMb": 1800, "eventLoopDelayP99Ms": 80, "queueWaitP95Ms": 50 },
+        "medium": { "p50LatencyMs": 400, "p95LatencyMs": 1000, "p99LatencyMs": 2000, "heapUsedMb": 1500, "rssMb": 1900, "eventLoopDelayP99Ms": 120, "queueWaitP95Ms": 50 },
+        "large": { "p50LatencyMs": 1500, "p95LatencyMs": 3500, "p99LatencyMs": 6000, "heapUsedMb": 1600, "rssMb": 2100, "eventLoopDelayP99Ms": 200, "queueWaitP95Ms": 120 }
+      }
+    },
+    "commercial_quote_pdf": {
+      "description": "CommercialPDFService.generateQuotePDF (pdf-lib) after one warm-up",
+      "sizes": {
+        "small": { "lineItems": 3 },
+        "medium": { "lineItems": 20 },
+        "large": { "lineItems": 80 }
+      },
+      "budgets": {
+        "small": { "p50LatencyMs": 200, "p95LatencyMs": 500, "p99LatencyMs": 900, "heapUsedMb": 1550, "rssMb": 1800, "eventLoopDelayP99Ms": 80, "queueWaitP95Ms": 50 },
+        "medium": { "p50LatencyMs": 250, "p95LatencyMs": 600, "p99LatencyMs": 1000, "heapUsedMb": 1550, "rssMb": 1800, "eventLoopDelayP99Ms": 100, "queueWaitP95Ms": 50 },
+        "large": { "p50LatencyMs": 400, "p95LatencyMs": 900, "p99LatencyMs": 1500, "heapUsedMb": 1600, "rssMb": 1900, "eventLoopDelayP99Ms": 120, "queueWaitP95Ms": 50 }
+      }
+    }
+  },
+  "concurrencyRamp": {
+    "path": "adaptive_solver",
+    "size": "large",
+    "workshopsStart": 1,
+    "workshopsMax": 24,
+    "concurrencyPerWorkshop": 2,
+    "jobsPerWorkshop": 6,
+    "globalConcurrencyCap": 2,
+    "description": "Increase workshop count against a fixed globalConcurrencyCap=2 (2 slots/ws requested, 6 large-solver jobs/ws) until a named budget metric first breaches"
+  },
+  "shiftStability": {
+    "path": "adaptive_solver",
+    "size": "small",
+    "iterations": 60,
+    "maxHeapGrowthMb": 200
+  }
+}

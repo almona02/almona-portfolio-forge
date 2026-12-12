@@ -365,7 +365,6 @@ const Products = function ProductsPage() {
     setIsTourPlaying(prev => !prev);
   }, []);
 
-  // Industry 4.0 Features - memoized to prevent recreation on every render
   const faqs = [
     { question: copy("How do I confirm a machine specification?"), answer: copy("Request the manufacturer documentation for the exact model and configuration. Connectivity, software and accessories vary by machine.") },
     { question: copy("What does a quotation include?"), answer: copy("Ask ALMONA to confirm price, taxes, delivery, installation, availability and payment terms in writing.") },
@@ -581,7 +580,7 @@ const Products = function ProductsPage() {
           </nav>
         </details>
 
-        {/* Industry 4.0 Technology Showcase */}
+        {/* Machine requirements discussion */}
         <div
           className="bg-gradient-to-r from-background/50 to-card/50 border border-border/50 rounded-lg p-8 mb-12 fade-in-up"
           style={{ animationDelay: '0.5s' }}

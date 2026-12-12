@@ -54,8 +54,17 @@ export const StudioIntegrationsPage: React.FC = () => {
     },
     {
       domain: 'Invoice',
+      record: 'Native',
+      note: t(
+        'industrial.erp.invoice_native',
+        'Pose commercial invoice path (native Studio) — ERP sync scaffold pending acceptance',
+      ),
+      href: fabricatorRoutes.studioOrders(),
+    },
+    {
+      domain: 'External ERP (SAP/Odoo)',
       record: 'Not recorded',
-      note: NOT_RECORDED,
+      note: `${NOT_RECORDED} — uncontracted; G17 external integration BLOCKED on a real customer`,
     },
     {
       domain: 'Service',

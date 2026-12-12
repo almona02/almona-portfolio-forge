@@ -676,7 +676,7 @@ const YilmazExportPage: React.FC = () => {
                     Every G-code program is checksummed and traceable.
                   </p>
                   <p>
-                    Accuracy framework: <strong>99.8%</strong>
+                    Accuracy framework: <strong>operator-measured (no published % claim)</strong>
                   </p>
                   <p className="font-arabic" dir="rtl">
                     جميع الصادرات تخضع للحتمية المحمية من المستوى الثالث. كل برنامج G-code يتم التحقق منه وتتبعه.

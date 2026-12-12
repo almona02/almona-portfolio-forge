@@ -51,8 +51,8 @@ import {
     assessPhysicsAuthority,
     engineeringBayAssumptionInputs,
 } from '@/lib/fabricator/engineering/physicsAuthorityStatus';
+import { buildEngineeringDepthReport } from '@/lib/fabricator/engineering/engineeringDepthChecks';
 import { StructuralValidator } from '@/lib/physics/StructuralValidator';
-import { ThermalEngine } from '@/lib/physics/ThermalEngine';
 import { useWorkflowStore } from '@/store/workflowStore';
 import { PoseQuickEditModal } from './PoseQuickEditModal';
 import { SmartDrawCanvas } from './SmartDrawCanvas';
@@ -217,7 +217,7 @@ export const EngineeringBay: React.FC<EngineeringBayProps> = ({
         }
 
         const physics = representativeProfile?.physics;
-        const authority = assessPhysicsAuthority(
+        const baseAuthority = assessPhysicsAuthority(
             engineeringBayAssumptionInputs({
                 activeSystemPackId,
                 hasProfilePhysics: Boolean(physics?.ix),
@@ -226,42 +226,60 @@ export const EngineeringBay: React.FC<EngineeringBayProps> = ({
         );
 
         if (!physics) {
-            return { structResult: null, uw: null, physics: null, authority };
+            return { structResult: null, uw: null, physics: null, authority: baseAuthority, depth: null };
         }
 
-        // 1. Structural estimate (Wind Load) — hardcoded defaults are not approved authority
+        // W1-D: require finite positive project dimensions — no silent 1000/2000 fallbacks.
+        const widthMm = Number(project?.overallWidth);
+        const heightMm = Number(project?.overallHeight);
+        if (!Number.isFinite(widthMm) || widthMm <= 0 || !Number.isFinite(heightMm) || heightMm <= 0) {
+            return { structResult: null, uw: null, physics, authority: baseAuthority, depth: null };
+        }
+
+        // 1. Structural estimate (Wind Load) — loads are still assumptions until approved
         const windParams = {
             windPressure: 1200, // Pa (assumption — not project-approved)
-            mullionSpacing: project?.overallWidth ? project.overallWidth / 2 : 1000,
-            mullionHeight: project?.overallHeight || 2000,
+            mullionSpacing: widthMm / 2,
+            mullionHeight: heightMm,
             maxDeflectionRatio: 200, // L/200 (assumption)
             elasticModulus: 70000, // Aluminum (assumption)
         };
 
         const structResult = StructuralValidator.validateProfile(physics.ix, windParams);
 
-        // 2. Thermal estimate (Uw) — areas/Ug/Psi are assumptions until approved inputs exist
-        const thermalParams = {
-            Ag: 2.5,
-            Af: 0.8,
-            Ug: 1.1,
-            Uf: physics.uf || 2.4,
-            Lg: 6.0,
-            Psi: 0.04,
-        };
-        const uw = ThermalEngine.calculateUw(thermalParams);
+        // 2. W4-A thermal + plausibility + acoustic (evidence-backed gates)
+        const faceWidthMm =
+            typeof physics.faceWidth === 'number' && Number.isFinite(physics.faceWidth) && physics.faceWidth > 0
+                ? physics.faceWidth
+                : 50;
+        const uf =
+            typeof physics.uf === 'number' && Number.isFinite(physics.uf) && physics.uf > 0
+                ? physics.uf
+                : 2.4;
+        const depth = buildEngineeringDepthReport({
+            widthMm,
+            heightMm,
+            frameFaceWidthMm: faceWidthMm,
+            activeSystemPackId,
+            hasProfilePhysics: true,
+            profileUf: uf,
+            // No assumed acoustic fixture — unavailable until supplier test evidence
+            approvedAcoustic: null,
+        });
+        const authority = assessPhysicsAuthority(
+            engineeringBayAssumptionInputs({
+                activeSystemPackId,
+                hasProfilePhysics: true,
+            }),
+            { isSafe: structResult.isSafe },
+        );
 
         return {
             structResult,
-            uw,
+            uw: depth.thermal.uw,
             physics,
-            authority: assessPhysicsAuthority(
-                engineeringBayAssumptionInputs({
-                    activeSystemPackId,
-                    hasProfilePhysics: true,
-                }),
-                { isSafe: structResult.isSafe }
-            ),
+            authority,
+            depth,
         };
     }, [activeSystemPackId, project, systemPacks]);
 
@@ -1162,8 +1180,8 @@ export const EngineeringBay: React.FC<EngineeringBayProps> = ({
                                             </div>
                                         </div>
 
-                                        {/* 2. Thermal Physics */}
-                                        <div className="space-y-3 bg-background/40 p-3 rounded-lg border border-border">
+                                        {/* 2. Thermal Physics (W4-A G8 summary) */}
+                                        <div className="space-y-3 bg-background/40 p-3 rounded-lg border border-border" data-testid="thermal-summary">
                                             <div className="flex justify-between items-center text-sm">
                                                 <div className="flex items-center gap-2">
                                                     <Box className="h-4 w-4 text-info" />
@@ -1182,17 +1200,49 @@ export const EngineeringBay: React.FC<EngineeringBayProps> = ({
                                             <div className="grid grid-cols-3 gap-2">
                                                 <div className="bg-background/80 p-1.5 rounded border border-border text-center">
                                                     <span className="text-[9px] text-muted-foreground block">Uf (Frame)</span>
-                                                    <span className="text-[11px] text-foreground font-mono">{physicsResults?.physics?.uf || '---'}</span>
+                                                    <span className="text-[11px] text-foreground font-mono">
+                                                        {physicsResults?.depth?.thermal.params?.Uf ?? physicsResults?.physics?.uf ?? '---'}
+                                                    </span>
                                                 </div>
                                                 <div className="bg-background/80 p-1.5 rounded border border-border text-center">
-                                                    <span className="text-[9px] text-muted-foreground block">Ug (Glass, assumed)</span>
-                                                    <span className="text-[11px] text-foreground font-mono">1.10</span>
+                                                    <span className="text-[9px] text-muted-foreground block">
+                                                        Ug (Glass, {physicsResults?.depth?.thermal.ugSource ?? 'assumed'})
+                                                    </span>
+                                                    <span className="text-[11px] text-foreground font-mono">
+                                                        {physicsResults?.depth?.thermal.params?.Ug?.toFixed(2) ?? '1.10'}
+                                                    </span>
                                                 </div>
                                                 <div className="bg-background/80 p-1.5 rounded border border-border text-center">
-                                                    <span className="text-[9px] text-muted-foreground block">Ψ (Edge, assumed)</span>
-                                                    <span className="text-[11px] text-foreground font-mono">0.04</span>
+                                                    <span className="text-[9px] text-muted-foreground block">
+                                                        Ψ (Edge, {physicsResults?.depth?.thermal.psiSource ?? 'assumed'})
+                                                    </span>
+                                                    <span className="text-[11px] text-foreground font-mono">
+                                                        {physicsResults?.depth?.thermal.params?.Psi?.toFixed(2) ?? '0.04'}
+                                                    </span>
                                                 </div>
                                             </div>
+                                            <div className="text-[10px] text-muted-foreground" data-testid="acoustic-summary">
+                                                Acoustic Rw:{' '}
+                                                {physicsResults?.depth?.acoustic.status === 'evidence_backed'
+                                                    ? `${physicsResults.depth.acoustic.rwDb} dB`
+                                                    : 'unavailable (no dated fixture)'}
+                                            </div>
+                                            {(physicsResults?.depth?.plausibility?.length ?? 0) > 0 && (
+                                                <ul className="text-[10px] space-y-0.5" data-testid="plausibility-findings">
+                                                    {physicsResults?.depth?.plausibility.map((f) => (
+                                                        <li
+                                                            key={f.code}
+                                                            className={
+                                                                f.severity === 'error'
+                                                                    ? 'text-destructive'
+                                                                    : 'text-amber-600'
+                                                            }
+                                                        >
+                                                            [{f.severity}] {f.message}
+                                                        </li>
+                                                    ))}
+                                                </ul>
+                                            )}
                                         </div>
 
                                         {/* 3. Cross Sections */}
