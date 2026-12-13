@@ -32,5 +32,5 @@ jobs:
           SUPABASE_ANON_KEY: ${{ secrets.STAGING_SUPABASE_ANON_KEY }}
           RLS_USER_A_JWT: ${{ secrets.RLS_USER_A_JWT }}
           RLS_USER_B_JWT: ${{ secrets.RLS_USER_B_JWT }}
-        run: python -m pytest tests/test_rls_two_account_isolation.py -q --override-ini="addopts="
+        run: python -m pytest tests/test_rls_two_account_isolation.py -q --noconftest --override-ini="addopts="
         # Missing secrets fail the test as BLOCKED; do not skip.
