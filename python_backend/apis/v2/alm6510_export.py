@@ -13,7 +13,7 @@ All-or-nothing: any malformed or unconvertible cut rejects the entire export.
 A partial cut list must never reach the shop floor as if it were complete.
 """
 
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.responses import Response
 from typing import List, Dict, Any, Optional
 from pydantic import BaseModel, Field
@@ -22,10 +22,15 @@ import logging
 import json
 from pathlib import Path
 
+from apis.v2.deps import get_supabase_user
 from services.production_export_gate import (
+    MIN_HASH_CHARS,
     ProductionExportGateError,
     assert_production_export_allowed,
+    extract_authoritative_settings,
     flatten_cutting_plan_cuts,
+    hash_piece_ledger,
+    settings_match,
 )
 
 router = APIRouter(prefix="/alm6510", tags=["alm6510-export"])
@@ -88,14 +93,22 @@ class ALM6510ExportRequest(BaseModel):
     cuttingPlan: List[Dict[str, Any]] = Field(..., description="Cutting plan data")
     profiles: List[Dict[str, Any]] = Field(default_factory=list, description="Profile information")
     project: Optional[Dict[str, Any]] = Field(None, description="Project metadata")
+    projectId: Optional[str] = Field(None, description="Owning project id")
+    positionId: Optional[str] = Field(None, description="Position id")
+    positionSource: Optional[str] = Field(None, description="Position source v1|v2")
+    revision: Optional[int] = Field(None, description="Frozen position revision")
     #: Pose revision the operator approved (F04 revision integrity).
     expectedRevision: Optional[int] = Field(None, description="Approved pose revision")
     #: Revision stamped on the optimization artifact being exported.
     artifactRevision: Optional[int] = Field(None, description="Optimization artifact revision")
-    #: Approved manufacturing settings snapshot (kerf/trim). Optional unless enforced.
     approvedSettings: Optional[Dict[str, Any]] = Field(
-        None, description="Approved manufacturing settings (sawKerfMm, trimCutMm)"
+        None, description="Caller settings snapshot; verified against the release record"
     )
+    requiredPieceIds: Optional[List[str]] = Field(
+        None, description="Physical piece identities that must each be placed once"
+    )
+    wastePercentage: Optional[float] = Field(None, description="Optimization waste %")
+    materialUsage: Optional[float] = Field(None, description="Optimization material usage")
 
 
 # ============================================================================
@@ -241,23 +254,150 @@ def generate_mdb_json_structure(records: List[ALM6510CutRecord]) -> Dict[str, An
 # API Endpoints
 # ============================================================================
 
-def build_alm6510_records(request: ALM6510ExportRequest) -> List[ALM6510CutRecord]:
+def fetch_active_position_release(
+    user: Dict[str, Any],
+    *,
+    project_id: str,
+    position_id: str,
+    position_source: str,
+    revision: int,
+) -> Optional[Dict[str, Any]]:
+    """Load the active release row owned by auth.uid() (RLS-enforced)."""
+    client = user.get("client")
+    if client is None:
+        return None
+    query = (
+        client.table("fabricator_position_releases")
+        .select(
+            "id, project_id, position_id, position_source, revision, owner_user_id, "
+            "bom_hash, piece_ledger_hash, settings_provenance, superseded_at"
+        )
+        .eq("position_id", position_id)
+        .eq("position_source", position_source)
+        .eq("revision", revision)
+        .eq("project_id", project_id)
+        .is_("superseded_at", None)
+    )
+    owner_id = user.get("id")
+    if owner_id:
+        query = query.eq("owner_user_id", owner_id)
+    result = query.maybe_single().execute()
+    data = getattr(result, "data", None)
+    return data if isinstance(data, dict) else None
+
+
+def _reject_gate(reasons: List[str], status_code: int = status.HTTP_400_BAD_REQUEST) -> None:
+    raise HTTPException(
+        status_code=status_code,
+        detail=(
+            "Export rejected by release gate (no partial file was produced): "
+            + "; ".join(reasons)
+        ),
+    )
+
+
+def enforce_release_record(request: ALM6510ExportRequest, user: Dict[str, Any]) -> Dict[str, Any]:
+    """Independently verify identity, freeze, hashes, and settings provenance."""
+    project_id = request.projectId
+    position_id = request.positionId
+    source = request.positionSource
+    revision = request.revision if request.revision is not None else request.expectedRevision
+    if not project_id or not position_id or source not in ("v1", "v2"):
+        _reject_gate(
+            [
+                "Position identity is required "
+                "(projectId, positionId, positionSource v1|v2, revision)."
+            ]
+        )
+    if revision is None:
+        _reject_gate(["Position revision is required for production export."])
+    try:
+        revision_i = int(revision)
+    except (TypeError, ValueError):
+        _reject_gate(["Position revision must be a positive integer."])
+        raise
+    if revision_i < 1:
+        _reject_gate(["Position revision must be a positive integer."])
+
+    try:
+        release = fetch_active_position_release(
+            user,
+            project_id=str(project_id),
+            position_id=str(position_id),
+            position_source=str(source),
+            revision=revision_i,
+        )
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.error("Release lookup failed: %s", exc, exc_info=True)
+        _reject_gate(["Unable to verify the production release record."], status.HTTP_403_FORBIDDEN)
+
+    if not release:
+        _reject_gate(
+            ["No active production release freeze exists for this position revision."],
+            status.HTTP_403_FORBIDDEN,
+        )
+
+    bom_hash = str(release.get("bom_hash") or "")
+    ledger_hash = str(release.get("piece_ledger_hash") or "")
+    if len(bom_hash) < MIN_HASH_CHARS or len(ledger_hash) < MIN_HASH_CHARS:
+        _reject_gate(["Release record is missing required BOM or piece-ledger hashes."])
+
+    authoritative = extract_authoritative_settings(release.get("settings_provenance"))
+    if not authoritative:
+        _reject_gate(
+            [
+                "Release record is missing authoritative manufacturing settings "
+                "(settings_provenance.manufacturingSettingsApproved.sawKerfMm/trimCutMm)."
+            ]
+        )
+    if not settings_match(request.approvedSettings, authoritative):
+        _reject_gate(
+            [
+                "Caller manufacturing settings do not match the frozen release record."
+            ]
+        )
+
+    bars = [
+        entry
+        for entry in request.cuttingPlan
+        if isinstance(entry, dict) and isinstance(entry.get("cuts"), list)
+    ]
+    computed = hash_piece_ledger(
+        bars if bars else request.cuttingPlan,
+        waste_percentage=request.wastePercentage,
+        material_usage=request.materialUsage,
+    )
+    if computed != ledger_hash:
+        _reject_gate(["Piece-ledger hash does not match the frozen release record."])
+
+    return release
+
+
+def build_alm6510_records(
+    request: ALM6510ExportRequest,
+    user: Optional[Dict[str, Any]] = None,
+) -> List[ALM6510CutRecord]:
     """Validate a cutting plan and convert every cut, all-or-nothing.
 
     Shared by the intermediate-JSON and binary-MDB endpoints so both formats
     always carry identical records. Raises HTTPException on any failure.
     """
-    # F04: server-enforced release gate — direct API calls cannot bypass
-    # length / both-end-angle / revision checks that the UI gate enforces.
+    revision = request.revision if request.revision is not None else request.expectedRevision
+    expected = request.expectedRevision if request.expectedRevision is not None else revision
+    artifact = request.artifactRevision if request.artifactRevision is not None else revision
+
     try:
-        flat_cuts = flatten_cutting_plan_cuts(request.cuttingPlan)
         assert_production_export_allowed(
-            flat_cuts,
-            expected_revision=request.expectedRevision,
-            artifact_revision=request.artifactRevision,
+            request.cuttingPlan,
+            expected_revision=expected,
+            artifact_revision=artifact,
             approved_settings=request.approvedSettings,
-            # When the client supplies a settings snapshot, it must be complete.
-            require_approved_settings=request.approvedSettings is not None,
+            require_approved_settings=True,
+            required_piece_ids=request.requiredPieceIds,
+            waste_percentage=request.wastePercentage,
+            material_usage=request.materialUsage,
         )
     except ProductionExportGateError as gate_error:
         raise HTTPException(
@@ -267,6 +407,12 @@ def build_alm6510_records(request: ALM6510ExportRequest) -> List[ALM6510CutRecor
                 + "; ".join(gate_error.reasons)
             ),
         ) from gate_error
+
+    if user is None:
+        _reject_gate(["Authentication required"], status.HTTP_401_UNAUTHORIZED)
+    enforce_release_record(request, user)
+
+    flat_cuts = flatten_cutting_plan_cuts(request.cuttingPlan)
 
     # Validate request
     if not request.cuttingPlan:
@@ -289,7 +435,7 @@ def build_alm6510_records(request: ALM6510ExportRequest) -> List[ALM6510CutRecor
     # they must never be silently dropped from a production file.
     bars: Dict[int, List[Dict[str, Any]]] = {}
     malformed_entries: List[str] = []
-    for position, cut in enumerate(request.cuttingPlan, 1):
+    for position, cut in enumerate(flat_cuts, 1):
         if not isinstance(cut, dict):
             malformed_entries.append(f"entry {position}: not a cut object")
             continue
@@ -351,7 +497,7 @@ def build_alm6510_records(request: ALM6510ExportRequest) -> List[ALM6510CutRecor
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=(
                 "Export rejected: "
-                f"{len(failures)} of {len(request.cuttingPlan)} cuts failed "
+                f"{len(failures)} of {len(flat_cuts)} cuts failed "
                 "conversion (all-or-nothing, no partial file was produced): "
                 + "; ".join(failures)
             ),
@@ -367,7 +513,10 @@ def build_alm6510_records(request: ALM6510ExportRequest) -> List[ALM6510CutRecor
 
 
 @router.post("/generate-mdb", response_class=Response)
-async def generate_alm6510_mdb(request: ALM6510ExportRequest):
+async def generate_alm6510_mdb(
+    request: ALM6510ExportRequest,
+    user: Dict[str, Any] = Depends(get_supabase_user),
+):
     """
     Generate the ALM 6510 intermediate JSON payload from a cutting plan.
 
@@ -379,7 +528,7 @@ async def generate_alm6510_mdb(request: ALM6510ExportRequest):
     try:
         logger.info(f"Generating ALM 6510 MDB for order {request.orderNumber}")
 
-        records = build_alm6510_records(request)
+        records = build_alm6510_records(request, user)
 
         # Generate the intermediate JSON structure. This is intentionally not
         # a binary MDB file; see /generate-mdb-file for the Jet binary.
@@ -418,7 +567,10 @@ async def generate_alm6510_mdb(request: ALM6510ExportRequest):
 
 
 @router.post("/generate-mdb-file", response_class=Response)
-async def generate_alm6510_mdb_file(request: ALM6510ExportRequest):
+async def generate_alm6510_mdb_file(
+    request: ALM6510ExportRequest,
+    user: Dict[str, Any] = Depends(get_supabase_user),
+):
     """
     Generate a real binary Jet (.mdb) file with the Table1 rows.
 
@@ -431,7 +583,7 @@ async def generate_alm6510_mdb_file(request: ALM6510ExportRequest):
     try:
         logger.info(f"Generating binary ALM 6510 MDB for order {request.orderNumber}")
 
-        records = build_alm6510_records(request)
+        records = build_alm6510_records(request, user)
 
         from services.alm6510_mdb_writer import MdbUnavailableError, write_mdb
 

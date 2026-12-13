@@ -1,10 +1,10 @@
 from __future__ import annotations
 
-from fastapi import Depends, Request
-from fastapi.security import OAuth2PasswordBearer
+from fastapi import Depends, HTTPException, Request
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer, OAuth2PasswordBearer
 import jwt
 from jwt.exceptions import InvalidTokenError
-from typing import Any, Dict, AsyncGenerator
+from typing import Any, Dict, AsyncGenerator, Optional
 import time
 import asyncio
 import logging
@@ -27,6 +27,8 @@ logger = logging.getLogger(__name__)
 
 # OAuth2 bearer configured for v2 auth endpoints
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/v2/auth/token")
+# HTTP bearer that does not auto-error so missing tokens map to 401 (not 403).
+_http_bearer = HTTPBearer(auto_error=False)
 
 
 def get_supabase():
@@ -269,6 +271,56 @@ async def get_read_only_supabase(request: Request) -> AsyncGenerator[Any, None]:
             original_error=e,
             context=context
         )
+
+
+def get_user_scoped_supabase_client(access_token: str):
+    """Supabase client authenticated as the caller (RLS / auth.uid()).
+
+    Uses the publishable/anon key plus the user JWT. Never the service-role key.
+    """
+    from supabase import create_client
+
+    url = settings.SUPABASE_URL
+    anon = settings.SUPABASE_ANON_KEY
+    if not url or not anon:
+        raise HTTPException(
+            status_code=503,
+            detail="User-scoped authentication is not configured",
+        )
+    if "service_role" in anon:
+        raise HTTPException(
+            status_code=503,
+            detail="User-scoped authentication is misconfigured",
+        )
+    client = create_client(url, anon)
+    client.postgrest.auth(access_token)
+    return client
+
+
+async def get_supabase_user(
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(_http_bearer),
+) -> Dict[str, Any]:
+    """Validate a Supabase user JWT and return {id, token, client}.
+
+    Rejects anonymous and missing-token requests with HTTP 401.
+    """
+    if credentials is None or not credentials.credentials:
+        raise HTTPException(status_code=401, detail="Authentication required")
+    token = credentials.credentials
+    try:
+        client = get_user_scoped_supabase_client(token)
+        response = client.auth.get_user(token)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(
+            status_code=401, detail="Invalid or expired session"
+        ) from exc
+    user = getattr(response, "user", None)
+    user_id = getattr(user, "id", None) if user is not None else None
+    if not isinstance(user_id, str) or not user_id:
+        raise HTTPException(status_code=401, detail="Invalid or expired session")
+    return {"id": user_id, "token": token, "client": client}
 
 
 async def get_current_user(token: str = Depends(oauth2_scheme)) -> Dict[str, Any]:
