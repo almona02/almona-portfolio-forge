@@ -171,6 +171,16 @@ except Exception as exc:
     logger = get_structured_logger(__name__)
     logger.warning("SmartScan routers not loaded: %s", exc)
 
+# ALM 6510 export lives on create_v2_app only unless mounted here.
+# Production startCommand is uvicorn apis.main:app (railway.json).
+try:
+    from apis.v2 import alm6510_export
+
+    app.include_router(alm6510_export.router, prefix="/api/v2")
+except Exception as exc:
+    logger = get_structured_logger(__name__)
+    logger.warning("ALM 6510 export router not loaded: %s", exc)
+
 
 # Add v2 health endpoint (from v2_app)
 @app.get("/api/v2/health")
