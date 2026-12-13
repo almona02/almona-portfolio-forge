@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 
 import pytest
+from postgrest.exceptions import APIError
 
 REQUIRED = (
     "SUPABASE_URL",
@@ -81,18 +82,19 @@ def test_positions_are_isolated_between_two_users():
         )
         assert not seen.data, "user B must not read user A's fabricator_positions row"
 
-    forged = (
-        client_b.table("fabricator_positions")
-        .insert(
-            {
-                "owner_user_id": uid_a,
-                "order_number": "forged",
-                "pos_number": "x",
-                "type": "window",
-                "overall_width_mm": 1000,
-                "overall_height_mm": 1000,
-            }
+    with pytest.raises(APIError) as denied:
+        (
+            client_b.table("fabricator_positions")
+            .insert(
+                {
+                    "owner_user_id": uid_a,
+                    "order_number": "forged",
+                    "pos_number": "x",
+                    "type": "window",
+                    "overall_width_mm": 1000,
+                    "overall_height_mm": 1000,
+                }
+            )
+            .execute()
         )
-        .execute()
-    )
-    assert not forged.data, "user B must not insert a row owned by user A"
+    assert denied.value.code == "42501", "user B must be denied by the access policy"
