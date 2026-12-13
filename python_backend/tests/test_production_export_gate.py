@@ -16,6 +16,7 @@ from services.production_export_gate import (
     assert_production_export_allowed,
     evaluate_production_export_gate,
     flatten_cutting_plan_cuts,
+    fingerprint_piece_ledger,
     hash_piece_ledger,
 )
 
@@ -118,3 +119,21 @@ def test_piece_ledger_hash_is_stable():
     digest = hash_piece_ledger(bars, waste_percentage=12, material_usage=80)
     assert digest == hash_piece_ledger(bars, waste_percentage=12, material_usage=80)
     assert digest == "29510a3a31b9272ae9f28544cfb42b20b0b74368d238cbedee842bb396d5cfcb"
+
+
+def test_piece_ledger_hash_orders_frame_top_before_frame_bottom():
+    """UTF-16/code-point order: 'T' < 'b'. localeCompare would reverse this."""
+    bars = [
+        {
+            "stockLength": 6000,
+            "cuts": [
+                {"id": "frame_bottom", "length": 1200, "angle": 45},
+                {"id": "frame_Top", "length": 1200, "angle": 45},
+            ],
+        }
+    ]
+    fp = fingerprint_piece_ledger(bars, waste_percentage=12, material_usage=80)
+    assert fp.index("frame_Top") < fp.index("frame_bottom")
+    assert hash_piece_ledger(bars, waste_percentage=12, material_usage=80) == (
+        "b298862ac8bb40714f9eb584920005ec75c0ba9b41849f9be25f6eb45e1e997c"
+    )
