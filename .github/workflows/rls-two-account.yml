@@ -1,0 +1,44 @@
+name: RLS two-account isolation
+
+on:
+  pull_request:
+    paths:
+      - 'python_backend/tests/test_rls_two_account_isolation.py'
+      - 'python_backend/scripts/mint_test_jwts.py'
+      - 'tests/sql/rls_core_tenant_tables.sql'
+      - 'supabase/migrations/20261011190000_enable_rls_core_tenant_tables.sql'
+      - '.github/workflows/rls-two-account.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  two-account:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: python_backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install supabase client
+        run: pip install supabase pytest
+      - name: Mint test-user JWTs (password grant, never service_role)
+        env:
+          STAGING_SUPABASE_URL: ${{ secrets.STAGING_SUPABASE_URL }}
+          STAGING_SUPABASE_ANON_KEY: ${{ secrets.STAGING_SUPABASE_ANON_KEY }}
+          STAGING_USER_A_EMAIL: ${{ secrets.STAGING_USER_A_EMAIL }}
+          STAGING_USER_A_PASSWORD: ${{ secrets.STAGING_USER_A_PASSWORD }}
+          STAGING_USER_B_EMAIL: ${{ secrets.STAGING_USER_B_EMAIL }}
+          STAGING_USER_B_PASSWORD: ${{ secrets.STAGING_USER_B_PASSWORD }}
+        run: python scripts/mint_test_jwts.py
+      - name: Prove isolation with two user JWTs (never service_role)
+        env:
+          SUPABASE_URL: ${{ secrets.STAGING_SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.STAGING_SUPABASE_ANON_KEY }}
+        run: python -m pytest tests/test_rls_two_account_isolation.py -q --noconftest --override-ini="addopts="
+        # Missing secrets fail the test as BLOCKED; do not skip.
