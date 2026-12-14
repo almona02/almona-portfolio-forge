@@ -59,6 +59,17 @@ export function fingerprintStock(reservation: StockReservationEvidence | null): 
   return `stock:${reservation.profileIds.slice().sort().join(',')};m:${meters};ok:${reservation.availabilityOk ? 1 : 0};identity:${JSON.stringify(reservation.identity)}`;
 }
 
+/**
+ * UTF-16 code-unit order (same as Python str sort for BMP identifiers).
+ * Do not use localeCompare here — it is locale-dependent and diverges from
+ * the server piece-ledger hash (`frame_Top` vs `frame_bottom`).
+ */
+export function compareCanonicalUtf16(left: string, right: string): number {
+  if (left < right) return -1;
+  if (left > right) return 1;
+  return 0;
+}
+
 export function fingerprintOptimization(result: OptimizationResult | null): string {
   if (!result) return '';
   const cuts = (result.cuttingPlan ?? [])
@@ -68,10 +79,10 @@ export function fingerprintOptimization(result: OptimizationResult | null): stri
           `${cut.cutId ?? cut.componentId ?? ''}:${cut.length ?? 0}:${plan.stockLength ?? 0}:angle=${cut.angle}:profile=${plan.profile?.id ?? ''}`,
       ),
     )
-    .sort()
+    .sort(compareCanonicalUtf16)
     .join('|');
   const bars = result.cuttingPlan.map(plan => JSON.stringify({ profile: plan.profile?.id, stockLength: plan.stockLength,
-    cuts: plan.cuts.map(cut => ({ id: cut.cutId ?? cut.componentId, length: cut.length, angle: cut.angle })).sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b))) })).sort().join('|');
+    cuts: plan.cuts.map(cut => ({ id: cut.cutId ?? cut.componentId, length: cut.length, angle: cut.angle })).sort((a, b) => compareCanonicalUtf16(JSON.stringify(a), JSON.stringify(b))) })).sort(compareCanonicalUtf16).join('|');
   return `opt:${cuts};waste:${result.wastePercentage ?? 0};usage:${result.materialUsage ?? 0};bars:${bars}`;
 }
 

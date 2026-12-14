@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildExpectedProductQr,
+  compareCanonicalUtf16,
   fingerprintBom,
   fingerprintOptimization,
   fingerprintStock,
+  hashPieceLedger,
 } from './positionRelease';
 
 describe('positionRelease fingerprints', () => {
@@ -78,5 +80,36 @@ describe('positionRelease fingerprints', () => {
     const changed = structuredClone(bom) as any;
     changed.profiles[0].cuttingLengths = [900, 1100];
     expect(fingerprintBom(changed)).not.toBe(fingerprintBom(bom));
+  });
+
+  it('sorts frame_Top before frame_bottom by UTF-16, not localeCompare', () => {
+    expect(compareCanonicalUtf16('frame_Top', 'frame_bottom')).toBeLessThan(0);
+    expect('frame_Top'.localeCompare('frame_bottom')).not.toBe(
+      compareCanonicalUtf16('frame_Top', 'frame_bottom'),
+    );
+    const result = {
+      materialUsage: 80,
+      wastePercentage: 12,
+      estimatedProductionTime: 1,
+      nestingEfficiency: 0.8,
+      costBreakdown: { materialCost: 1, laborCost: 1, hardwareCost: 1, glazingCost: 1, totalCost: 4 },
+      cuttingPlan: [
+        {
+          profile: {} as never,
+          stockLength: 6000,
+          totalWaste: 3600,
+          utilization: 0.4,
+          cuts: [
+            { length: 1200, angle: 45, componentId: 'frame_bottom', waste: 0, cutId: 'frame_bottom' },
+            { length: 1200, angle: 45, componentId: 'frame_Top', waste: 0, cutId: 'frame_Top' },
+          ],
+        },
+      ],
+    };
+    const fp = fingerprintOptimization(result);
+    expect(fp.indexOf('frame_Top')).toBeLessThan(fp.indexOf('frame_bottom'));
+    expect(hashPieceLedger(result)).toBe(
+      'b298862ac8bb40714f9eb584920005ec75c0ba9b41849f9be25f6eb45e1e997c',
+    );
   });
 });
