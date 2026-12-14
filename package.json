@@ -51,7 +51,8 @@
     "follow-redirects": "1.16.2",
     "cross-spawn": "7.1.2",
     "terser": "5.51.4",
-    "react-router": "7.18.7"
+    "react-router": "7.18.7",
+    "unzipper": "^0.12.5"
   },
   "resolutions": {
     "glob": "14.0.8",

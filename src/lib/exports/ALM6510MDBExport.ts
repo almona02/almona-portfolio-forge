@@ -7,10 +7,14 @@
  * controller-ready: verify it in the Yilmaz controller software before any
  * production use.
  *
- * F04: client gate runs before the network call; revision identity and
- * approved settings are forwarded so the server gate is not inert.
+ * F04: client gate runs before the network call; revision identity,
+ * approved settings, and canonical piece-ledger inputs are forwarded so the
+ * server can independently recompute the ledger hash.
  */
 
+import { getApiBase } from '@/lib/apiBase';
+import { supabase } from '@/lib/supabase';
+import { hashPieceLedger } from '@/lib/fabricator/positionRelease';
 import { CuttingPlan, OptimizationResult, WindowUnit } from '@/types/fabricator';
 import {
   assertProductionExportAllowed,
@@ -25,45 +29,116 @@ export interface ALM6510ExportOptions {
     positionNumber?: number;
     [key: string]: unknown;
   };
-  /** Pose revision identity (number). Defaults from project.revision. */
+  projectId?: string;
+  positionId?: string;
+  positionSource?: 'v1' | 'v2';
+  revision?: number | null;
   expectedRevision?: number | null;
-  /** Optimization artifact revision identity (number). Defaults from optimization.revision. */
   artifactRevision?: number | null;
-  /** Approved manufacturing settings snapshot forwarded to the server gate. */
   approvedSettings?: { sawKerfMm: number; trimCutMm: number } | null;
+}
+
+export type CanonicalBarInput = {
+  stockLength: number;
+  waste: number;
+  usage: number;
+  profile: { id: string };
+  cuts: Array<{
+    id: string;
+    length: number;
+    angle: number;
+    profile: string;
+  }>;
+};
+
+export function canonicalBarsFromCuttingPlan(cuttingPlans: CuttingPlan[]): CanonicalBarInput[] {
+  return cuttingPlans.map((plan) => ({
+    stockLength: plan.stockLength,
+    waste: plan.totalWaste,
+    usage: plan.utilization,
+    profile: { id: plan.profile?.id || '' },
+    cuts: plan.cuts.map((cut) => ({
+      id: cut.cutId ?? cut.componentId ?? '',
+      length: cut.length,
+      angle: cut.angle,
+      profile: plan.profile?.id || '',
+      cutId: cut.cutId,
+      componentId: cut.componentId,
+      leftAngle: cut.angle,
+      rightAngle: cut.angle,
+    })),
+  }));
+}
+
+export function requiredPieceIdsFromCuttingPlan(cuttingPlans: CuttingPlan[]): string[] {
+  return cuttingPlans.flatMap((plan) =>
+    plan.cuts.map((cut) => cut.cutId ?? cut.componentId ?? '').filter(Boolean),
+  );
+}
+
+export async function getExportAuthHeaders(): Promise<Record<string, string>> {
+  const {
+    data: { session },
+  } = await supabase.auth.getSession();
+  const token = session?.access_token;
+  if (!token) {
+    throw new Error('Authentication required to export machine files.');
+  }
+  return {
+    'Content-Type': 'application/json',
+    Authorization: `Bearer ${token}`,
+  };
 }
 
 export class ALM6510MDBExportService {
   private apiBaseUrl: string;
 
-  constructor(apiBaseUrl: string = '/api/v2') {
-    this.apiBaseUrl = apiBaseUrl;
+  constructor(apiBaseUrl?: string) {
+    const root = (apiBaseUrl ?? getApiBase()).replace(/\/$/, '');
+    this.apiBaseUrl = `${root}/api/v2`;
   }
 
-  private buildRequestBody(
+  buildRequestBody(
     project: WindowUnit,
     optimization: OptimizationResult,
     options: ALM6510ExportOptions,
-    cuttingPlanData: ReturnType<ALM6510MDBExportService['prepareCuttingPlanData']>,
-    profilesData: Array<{ id: string; name: string; code: string; material: string }>
   ): Record<string, unknown> {
     const gateContext = buildProductionExportGateContext(project, optimization, {
-      expectedRevision: options.expectedRevision,
-      artifactRevision: options.artifactRevision,
+      expectedRevision: options.expectedRevision ?? options.revision ?? project.revision,
+      artifactRevision: options.artifactRevision ?? optimization.revision,
       approvedSettings: options.approvedSettings,
     });
+    const bars = canonicalBarsFromCuttingPlan(optimization.cuttingPlan);
+    const revision =
+      options.revision ??
+      gateContext.expectedRevision ??
+      gateContext.artifactRevision ??
+      null;
     return {
       orderNumber: options.orderNumber || project.orderNumber || `ORDER-${Date.now()}`,
       customerCode: options.customerCode || project.customer || '',
       customerName: options.customerName || project.customer || '',
-      cuttingPlan: cuttingPlanData,
-      profiles: profilesData,
+      cuttingPlan: bars,
+      profiles: project.components.map((comp) => ({
+        id: comp.profile?.id || '',
+        name: comp.profile?.name || '',
+        code: comp.profile?.id || '',
+        material: comp.profile?.material || 'aluminum',
+      })),
       project: options.project || {
-        positionNumber: parseInt(project.posNumber || '1'),
+        positionNumber: parseInt(project.posNumber || '1', 10),
       },
-      expectedRevision: gateContext.expectedRevision ?? undefined,
-      artifactRevision: gateContext.artifactRevision ?? undefined,
+      projectId: options.projectId || project.projectId,
+      positionId: options.positionId || project.id,
+      positionSource: options.positionSource || 'v2',
+      revision,
+      expectedRevision: gateContext.expectedRevision ?? revision ?? undefined,
+      artifactRevision: gateContext.artifactRevision ?? revision ?? undefined,
       approvedSettings: gateContext.approvedSettings ?? undefined,
+      requiredPieceIds: requiredPieceIdsFromCuttingPlan(optimization.cuttingPlan),
+      wastePercentage: optimization.wastePercentage,
+      materialUsage: optimization.materialUsage,
+      pieceLedgerHash: hashPieceLedger(optimization),
     };
   }
 
@@ -84,33 +159,22 @@ export class ALM6510MDBExportService {
     }
 
     assertProductionExportAllowed(project, optimization, 'mdb', {
-      expectedRevision: options.expectedRevision,
-      artifactRevision: options.artifactRevision,
+      expectedRevision: options.expectedRevision ?? options.revision ?? project.revision,
+      artifactRevision: options.artifactRevision ?? optimization.revision,
       approvedSettings: options.approvedSettings,
     });
 
-    const cuttingPlanData = this.prepareCuttingPlanData(optimization.cuttingPlan);
-
-    if (cuttingPlanData.length === 0) {
+    const bars = canonicalBarsFromCuttingPlan(optimization.cuttingPlan);
+    if (bars.length === 0 || bars.every((bar) => bar.cuts.length === 0)) {
       throw new Error('No cuts found in cutting plan. Please check your design.');
     }
 
-    const profilesData = project.components.map((comp) => ({
-      id: comp.profile?.id || '',
-      name: comp.profile?.name || '',
-      code: comp.profile?.id || '',
-      material: comp.profile?.material || 'aluminum',
-    }));
-
     try {
+      const headers = await getExportAuthHeaders();
       const response = await fetch(`${this.apiBaseUrl}/alm6510/generate-mdb`, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify(
-          this.buildRequestBody(project, optimization, options, cuttingPlanData, profilesData)
-        ),
+        headers,
+        body: JSON.stringify(this.buildRequestBody(project, optimization, options)),
       });
 
       if (!response.ok) {
@@ -172,28 +236,21 @@ export class ALM6510MDBExportService {
     }
 
     assertProductionExportAllowed(project, optimization, 'mdb', {
-      expectedRevision: options.expectedRevision,
-      artifactRevision: options.artifactRevision,
+      expectedRevision: options.expectedRevision ?? options.revision ?? project.revision,
+      artifactRevision: options.artifactRevision ?? optimization.revision,
       approvedSettings: options.approvedSettings,
     });
 
-    const cuttingPlanData = this.prepareCuttingPlanData(optimization.cuttingPlan);
-    if (cuttingPlanData.length === 0) {
+    const bars = canonicalBarsFromCuttingPlan(optimization.cuttingPlan);
+    if (bars.length === 0 || bars.every((bar) => bar.cuts.length === 0)) {
       throw new Error('No cuts found in cutting plan. Please check your design.');
     }
-    const profilesData = project.components.map((comp) => ({
-      id: comp.profile?.id || '',
-      name: comp.profile?.name || '',
-      code: comp.profile?.id || '',
-      material: comp.profile?.material || 'aluminum',
-    }));
 
+    const headers = await getExportAuthHeaders();
     const response = await fetch(`${this.apiBaseUrl}/alm6510/generate-mdb-file`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(
-        this.buildRequestBody(project, optimization, options, cuttingPlanData, profilesData)
-      ),
+      headers,
+      body: JSON.stringify(this.buildRequestBody(project, optimization, options)),
     });
 
     if (!response.ok) {
@@ -252,42 +309,6 @@ export class ALM6510MDBExportService {
       console.error('Error downloading ALM 6510 MDB:', error);
       throw error;
     }
-  }
-
-  /**
-   * Prepare cutting plan data for API
-   */
-  private prepareCuttingPlanData(cuttingPlans: CuttingPlan[]): Array<Record<string, unknown>> {
-    const cuts: Array<Record<string, unknown>> = [];
-
-    cuttingPlans.forEach((plan, planIndex) => {
-      const profile = plan.profile;
-      plan.cuts.forEach((cut, cutIndex) => {
-        cuts.push({
-          length: cut.length,
-          // Fail-closed: never invent 90° — missing angle is rejected by the gate/server.
-          angle: cut.angle,
-          width: profile.width || 0,
-          height: profile.height || 0,
-          barIndex: planIndex + 1,
-          cutIndex: cutIndex + 1,
-          componentId: cut.componentId || '',
-          componentType: cut.componentType || '',
-          profile: {
-            id: profile.id || '',
-            name: profile.name || '',
-            code: profile.id || '',
-            material: profile.material || 'aluminum',
-          },
-          operationCode: null,
-          robotY: 0,
-          robotZ: 0,
-          robotVertical: 0,
-        });
-      });
-    });
-
-    return cuts;
   }
 }
 
