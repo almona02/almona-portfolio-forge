@@ -10,7 +10,13 @@ import { DraftingWorkbench } from '@/components/fabricator/drafting/DraftingWork
 
 // Types & Utils
 import type { DraftingOutput } from '@/components/fabricator/drafting/types/drafting';
-import { cadToCanonical, canonicalToCAD, canonicalToWizard, wizardToCanonical } from '@/lib/workflow/dataConverters';
+import {
+  cadToCanonical,
+  canonicalToCAD,
+  canonicalToWizard,
+  isManufacturingEligibleCanonical,
+  wizardToCanonical,
+} from '@/lib/workflow/dataConverters';
 import { useWorkflowStore } from '@/store/workflowStore';
 import type { CanonicalEngineeringModel } from '@/types/CanonicalEngineeringModel';
 import type { MeasurementData } from '@/types/fabricator';
@@ -131,14 +137,22 @@ export const UnifiedDesignPage: React.FC = () => {
         // Convert CAD data to canonical model
         const canonical = cadToCanonical(cadData);
 
-        // Update store
+        // Keep incomplete/invalid drafts visible, but do not promote them as a completed design.
         setCanonicalModel(canonical);
+        if (!isManufacturingEligibleCanonical(canonical)) {
+            console.warn(
+                'CAD→canonical conversion is not manufacturing-eligible:',
+                canonical.constitutional.validationErrors,
+            );
+            return;
+        }
+
         setCurrentProject(canonicalToWizard(canonical));
         completeStep('design');
 
         // Navigate to 3D preview
         void navigate('/fabricator/workflow/preview3d');
-    }, [setCurrentProject, completeStep, navigate]);
+    }, [setCanonicalModel, setCurrentProject, completeStep, navigate]);
 
     // Handle mode switch with data preservation
     const handleModeSwitch = useCallback((newMode: DesignMode) => {

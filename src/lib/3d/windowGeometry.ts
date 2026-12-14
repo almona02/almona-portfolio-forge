@@ -16,10 +16,14 @@
  *   logical sections for enterprise-level maintainability.
  */
 
-import { SYSTEM_PACKS } from '@/data/systemPacks';
 import { getPatternById, type EgyptianPattern } from '@/lib/fabricator/presetUtils';
 import { BORDER_ORDER, partRefKey, placementFromBarType } from '@/lib/fabricator/assembly/partRef';
 import { normalizeOpeningType } from '@/lib/fabricator/openingType';
+import {
+  resolveEngineeringPackForGeometry,
+  type GeometryPackResolution,
+} from '@/lib/fabricator/studio/studioEngineeringBinding';
+import { resolveSystemPackProfiles } from '@/lib/fabricator/engineering/resolveSystemPackProfiles';
 import { FabricationData, Profile, WindowUnit } from '@/types/fabricator';
 import { FeatureFlagManager } from '../featureFlags';
 import {
@@ -335,6 +339,11 @@ export interface FrameGeometry {
     fixedGlass: BufferGeometry[];
     fixedSpacers: BufferGeometry[];
     muntins?: BufferGeometry | BufferGeometry[]; // Support single merged geometry or array of parts
+    /**
+     * FP-STUDIO-001R — How pack profiles were resolved for this simplified preview.
+     * Not manufacturing authority. Exact DXF cross-section accuracy is not claimed.
+     */
+    engineeringPackResolution?: GeometryPackResolution;
 }
 
 // ============================================================================
@@ -1467,18 +1476,15 @@ function resolveSystemProfiles(
   glazingBeadProfile?: Profile;
   supportsFlyScreen: boolean;
   isThreeTrack: boolean;
+  packResolution: GeometryPackResolution;
 } {
-  if (!windowUnit.systemPackId) {
-    return {
-      frameProfile: fallbackProfile,
-      sashProfile: fallbackProfile,
-      supportsFlyScreen: false,
-      isThreeTrack: false,
-    };
-  }
+  const packResolution = resolveEngineeringPackForGeometry(windowUnit);
 
-  const systemPack = SYSTEM_PACKS.find(pack => pack.meta.id === windowUnit.systemPackId);
-  const profiles = systemPack?.profiles ?? [];
+  // Unresolved / missing pack: do not conceal with an unrelated catalog substitute.
+  // Fall back only to the unit's own component profile (or default), never SYSTEM_PACKS.find.
+  const profiles = packResolution.ok
+    ? resolveSystemPackProfiles(packResolution.pack)
+    : [];
   const opening = normalizeOpeningType(windowUnit.type, windowUnit.grid);
   const door = isDoorUnit(windowUnit, pattern?.type);
 
@@ -1535,6 +1541,7 @@ function resolveSystemProfiles(
     glazingBeadProfile,
     supportsFlyScreen,
     isThreeTrack,
+    packResolution,
   };
 }
 
@@ -2236,7 +2243,8 @@ function generateGenericGeometries(
         sashes,
         fixedGlass,
         fixedSpacers,
-        muntins
+        muntins,
+        engineeringPackResolution: resolvedProfiles.packResolution,
     };
 }
 

@@ -35,7 +35,15 @@ export function isCatalogProfileCode(id: string | null | undefined): boolean {
   return !isFabricatorUuid(id);
 }
 
-/** Find a pack in built-in catalog or owned custom local packs. No substitution. */
+/**
+ * Find a pack in owned custom/workshop local packs or the built-in catalog.
+ * No substitution of unrelated packs.
+ *
+ * FP-STUDIO-001: workshop/custom overlays with the same meta.id take precedence
+ * over the built-in catalog (aligned with useEngineeringSystemPacks merge).
+ * Historical designs that must retain approved catalog geometry should resolve
+ * via resolvePackForBinding (studioEngineeringBinding) with packSource:'catalog'.
+ */
 export function findSystemPack(packId: string | null | undefined): SystemPackResolveResult {
   if (!packId || !packId.trim()) {
     return {
@@ -49,14 +57,16 @@ export function findSystemPack(packId: string | null | undefined): SystemPackRes
   }
 
   const id = packId.trim();
+
+  // Prefer non-archived workshop/custom overlay (Studio draft / owned copy).
+  const fromCustom = loadCustomSystems().find((p) => p.meta.id === id && !p.isArchived);
+  if (fromCustom) {
+    return { ok: true, pack: fromCustom, source: 'custom' };
+  }
+
   const fromCatalog = SYSTEM_PACKS.find((p) => p.meta.id === id);
   if (fromCatalog) {
     return { ok: true, pack: fromCatalog, source: 'catalog' };
-  }
-
-  const fromCustom = loadCustomSystems().find((p) => p.meta.id === id);
-  if (fromCustom) {
-    return { ok: true, pack: fromCustom, source: 'custom' };
   }
 
   return {
@@ -64,6 +74,33 @@ export function findSystemPack(packId: string | null | undefined): SystemPackRes
     error: {
       code: 'UNKNOWN_SYSTEM_PACK',
       message: `System pack "${id}" is not in the catalog or custom packs; no substitute was applied.`,
+      packId: id,
+    },
+  };
+}
+
+/** Built-in catalog only — ignores workshop overlays (historical / approved baseline). */
+export function findCatalogSystemPack(packId: string | null | undefined): SystemPackResolveResult {
+  if (!packId || !packId.trim()) {
+    return {
+      ok: false,
+      error: {
+        code: 'MISSING_PACK_ID',
+        message: 'System pack id is missing; catalog was not resolved.',
+        packId: packId ?? null,
+      },
+    };
+  }
+  const id = packId.trim();
+  const fromCatalog = SYSTEM_PACKS.find((p) => p.meta.id === id);
+  if (fromCatalog) {
+    return { ok: true, pack: fromCatalog, source: 'catalog' };
+  }
+  return {
+    ok: false,
+    error: {
+      code: 'UNKNOWN_SYSTEM_PACK',
+      message: `System pack "${id}" is not in the built-in catalog.`,
       packId: id,
     },
   };

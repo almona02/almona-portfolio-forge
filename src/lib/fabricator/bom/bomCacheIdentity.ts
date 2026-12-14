@@ -29,19 +29,82 @@ function sortedKeys(value: unknown): unknown {
   return out;
 }
 
+/**
+ * BOM-affecting pack profile fields (see ProfileBOMCalculator: width/height,
+ * cuttingAllowance, weightPerMeter/unitWeight, costPerMeter, barLength, innerGap).
+ * Presentation-only fields (name, color, thumbnailUrl) are intentionally omitted.
+ */
+function packProfileBomSlice(profile: unknown): unknown {
+  const row = profile as {
+    id?: string;
+    profileId?: string;
+    role?: string;
+    profileRole?: string;
+    width?: number;
+    height?: number;
+    thickness?: number;
+    cuttingAllowance?: number;
+    weightPerMeter?: number;
+    unitWeight?: number;
+    costPerMeter?: number;
+    barLength?: number;
+    innerGap?: number;
+    material?: string;
+    specifications?: { barLength?: number; stockLengthMm?: number };
+  };
+  const barLength =
+    typeof row.barLength === 'number'
+      ? row.barLength
+      : typeof row.specifications?.barLength === 'number'
+        ? row.specifications.barLength
+        : typeof row.specifications?.stockLengthMm === 'number'
+          ? row.specifications.stockLengthMm
+          : null;
+  return {
+    id: row.id ?? row.profileId ?? null,
+    role: row.role ?? row.profileRole ?? null,
+    width: Number(row.width) || 0,
+    height: Number(row.height) || 0,
+    thickness: Number(row.thickness) || 0,
+    cuttingAllowance: Number(row.cuttingAllowance) || 0,
+    weightPerMeter: Number(row.weightPerMeter ?? row.unitWeight) || 0,
+    costPerMeter: Number(row.costPerMeter) || 0,
+    barLength,
+    innerGap: Number(row.innerGap) || 0,
+    material: row.material ?? null,
+  };
+}
+
+/**
+ * UTF-16 code-unit order (same convention as compareCanonicalUtf16).
+ * Avoid localeCompare — locale-dependent and nondeterministic across runtimes.
+ */
+function compareUtf16(left: string, right: string): number {
+  if (left < right) return -1;
+  if (left > right) return 1;
+  return 0;
+}
+
 function packContentSlice(systemPack: SystemPack): unknown {
   const meta = (systemPack as { meta?: { id?: string; version?: string | number } }).meta;
   const profiles = (systemPack as { profiles?: unknown[] }).profiles;
+  const profileSlices = Array.isArray(profiles)
+    ? profiles.map(packProfileBomSlice).sort((a, b) => {
+        const left = String((a as { id?: string | null }).id ?? '');
+        const right = String((b as { id?: string | null }).id ?? '');
+        // Tie-break on role so same-id distinct roles stay order-stable.
+        const byId = compareUtf16(left, right);
+        if (byId !== 0) return byId;
+        const leftRole = String((a as { role?: string | null }).role ?? '');
+        const rightRole = String((b as { role?: string | null }).role ?? '');
+        return compareUtf16(leftRole, rightRole);
+      })
+    : [];
   return {
     id: systemPack.id ?? meta?.id ?? null,
     metaId: meta?.id ?? null,
     version: meta?.version ?? (systemPack as { version?: unknown }).version ?? null,
-    profileIds: Array.isArray(profiles)
-      ? profiles.map((p) => {
-          const row = p as { id?: string; profileId?: string; role?: string };
-          return { id: row.id ?? row.profileId ?? null, role: row.role ?? null };
-        })
-      : [],
+    profiles: profileSlices,
   };
 }
 

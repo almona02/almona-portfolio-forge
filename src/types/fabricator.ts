@@ -166,6 +166,20 @@ export interface WindowUnit {
     usageType?: string;
     baseShape?: string;
     openingType?: string;
+    /**
+     * FP-STUDIO-001 — Frozen Studio engineering configuration binding.
+     * JSON-safe; does not grant manufacturing authority.
+     */
+    studioEngineeringBinding?: {
+      packId: string;
+      packSource: 'catalog' | 'custom';
+      packVersion: string | number | null;
+      profileGeometryFingerprint: string;
+      assemblyClearanceMm: number | null;
+      synthetic: boolean;
+      boundAt: string;
+      manufacturingAuthorityStatus: 'unavailable';
+    };
   };
   /**
    * Optional metadata for mass‑production optimisation runs. This is

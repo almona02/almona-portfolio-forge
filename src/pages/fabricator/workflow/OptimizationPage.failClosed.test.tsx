@@ -237,6 +237,19 @@ describe('OptimizationPage fail-closed execution', () => {
     expect(screen.queryByTestId('yilmaz-export-action-panel')).toBeNull();
   });
 
+  it('QS-T08: blocks production when manufacturing authority is unavailable (Wave-1 style)', async () => {
+    mocks.resolveAuthority.mockRejectedValue(new Error('Approved manufacturing authority is unavailable.'));
+    renderPage();
+    await waitFor(() => expect(mocks.onComplete).toBeDefined());
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Run production optimization' })).toBeDisabled(),
+    );
+    await act(async () => { await mocks.onComplete!(); });
+    expect(mocks.solve).not.toHaveBeenCalled();
+    expect(mocks.recordEvidence).not.toHaveBeenCalled();
+    expect(useWorkflowStore.getState().completedSteps.has('optimization')).toBe(false);
+  });
+
   it('prevents duplicate submissions and ignores a late result after the position changes', async () => {
     let resolve!: (value: OptimizationResult) => void;
     mocks.solve.mockReturnValue(new Promise<OptimizationResult>(done => { resolve = done; }));

@@ -536,3 +536,41 @@ export const useWorkflowStore = create<WorkflowState>()(
     }
   )
 );
+
+/**
+ * FP-STUDIO-001 — When Profile/System Studio persists a pack adjustment
+ * (customProfileAdded / systemPackTuned), invalidate open-pose engineering
+ * outputs so stale BOM/opt/quote cannot appear current. Pack catalog cache is
+ * already busted by useEngineeringSystemPacks; this bridges the workflow store gap.
+ */
+export function invalidateWorkflowEngineeringFromStudioEvent(): void {
+  useWorkflowStore.setState((state) => ({
+    bom: null,
+    optimizationResult: null,
+    quote: null,
+    productionDocuments: null,
+    stockReservation: null,
+    positionRelease: null,
+    deliveryAcknowledgement: null,
+    qualityApproval: null,
+    workflowDraftDirty: true,
+    editGeneration: state.editGeneration + 1,
+    completedSteps: downstreamFrom(state.completedSteps, 'design'),
+  }));
+}
+
+let studioInvalidationBound = false;
+
+export function bindStudioPackWorkflowInvalidation(): void {
+  if (studioInvalidationBound || typeof window === 'undefined') return;
+  studioInvalidationBound = true;
+  const onStudioPackChange = () => {
+    invalidateWorkflowEngineeringFromStudioEvent();
+  };
+  window.addEventListener('customProfileAdded', onStudioPackChange);
+  window.addEventListener('systemPackTuned', onStudioPackChange);
+}
+
+if (typeof window !== 'undefined') {
+  bindStudioPackWorkflowInvalidation();
+}
