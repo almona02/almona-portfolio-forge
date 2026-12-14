@@ -5,6 +5,7 @@ on:
     paths:
       - 'supabase/migrations/**'
       - 'scripts/check-migration-version-format.mjs'
+      - 'scripts/assert-fp029-source-contract.mjs'
       - 'tests/sql/manufacturing_approval_migration_replay.sql'
       - 'tests/sql/marketplace_migration_replay.sql'
       - '.github/workflows/supabase-migrations.yml'
@@ -13,6 +14,7 @@ on:
     paths:
       - 'supabase/migrations/**'
       - 'scripts/check-migration-version-format.mjs'
+      - 'scripts/assert-fp029-source-contract.mjs'
       - 'tests/sql/manufacturing_approval_migration_replay.sql'
       - 'tests/sql/marketplace_migration_replay.sql'
       - '.github/workflows/supabase-migrations.yml'
@@ -80,3 +82,16 @@ jobs:
         env:
           PGPASSWORD: postgres
         run: psql -X -h 127.0.0.1 -U postgres -d marketplace_replay_test_ci -v ON_ERROR_STOP=1 -f tests/sql/marketplace_migration_replay.sql
+
+  fp029-source-contract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.22.2'
+      - name: Assert FP-029 source migrations and frontend RPC callers
+        run: node scripts/assert-fp029-source-contract.mjs
+      # Production apply is manual (`supabase db push` after a dashboard backup).
+      # CI must not hold production DB credentials.
