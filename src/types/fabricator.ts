@@ -543,7 +543,7 @@ export interface Profile {
     orientation: 'local_xy_extrude_z';
     revision: string;
     provenance: {
-      kind: 'synthetic_qualification' | 'commercial_supplier' | 'simplified_procedural';
+      kind: 'synthetic_qualification' | 'commercial_supplier' | 'simplified_procedural' | 'source_file_geometry';
       label: string;
       sourceDocumentRevision?: string | null;
       manufacturer?: string | null;

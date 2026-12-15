@@ -26,7 +26,8 @@ export type ContourPointMm = { x: number; y: number };
 export type ContourProvenanceKind =
   | 'synthetic_qualification'
   | 'commercial_supplier'
-  | 'simplified_procedural';
+  | 'simplified_procedural'
+  | 'source_file_geometry';
 
 export type ContourRepresentation = 'contour_derived' | 'simplified_rectangular';
 

@@ -34,6 +34,15 @@ export interface ImportedProfile {
     profileIndex?: number;
     center?: unknown;
     boundingBox?: unknown;
+    /** FP-DXF-001 contour extract payload (operator confirmation required). */
+    contourExtract?: Record<string, unknown>;
+    contourCandidateCount?: number;
+    contourSelectionPolicy?: string;
+    manufacturingAuthorityStatus?: string;
+    /** Explicit human confirmation — distinct from automatic discovery. */
+    contourOperatorConfirmed?: boolean;
+    contourBlockingDiagnostics?: string[];
+    contourPendingOperatorReview?: boolean;
   };
 }
 
@@ -70,6 +79,28 @@ const getApiBase = (): string => {
 };
 
 const API_BASE = getApiBase();
+
+/** FP-DXF-001 — contour candidates (operator must confirm; not manufacturing truth). */
+async function extractContoursViaApi(
+  file: File,
+  unitOverrideMmFactor?: number,
+): Promise<Record<string, unknown> | null> {
+  try {
+    const formData = new FormData();
+    formData.append('file', file);
+    if (unitOverrideMmFactor != null && Number.isFinite(unitOverrideMmFactor)) {
+      formData.append('unit_override_mm_factor', String(unitOverrideMmFactor));
+    }
+    const res = await fetch(`${API_BASE}/api/v2/profile-import/extract-contours`, {
+      method: 'POST',
+      body: formData,
+    });
+    if (!res.ok) return null;
+    return (await res.json()) as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+}
 
 async function ingestProfileViaApi(file: File): Promise<ImportedProfile> {
   const formData = new FormData();
@@ -209,6 +240,40 @@ export const DXFProfileImporter: React.FC<DXFProfileImporterProps> = ({
       try {
         if (API_BASE) {
           const prof = await ingestProfileViaApi(file);
+          // Contour extraction runs alongside legacy metrics ingest (best-effort).
+          const contourExtract = await extractContoursViaApi(file);
+          if (contourExtract) {
+            const blocking = Array.isArray(contourExtract.blocking_diagnostics)
+              ? (contourExtract.blocking_diagnostics as Array<{ category?: string; count?: number }>).map(
+                  (b) => `${b.category ?? 'warn'}×${b.count ?? 1}`,
+                )
+              : [];
+            prof.metadata = {
+              ...(prof.metadata ?? {}),
+              contourExtract,
+              contourCandidateCount: Number(contourExtract.candidate_count ?? 0),
+              contourSelectionPolicy: String(contourExtract.selection_policy ?? ''),
+              manufacturingAuthorityStatus: 'unavailable',
+              contourOperatorConfirmed: false,
+              contourPendingOperatorReview: true,
+              contourBlockingDiagnostics: blocking,
+            };
+            if (contourExtract.status === 'needs_unit_confirmation') {
+              toast.message('DXF units unknown — confirm millimetre scale before applying contours.');
+            } else if (blocking.length > 0) {
+              toast.message(
+                `DXF transform/OCS warnings require review before contour acceptance: ${blocking.slice(0, 3).join(', ')}`,
+              );
+            } else if (Number(contourExtract.candidate_count ?? 0) > 1) {
+              toast.message(
+                `${contourExtract.candidate_count} contour candidates found — select intended profile (largest is not manufacturing truth). Pending operator review.`,
+              );
+            } else if (Number(contourExtract.candidate_count ?? 0) === 1) {
+              toast.message(
+                'One contour candidate discovered — pending operator confirmation (not commercial approval).',
+              );
+            }
+          }
           
           // Check if we should extract multiple profiles
           // Auto-detect if backend returned multiple profiles OR if filename suggests system pack
