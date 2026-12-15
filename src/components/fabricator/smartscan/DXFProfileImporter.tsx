@@ -9,6 +9,7 @@ import { toast } from 'sonner';
 import { autoConfigureFromDXF, mergeAutoConfigIntoProfile, type DXFImportData, type AutoConfigOptions } from '@/lib/fabricator/autoConfigFromDXF';
 import { extractMultipleProfilesFromDXF } from '@/lib/fabricator/multiProfileDXFExtractor';
 import type { Profile } from '@/types/fabricator';
+import { getApiBase } from '@/lib/apiBase';
 
 export interface ImportedProfile {
   id: string;
@@ -59,24 +60,6 @@ interface DXFProfileImporterProps {
   enableAutoConfig?: boolean; // Default: true
   extractMultipleProfiles?: boolean; // Extract multiple profiles from single DXF (for system packs)
 }
-
-// Get API base URL - use env var if set, otherwise use relative path for same-origin
-const getApiBase = (): string => {
-  const envUrl = import.meta.env.VITE_API_URL as string | undefined;
-  if (envUrl) {
-    // Remove trailing slash if present
-    return envUrl.replace(/\/$/, '');
-  }
-  if (import.meta.env.DEV) {
-    return "http://localhost:8003";
-  }
-  // Production fallback - but this should not happen if VITE_API_URL is set
-  console.error(
-    "⚠️ VITE_API_URL not set in production! DXF import will fail. " +
-    "Please set VITE_API_URL in your deployment environment variables."
-  );
-  return typeof window !== 'undefined' ? window.location.origin : '';
-};
 
 const API_BASE = getApiBase();
 

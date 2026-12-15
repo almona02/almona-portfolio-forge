@@ -1121,6 +1121,8 @@ export const SystemPackTuningStudio: React.FC = () => {
                               onClick={() => handleOpenTuning(profile)}
                               className="flex-1 bg-gradient-to-r from-blue-500 to-blue-600 hover:from-blue-600 hover:to-blue-700"
                               size="sm"
+                              data-testid="open-tuning-studio"
+                              aria-label={`Tune profile ${profile.name ?? profile.id}`}
                             >
                               <Wrench className="h-4 w-4 mr-2" />
                               Tune
@@ -1260,6 +1262,8 @@ export const SystemPackTuningStudio: React.FC = () => {
                                   <Button
                                     onClick={() => handleOpenTuning(profile)}
                                     className="flex-1 bg-gradient-to-r from-blue-500 to-blue-600 hover:from-blue-600 hover:to-blue-700"
+                                    data-testid="open-tuning-studio"
+                                    aria-label={`Open Tuning Studio for ${profile.name ?? profile.id}`}
                                   >
                                     <Wrench className="h-4 w-4 mr-2" />
                                     Open Tuning Studio

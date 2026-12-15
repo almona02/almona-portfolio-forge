@@ -34,6 +34,43 @@ describe('public resource delivery', () => {
       let sourceModulePassed = false;
       resourceBoundary(root, true)({ url: '/src/data.json?import' } as IncomingMessage, {} as ServerResponse, () => { sourceModulePassed = true; });
       expect(sourceModulePassed).toBe(true);
+
+      // Project-root locale JSON is loaded by i18n via Vite `?import` (not publicDir).
+      let localeModulePassed = false;
+      resourceBoundary(root, true)(
+        { url: '/locales/en/home.json?import' } as IncomingMessage,
+        {} as ServerResponse,
+        () => {
+          localeModulePassed = true;
+        },
+      );
+      expect(localeModulePassed).toBe(true);
+
+      // Without ?import, missing machine-readable JSON under publicDir must still 404.
+      const missingLocale = { statusCode: 200, setHeader() {}, end() {} };
+      let missingNext = false;
+      resourceBoundary(root, true)(
+        { url: '/locales/en/missing.json' } as IncomingMessage,
+        missingLocale as unknown as ServerResponse,
+        () => {
+          missingNext = true;
+        },
+      );
+      expect(missingLocale.statusCode).toBe(404);
+      expect(missingNext).toBe(false);
+
+      // Missing public JSON (including normalized parent-path probes) remains 404.
+      const missingJson = { statusCode: 200, setHeader() {}, end() {} };
+      let missingJsonNext = false;
+      resourceBoundary(root, true)(
+        { url: '/../package.json' } as IncomingMessage,
+        missingJson as unknown as ServerResponse,
+        () => {
+          missingJsonNext = true;
+        },
+      );
+      expect(missingJson.statusCode).toBe(404);
+      expect(missingJsonNext).toBe(false);
     } finally {
       if (path.dirname(root) !== path.resolve(tmpdir()) || !path.basename(root).startsWith('almona-resources-')) throw new Error('Unexpected test directory');
       rmSync(root, { recursive: true, force: true });

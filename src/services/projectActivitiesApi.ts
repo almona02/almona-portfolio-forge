@@ -5,6 +5,7 @@
  * Activity/audit log storage, retrieval, filtering, comments, and revert operations.
  */
 
+import { getApiBase } from '@/lib/apiBase';
 import { supabase } from "@/lib/supabase";
 import type {
   Activity,
@@ -13,20 +14,6 @@ import type {
   ActivityDetails,
 } from "@/components/ui/ProjectActivityTimeline";
 
-const getApiBase = (): string => {
-  const envUrl = import.meta.env.VITE_API_URL as string | undefined;
-  if (envUrl) {
-    return envUrl.replace(/\/$/, '');
-  }
-  if (import.meta.env.DEV) {
-    return "http://localhost:8003";
-  }
-  console.error(
-    "⚠️ VITE_API_URL not set in production! API calls will fail."
-  );
-  const origin = typeof window !== 'undefined' ? window.location.origin : '';
-  return origin;
-};
 
 const API_BASE = getApiBase();
 

@@ -48,12 +48,7 @@ import {
   type DxfRecognitionSession,
 } from '@/lib/fabricator/dxf/dxfRecognitionSession';
 import type { ProfileRole } from '@/components/fabricator/smartscan/RoleTagger';
-
-function getApiBase(): string {
-  const raw = (import.meta as ImportMeta & { env?: Record<string, string> }).env?.VITE_API_BASE_URL;
-  if (raw && raw.trim()) return raw.replace(/\/$/, '');
-  return '';
-}
+import { getApiBase } from '@/lib/apiBase';
 
 async function extractContoursFile(
   file: File,
@@ -317,7 +312,11 @@ export const DxfProfileRecognitionWorkspace: React.FC<DxfProfileRecognitionWorks
   const unsupported = session.extract?.inventory?.unsupported_present ?? [];
 
   return (
-    <Card className="border-amber-500/40 bg-slate-950/40 shadow-premium">
+    <Card
+      className="border-amber-500/40 bg-slate-950/40 shadow-premium"
+      data-testid="dxf-recognition-workspace"
+      data-phase={session.phase}
+    >
       <CardHeader className="pb-3">
         <CardTitle className="text-base flex items-center gap-2">
           <Crosshair className="h-5 w-5 text-amber-400" />
@@ -325,7 +324,7 @@ export const DxfProfileRecognitionWorkspace: React.FC<DxfProfileRecognitionWorks
           <Badge variant="outline" className="text-xs">
             FP-DXF-002
           </Badge>
-          <Badge variant="secondary" className="text-xs uppercase">
+          <Badge variant="secondary" className="text-xs uppercase" data-testid="dxf-recognition-phase">
             {session.phase}
           </Badge>
         </CardTitle>
@@ -346,6 +345,7 @@ export const DxfProfileRecognitionWorkspace: React.FC<DxfProfileRecognitionWorks
               disabled={busy}
               onChange={(e) => onFile(e.target.files)}
               className="max-w-xs"
+              data-testid="dxf-recognition-upload"
             />
           </div>
           <div>
@@ -356,6 +356,7 @@ export const DxfProfileRecognitionWorkspace: React.FC<DxfProfileRecognitionWorks
               onChange={(e) => setUnitOverride(e.target.value)}
               placeholder="e.g. 1.0"
               className="w-28"
+              data-testid="dxf-recognition-unit-override"
             />
           </div>
           <Button
@@ -363,6 +364,7 @@ export const DxfProfileRecognitionWorkspace: React.FC<DxfProfileRecognitionWorks
             variant="secondary"
             disabled={busy || !fileRef.current}
             onClick={() => fileRef.current && void runExtract(fileRef.current)}
+            data-testid="dxf-recognition-reextract"
           >
             <UploadCloud className="h-4 w-4 me-2" />
             Re-extract
@@ -408,6 +410,7 @@ export const DxfProfileRecognitionWorkspace: React.FC<DxfProfileRecognitionWorks
               </div>
               <div
                 className="relative h-[360px] overflow-hidden rounded border border-slate-700 bg-slate-900 touch-none"
+                data-testid="dxf-recognition-source-overlay"
                 onPointerDown={(e) => {
                   dragRef.current = { x: e.clientX, y: e.clientY, panX: pan.x, panY: pan.y };
                   (e.currentTarget as HTMLDivElement).setPointerCapture(e.pointerId);
@@ -490,11 +493,16 @@ export const DxfProfileRecognitionWorkspace: React.FC<DxfProfileRecognitionWorks
             <div className="space-y-3">
               <div>
                 <div className="mb-1 text-sm font-medium">Candidates</div>
-                <div className="max-h-48 space-y-1 overflow-auto rounded border border-slate-700 p-2">
+                <div
+                  className="max-h-48 space-y-1 overflow-auto rounded border border-slate-700 p-2"
+                  data-testid="dxf-recognition-candidates"
+                >
                   {(session.extract.candidates ?? []).map((c) => (
                     <button
                       key={c.candidate_id}
                       type="button"
+                      data-testid={`dxf-recognition-candidate-${c.candidate_id}`}
+                      aria-pressed={session.selectedCandidateId === c.candidate_id}
                       className={`w-full rounded px-2 py-1.5 text-start text-xs ${
                         session.selectedCandidateId === c.candidate_id
                           ? 'bg-emerald-900/40 ring-1 ring-emerald-500'
@@ -527,7 +535,7 @@ export const DxfProfileRecognitionWorkspace: React.FC<DxfProfileRecognitionWorks
                 </div>
               </div>
 
-              <div>
+              <div data-testid="dxf-recognition-layers">
                 <div className="mb-1 text-sm font-medium">Layers</div>
                 <div className="flex max-h-28 flex-wrap gap-2 overflow-auto">
                   {Object.keys(session.visibleLayers).map((layer) => (
@@ -544,13 +552,23 @@ export const DxfProfileRecognitionWorkspace: React.FC<DxfProfileRecognitionWorks
                     </label>
                   ))}
                 </div>
-                <Button type="button" size="sm" variant="secondary" className="mt-2" onClick={reextractScoped}>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  className="mt-2"
+                  onClick={reextractScoped}
+                  data-testid="dxf-recognition-reextract-layers"
+                >
                   Re-extract visible layers
                 </Button>
               </div>
 
               {selected && (
-                <div className="space-y-2 rounded border border-slate-700 p-3 text-xs">
+                <div
+                  className="space-y-2 rounded border border-slate-700 p-3 text-xs"
+                  data-testid="dxf-recognition-inspection"
+                >
                   <div className="font-medium">Inspection — {selected.candidate_id}</div>
                   <div>
                     Outer {selected.outer.area_mm2.toFixed(2)} mm² · Net {selected.net_area_mm2.toFixed(2)}{' '}
@@ -568,10 +586,12 @@ export const DxfProfileRecognitionWorkspace: React.FC<DxfProfileRecognitionWorks
                   </div>
                   <div className="grid grid-cols-2 gap-2">
                     <div>
-                      <Label>Datum X (mm)</Label>
+                      <Label htmlFor="dxf2-datum-x">Datum X (mm)</Label>
                       <Input
+                        id="dxf2-datum-x"
                         inputMode="decimal"
                         value={datumDraft.x}
+                        data-testid="dxf-recognition-datum-x"
                         onChange={(e) => {
                           setDatumDraft((d) => ({ ...d, x: e.target.value }));
                           setDatumError(null);
@@ -582,10 +602,12 @@ export const DxfProfileRecognitionWorkspace: React.FC<DxfProfileRecognitionWorks
                       />
                     </div>
                     <div>
-                      <Label>Datum Y (mm)</Label>
+                      <Label htmlFor="dxf2-datum-y">Datum Y (mm)</Label>
                       <Input
+                        id="dxf2-datum-y"
                         inputMode="decimal"
                         value={datumDraft.y}
+                        data-testid="dxf-recognition-datum-y"
                         onChange={(e) => {
                           setDatumDraft((d) => ({ ...d, y: e.target.value }));
                           setDatumError(null);
@@ -597,7 +619,7 @@ export const DxfProfileRecognitionWorkspace: React.FC<DxfProfileRecognitionWorks
                     </div>
                   </div>
                   {datumError && (
-                    <div className="text-xs text-red-400" role="alert">
+                    <div className="text-xs text-red-400" role="alert" data-testid="dxf-recognition-datum-error">
                       {datumError} — confirmation and save are blocked until both coordinates are finite numbers.
                     </div>
                   )}
@@ -616,7 +638,7 @@ export const DxfProfileRecognitionWorkspace: React.FC<DxfProfileRecognitionWorks
                       value={String(session.profileRole)}
                       onValueChange={(v) => setSession((s) => setSessionRole(s, v as ProfileRole))}
                     >
-                      <SelectTrigger>
+                      <SelectTrigger data-testid="dxf-recognition-role">
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
@@ -629,7 +651,7 @@ export const DxfProfileRecognitionWorkspace: React.FC<DxfProfileRecognitionWorks
                     </Select>
                   </div>
                   <div>Orientation: {session.orientation} (unsupported transforms remain blocked)</div>
-                  <div>
+                  <div data-testid="dxf-recognition-preview-status">
                     Preview representation:{' '}
                     <Badge variant="outline">{representationLabel}</Badge>
                   </div>
@@ -650,6 +672,7 @@ export const DxfProfileRecognitionWorkspace: React.FC<DxfProfileRecognitionWorks
                   type="button"
                   disabled={!selected || busy || blocking.length > 0}
                   onClick={handleConfirm}
+                  data-testid="dxf-recognition-confirm"
                 >
                   Confirm selected geometry
                 </Button>
@@ -658,21 +681,22 @@ export const DxfProfileRecognitionWorkspace: React.FC<DxfProfileRecognitionWorks
                   variant="secondary"
                   disabled={session.phase !== 'confirmed' || stale || busy}
                   onClick={() => void handleSave()}
+                  data-testid="dxf-recognition-save-workshop"
                 >
                   Save workshop revision
                 </Button>
               </div>
               {stale && (
-                <div className="text-xs text-amber-400">
+                <div className="text-xs text-amber-400" data-testid="dxf-recognition-stale">
                   Previous confirmation invalidated — file/units/candidate/datum/role changed.
                 </div>
               )}
               {session.phase === 'saved' && (
-                <div className="text-xs text-emerald-400">
+                <div className="text-xs text-emerald-400" data-testid="dxf-recognition-saved-revision">
                   Saved revision v{session.lastSaveRevision} · fingerprint {session.lastSaveFingerprint?.slice(0, 16)}…
                 </div>
               )}
-              <div className="text-[10px] text-slate-500">
+              <div className="text-[10px] text-slate-500" data-testid="dxf-recognition-authority">
                 Manufacturing authority: unavailable · Source sha:{' '}
                 {session.extract.source_sha256?.slice(0, 16)}…
               </div>

@@ -5,9 +5,9 @@
  * It has been re-architected to generate true, production-accurate geometry.
  *
  * Key Enhancements in This Version:
- * - True Mitered Joints: Frames and sashes are constructed from four distinct,
- *   perfectly mitered profile segments, eliminating the visual inaccuracies of
- *   simple extrusion. This is a massive leap in realism.
+ * - Four-bar frame/sash construction with prismatic extrusions (BAR_BASIS).
+ *   Metadata may label 45° mitres; true mitred end faces are NOT claimed
+ *   (FP-3D-002A: joint status = butt_prismatic_with_miter_label).
  * - Realistic Profile Cross-Sections: Generates a true 'C'-shape for profiles
  *   instead of a simple rectangle, reflecting real-world engineering.
  * - Robust Data Structures: Clear separation between the logical geometry
@@ -50,6 +50,13 @@ import {
   contourToProfileCrossSection,
   validateProfileContour,
 } from './profileContourGeometry';
+import {
+  classifyCrossSectionRepresentation,
+  FP3D002A_COMMERCIAL_SOURCE_STATUS,
+  FP3D002A_JOINT_GEOMETRY_STATUS,
+  type ComponentGeometryRepresentation,
+  type JointGeometryStatus,
+} from './profileRoleContour';
 // Tree-shakeable imports - only import what we use
 import {
     Box3,
@@ -316,6 +323,11 @@ export interface MiteredFrameData {
         /** FP-3D-001 */
         representation?: 'contour_derived' | 'simplified_rectangular';
         contourDerived?: boolean;
+        /**
+         * FP-3D-002A — Actual joint construction (not manufacturing cut rules).
+         * `hasMiter` / `miterAngle` remain visual labels only when this is butt_prismatic_*.
+         */
+        jointGeometryStatus?: JointGeometryStatus;
     };
 }
 
@@ -332,6 +344,8 @@ export interface SashData {
     cellId?: string;
     /** 'screen' for the fly-screen sash; undefined for glazed sashes. */
     sashKind?: 'glazed' | 'screen';
+    /** FP-3D-002A — Per-sash geometry representation (not assembly-wide accuracy). */
+    geometryRepresentation?: ComponentGeometryRepresentation;
 }
 
 /** Tag a BufferGeometry with its assembly part-ref key (read by Window3DGenerator). */
@@ -396,6 +410,21 @@ export interface FrameGeometry {
       storedMm: number | null;
       applied: 'validated' | 'system_default';
       reason: string;
+    };
+    /**
+     * FP-3D-002A — Component-level geometry truth.
+     * A single contour-derived part must not be read as a fully accurate assembly.
+     */
+    componentGeometryStatus?: {
+      frame: ComponentGeometryRepresentation;
+      sashes: Array<{
+        cellId?: string;
+        sashKind?: SashData['sashKind'];
+        representation: ComponentGeometryRepresentation;
+      }>;
+      joints: JointGeometryStatus;
+      commercialSource: typeof FP3D002A_COMMERCIAL_SOURCE_STATUS.status;
+      glass: 'estimated_glazing_relationship';
     };
 }
 
@@ -809,6 +838,7 @@ export function createGoldTierMiteredFrame(
     const contourMeta = {
       representation: profile.representation,
       contourDerived: profile.representation === 'contour_derived',
+      jointGeometryStatus: FP3D002A_JOINT_GEOMETRY_STATUS,
     };
     parts.push({
         shape: profile.shape,
@@ -1652,13 +1682,17 @@ function resolveSystemProfiles(
     (door
       ? profiles.find(profile => profile.profileRole === 'sash_door')
       : undefined) ??
+    // FP-3D-002A: sliding may fall back to sash_casement when packs (e.g. kompen)
+    // only publish that role — still prefer sash_sliding / sash when present.
     (opening === 'sliding'
       ? profiles.find(profile => profile.profileRole === 'sash_sliding') ??
-        profiles.find(profile => profile.profileRole === 'sash')
+        profiles.find(profile => profile.profileRole === 'sash') ??
+        profiles.find(profile => profile.profileRole === 'sash_casement')
       : profiles.find(profile => profile.profileRole === 'sash') ??
         profiles.find(profile => profile.profileRole === 'sash_casement')) ??
     profiles.find(profile => profile.profileRole === 'sash_sliding') ??
     profiles.find(profile => profile.profileRole === 'sash') ??
+    profiles.find(profile => profile.profileRole === 'sash_casement') ??
     fallbackProfile;
 
   const thresholdProfile =
@@ -2158,6 +2192,7 @@ function generateGenericGeometries(
                     },
                     cellId: cell.id,
                     sashKind: 'glazed',
+                    geometryRepresentation: classifyCrossSectionRepresentation(sashProfile),
                 };
                 sashes.push(sashEntry);
             } else if (cell.type === 'fixed' || cell.type === 'panel') {
@@ -2283,6 +2318,7 @@ function generateGenericGeometries(
                     rotation: new Euler(0, 0, 0),
                 },
                 sashKind: 'screen',
+                geometryRepresentation: classifyCrossSectionRepresentation(screenSashProfile),
             });
         }
         // Frame-level manual mullions are already in `muntins` (see step 2 above).
@@ -2360,7 +2396,8 @@ function generateGenericGeometries(
                 openingPath: { 
                     position: new Vector3(0, 0, 0), // Centered for basic
                     rotation: new Euler(0, 0, 0),
-                }
+                },
+                geometryRepresentation: classifyCrossSectionRepresentation(sashProfile),
             };
             sashes.push(sashEntry);
 
@@ -2412,17 +2449,28 @@ function generateGenericGeometries(
     const packRes = resolvedProfiles.packResolution;
     const invalidTrackDefaulted =
       resolvedProfiles.trackClearanceDiagnostic?.applied === 'system_default';
-    const contourDerived = frameProfile.representation === 'contour_derived';
-    const contourInvalidFallback = Boolean(frameProfile.contourValidationFailure);
+    const frameRep = classifyCrossSectionRepresentation(frameProfile);
+    const sashReps = sashes.map((s) => ({
+      cellId: s.cellId,
+      sashKind: s.sashKind,
+      representation: s.geometryRepresentation ?? classifyCrossSectionRepresentation(sashProfile),
+    }));
+    const anyContourInvalid =
+      frameRep === 'invalid_contour_fallback' ||
+      sashReps.some((s) => s.representation === 'invalid_contour_fallback');
+    const anyContourDerived =
+      frameRep === 'contour_derived' ||
+      sashReps.some((s) => s.representation === 'contour_derived');
+    // previewAuthority remains a coarse pack/preview label — componentGeometryStatus is authoritative per part.
     const previewAuthority: FrameGeometry['previewAuthority'] = !packRes.ok
       ? 'unresolved_fallback'
       : packRes.fingerprintMismatch
         ? 'fingerprint_mismatch_simplified'
         : invalidTrackDefaulted
           ? 'invalid_track_clearance_defaulted'
-          : contourInvalidFallback
+          : anyContourInvalid
             ? 'invalid_contour_simplified_fallback'
-            : contourDerived
+            : anyContourDerived
               ? 'resolved_contour_derived'
               : 'resolved_simplified';
 
@@ -2435,6 +2483,13 @@ function generateGenericGeometries(
         engineeringPackResolution: packRes,
         previewAuthority,
         trackClearanceDiagnostic: resolvedProfiles.trackClearanceDiagnostic,
+        componentGeometryStatus: {
+          frame: frameRep,
+          sashes: sashReps,
+          joints: FP3D002A_JOINT_GEOMETRY_STATUS,
+          commercialSource: FP3D002A_COMMERCIAL_SOURCE_STATUS.status,
+          glass: 'estimated_glazing_relationship',
+        },
     };
 }
 
