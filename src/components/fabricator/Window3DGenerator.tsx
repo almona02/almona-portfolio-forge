@@ -138,6 +138,7 @@ import { calculateExplodedTransforms } from '@/lib/3d/explodedViewUtils';
 import { createExplodedTransformController } from '@/lib/3d/applyExplodedTransforms';
 import { geometryPartRef } from '@/lib/3d/visualPartRefs';
 import { orientExtrudedPart } from '@/lib/3d/profileExtrusion';
+import { extrudeContourCrossSection } from '@/lib/3d/profileContourGeometry';
 import { SYSTEM_PACKS } from '@/data/systemPacks';
 import { hardwareModelLibrary } from '@/lib/3d/hardware/HardwareModelLibrary';
 import { generateHardwarePlaceholders, getHardwareColor } from '@/lib/3d/hardwarePlaceholder';
@@ -262,6 +263,17 @@ function MiteredFramePart({ part, material, enableShadows, userData }: { part: M
         // Original: ExtrudeGeometry for profile shapes
         // Use createChamberedProfileGeometry if chambers exist in metadata
         if (part.metadata?.chambers) {
+            // Contour-derived sections: bevel-off prismatic extrusion (accurate cavities / volume).
+            // Simplified gold-tier path may retain chambered bevel for preview aesthetics.
+            if (part.metadata.contourDerived || part.metadata.representation === 'contour_derived') {
+                const geom = extrudeContourCrossSection(
+                    { shape: part.shape as any, metadata: part.metadata as any },
+                    part.length,
+                );
+                orientExtrudedPart(geom, part);
+                geom.applyMatrix4(part.matrix);
+                return geom;
+            }
             // We need to reconstruct the full metadata structure expected by createChamberedProfileGeometry
             // Since createGoldTierMiteredFrame propagates the shape and metadata loosely, we adapt here.
             // But createChamberedProfileGeometry expects { shape, metadata: {...} }.

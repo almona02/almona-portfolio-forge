@@ -46,6 +46,10 @@ import {
 } from './layoutGeometryHelpers';
 import { renderFrameLevelMullions, renderSashLevelMullions } from './manualMullionRenderer';
 import { addOpeningMechanisms } from './openingMechanisms';
+import {
+  contourToProfileCrossSection,
+  validateProfileContour,
+} from './profileContourGeometry';
 // Tree-shakeable imports - only import what we use
 import {
     Box3,
@@ -266,6 +270,24 @@ export interface ProfileCrossSection {
         drainageChannels: Vector2[][];
         thermalBreakPosition?: number;
     };
+    /**
+     * FP-3D-001 — How this section was produced.
+     * Default / omitted ⇒ simplified rectangular (gold-tier procedural).
+     */
+    representation?: 'contour_derived' | 'simplified_rectangular';
+    contourProvenance?: {
+      kind: string;
+      label: string;
+      revision: string;
+      units: 'mm';
+      datum: { x: number; y: number; description: string };
+      warnings?: string[];
+    };
+    /** Present when contour was requested but rejected — preview must stay non-authoritative. */
+    contourValidationFailure?: {
+      code: string;
+      message: string;
+    };
 }
 
 /** Defines the data needed to construct a single mitered piece of a frame. */
@@ -291,6 +313,9 @@ export interface MiteredFrameData {
         position?: string;
         chambers?: Vector2[][];
         gasketGrooves?: Vector2[][];
+        /** FP-3D-001 */
+        representation?: 'contour_derived' | 'simplified_rectangular';
+        contourDerived?: boolean;
     };
 }
 
@@ -358,9 +383,11 @@ export interface FrameGeometry {
      */
     previewAuthority?:
       | 'resolved_simplified'
+      | 'resolved_contour_derived'
       | 'unresolved_fallback'
       | 'fingerprint_mismatch_simplified'
-      | 'invalid_track_clearance_defaulted';
+      | 'invalid_track_clearance_defaulted'
+      | 'invalid_contour_simplified_fallback';
     /**
      * FP-STUDIO-002R-CLOSE — When a persisted track clearance is invalid, preview uses default
      * layout but preserves the stored source value for diagnosis (never auto-overwrites storage).
@@ -616,11 +643,58 @@ export function createGoldTierProfileShape(
 
 /**
  * Creates the primary ProfileCrossSection object from a fabricator Profile.
+ * FP-3D-001: when `profile.contourGeometry` is present and valid, uses contour-derived
+ * outer + cavities instead of the simplified rectangular gold-tier shape.
+ * Invalid contour does not silently substitute another commercial profile — falls back
+ * to labeled simplified preview with contourValidationFailure.
  */
 export function generateProfileCrossSection(profile: Profile): ProfileCrossSection {
     const width = (profile.width || 50) / 1000; // to meters
     const depth = (profile.height || 50) / 1000;
     const thickness = (profile.thickness || 1.5) / 1000;
+
+    const contour = profile.contourGeometry;
+    if (contour) {
+      const validation = validateProfileContour(contour, {
+        widthMm: profile.width,
+        depthMm: profile.height ?? profile.width,
+      });
+      if (validation.ok) {
+        return contourToProfileCrossSection(contour, validation, profile);
+      }
+      // Fail closed on contour: simplified preview, explicitly labeled — no unrelated substitution.
+      const profileRole = (profile.profileRole ?? 'frame') as 'frame' | 'sash' | 'mullion' | 'transom';
+      const profileMaterial =
+        profile.material === 'upvc' || profile.material === 'aluminum' || profile.material === 'wood'
+          ? profile.material
+          : 'aluminum';
+      const goldTierResult = createGoldTierProfileShape(
+        width,
+        depth,
+        thickness,
+        profileRole,
+        profileMaterial as 'aluminum' | 'upvc' | 'steel',
+        true,
+      );
+      return {
+        shape: goldTierResult.shape,
+        width,
+        depth,
+        material: profile.material || 'aluminum',
+        color: profile.color,
+        glassPocket: {
+          width: width * 0.1,
+          depth: depth * 0.5,
+          offsetZ: 0,
+        },
+        metadata: goldTierResult.metadata,
+        representation: 'simplified_rectangular',
+        contourValidationFailure: {
+          code: validation.code,
+          message: validation.message,
+        },
+      };
+    }
     
     const profileRole = (profile.profileRole ?? 'frame') as 'frame' | 'sash' | 'mullion' | 'transom';
     const profileMaterial = (profile.material === 'upvc' || profile.material === 'aluminum' || profile.material === 'wood') ? profile.material : 'aluminum';
@@ -638,7 +712,8 @@ export function generateProfileCrossSection(profile: Profile): ProfileCrossSecti
             depth: depth * 0.5,
             offsetZ: 0,
         },
-        metadata: goldTierResult.metadata
+        metadata: goldTierResult.metadata,
+        representation: 'simplified_rectangular',
     };
 }
 
@@ -731,6 +806,10 @@ export function createGoldTierMiteredFrame(
     topMatrix.makeRotationX(0);
     topMatrix.setPosition(new Vector3(topX, topY, topZ));
     
+    const contourMeta = {
+      representation: profile.representation,
+      contourDerived: profile.representation === 'contour_derived',
+    };
     parts.push({
         shape: profile.shape,
         length: topLength,
@@ -745,7 +824,8 @@ export function createGoldTierMiteredFrame(
                 { type: 'corner_plate', position: 'right_end' }
             ],
             chambers: profile.metadata?.chambers,
-            gasketGrooves: profile.metadata?.gasketGrooves
+            gasketGrooves: profile.metadata?.gasketGrooves,
+            ...contourMeta,
         }
     });
     
@@ -766,7 +846,8 @@ export function createGoldTierMiteredFrame(
             reinforcement: cornerReinforcement,
             drainageChannels: true,
             chambers: profile.metadata?.chambers,
-            gasketGrooves: profile.metadata?.gasketGrooves
+            gasketGrooves: profile.metadata?.gasketGrooves,
+            ...contourMeta,
         }
     });
     
@@ -788,7 +869,8 @@ export function createGoldTierMiteredFrame(
             reinforcement: cornerReinforcement,
             hingeSide: true,
             chambers: profile.metadata?.chambers,
-            gasketGrooves: profile.metadata?.gasketGrooves
+            gasketGrooves: profile.metadata?.gasketGrooves,
+            ...contourMeta,
         }
     });
     
@@ -809,7 +891,8 @@ export function createGoldTierMiteredFrame(
             reinforcement: cornerReinforcement,
             lockSide: true,
             chambers: profile.metadata?.chambers,
-            gasketGrooves: profile.metadata?.gasketGrooves
+            gasketGrooves: profile.metadata?.gasketGrooves,
+            ...contourMeta,
         }
     });
     
@@ -2329,13 +2412,19 @@ function generateGenericGeometries(
     const packRes = resolvedProfiles.packResolution;
     const invalidTrackDefaulted =
       resolvedProfiles.trackClearanceDiagnostic?.applied === 'system_default';
+    const contourDerived = frameProfile.representation === 'contour_derived';
+    const contourInvalidFallback = Boolean(frameProfile.contourValidationFailure);
     const previewAuthority: FrameGeometry['previewAuthority'] = !packRes.ok
       ? 'unresolved_fallback'
       : packRes.fingerprintMismatch
         ? 'fingerprint_mismatch_simplified'
         : invalidTrackDefaulted
           ? 'invalid_track_clearance_defaulted'
-          : 'resolved_simplified';
+          : contourInvalidFallback
+            ? 'invalid_contour_simplified_fallback'
+            : contourDerived
+              ? 'resolved_contour_derived'
+              : 'resolved_simplified';
 
     return {
         frame: { profile: frameProfile, parts: frameParts },

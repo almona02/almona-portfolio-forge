@@ -18,6 +18,7 @@ import { SYSTEM_PACKS } from '@/data/systemPacks';
 import { loadCustomSystems } from '@/lib/fabricator/customSystemStorage';
 import { validateSlidingTrackClearanceMm } from '@/lib/fabricator/studio/slidingTrackClearanceContract';
 import { loadLocalWorkshopPackRevision } from '@/lib/fabricator/studio/workshopPackHistory';
+import { contourGeometryDigest } from '@/lib/3d/profileContourGeometry';
 
 /** UTF-16 code-unit order (deterministic; not localeCompare). */
 function compareUtf16(left: string, right: string): number {
@@ -72,7 +73,7 @@ export type StudioEngineeringValidation =
 
 /** BOM-affecting profile slice — aligned with bomCacheIdentity packProfileBomSlice fields. */
 export function packProfileGeometrySlice(profile: Profile): Record<string, unknown> {
-  return {
+  const slice: Record<string, unknown> = {
     id: profile.id ?? null,
     role: profile.profileRole ?? null,
     width: Number(profile.width) || 0,
@@ -85,6 +86,12 @@ export function packProfileGeometrySlice(profile: Profile): Record<string, unkno
     innerGap: Number(profile.innerGap) || 0,
     material: profile.material ?? null,
   };
+  // FP-3D-001: contour digest only when contour is present — preserves fingerprints
+  // for previously accepted dimension-only historical bindings (no silent reinterpret).
+  if (profile.contourGeometry) {
+    slice.contourDigest = contourGeometryDigest(profile.contourGeometry);
+  }
+  return slice;
 }
 
 export function fingerprintPackProfileGeometry(pack: SystemPack): string {

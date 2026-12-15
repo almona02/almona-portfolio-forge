@@ -528,6 +528,30 @@ export interface Profile {
     /** Face width of the profile (mm) used for thermal calc */
     faceWidth?: number;
   };
+
+  /**
+   * FP-3D-001 — Optional contour-derived cross-section (mm, local XY).
+   * When present and valid, frame extrusion prefers this over simplified rectangles.
+   * Typed loosely here to avoid a circular import with lib/3d; runtime shape is
+   * `ProfileContourGeometry` in `profileContourGeometry.ts`.
+   */
+  contourGeometry?: {
+    units: 'mm';
+    outer: Array<{ x: number; y: number }>;
+    cavities: Array<Array<{ x: number; y: number }>>;
+    datum: { x: number; y: number; description: string };
+    orientation: 'local_xy_extrude_z';
+    revision: string;
+    provenance: {
+      kind: 'synthetic_qualification' | 'commercial_supplier' | 'simplified_procedural';
+      label: string;
+      sourceDocumentRevision?: string | null;
+      manufacturer?: string | null;
+      systemId?: string | null;
+      profileId?: string | null;
+    };
+    representation: 'contour_derived' | 'simplified_rectangular';
+  };
 }
 
 export interface FabricatorAccessory {
