@@ -173,9 +173,15 @@ export interface WindowUnit {
     studioEngineeringBinding?: {
       packId: string;
       packSource: 'catalog' | 'custom';
+      /** Historical revision pin for custom workshop packs (FP-STUDIO-003). */
       packVersion: string | number | null;
+      /** Tenant / workshop owner for history isolation. */
+      ownerUserId?: string | null;
       profileGeometryFingerprint: string;
+      /** Cut-length calibration metadata only — not a 3D geometric offset. */
       assemblyClearanceMm: number | null;
+      /** Geometric sliding track clearance (mm) when bound; mirrors pack.studioAssemblyGeometry. */
+      slidingTrackClearanceMm?: number | null;
       synthetic: boolean;
       boundAt: string;
       manufacturingAuthorityStatus: 'unavailable';
@@ -638,6 +644,8 @@ export interface SystemPackMeta {
   category?: string;
   /** Default stock bar length in mm for this system, if known */
   defaultStockLengthMm?: number;
+  /** FP-STUDIO-003 — workshop / catalog revision stamp when versioned. */
+  version?: number | string;
 }
 
 /**
@@ -670,6 +678,22 @@ export interface SystemPack {
   defaultGrid?: WindowGrid;
   /** Optional profiles array for BOM generation with accurate dimensions */
   profiles?: Profile[];
+  /**
+   * FP-STUDIO-002 — Optional geometric assembly parameters for DESIGN/SIMULATION previews.
+   * Not manufacturing authority. Synthetic values must set synthetic:true.
+   * Distinct from CuttingCalibration.variations.assemblyClearance (cut-length only).
+   */
+  studioAssemblyGeometry?: {
+    /** Sliding track Z clearance inside frame depth (mm). Affects track rail positions. */
+    slidingTrackClearanceMm?: number;
+    /** True when values are synthetic test/demo knobs — never supplier approval. */
+    synthetic?: boolean;
+  };
+  /**
+   * FP-STUDIO-003 — Monotonic workshop revision when persisted via versioned save.
+   * Mirrors fabricator_system_packs.version / history.version. Not manufacturing authority.
+   */
+  version?: number;
 }
 
 /**

@@ -16,6 +16,8 @@ import { WAVE1_UPVC } from '@/lib/fabricator/catalogue/approvedWave1Systems';
 import type { Profile, SystemPack, WindowUnit } from '@/types/fabricator';
 import { SYSTEM_PACKS } from '@/data/systemPacks';
 import { loadCustomSystems } from '@/lib/fabricator/customSystemStorage';
+import { validateSlidingTrackClearanceMm } from '@/lib/fabricator/studio/slidingTrackClearanceContract';
+import { loadLocalWorkshopPackRevision } from '@/lib/fabricator/studio/workshopPackHistory';
 
 /** UTF-16 code-unit order (deterministic; not localeCompare). */
 function compareUtf16(left: string, right: string): number {
@@ -33,21 +35,34 @@ export type StudioPackSource = 'catalog' | 'custom';
 export type StudioEngineeringBinding = {
   packId: string;
   packSource: StudioPackSource;
-  /** Pack meta.version or StoredSystemPack.version when available. */
+  /**
+   * Historical revision identity for custom workshop packs (maps to
+   * fabricator_system_pack_history.version / local workshop history).
+   * When set with packSource:'custom', resolution uses the immutable snapshot —
+   * not the live overlay. A fingerprint alone is not durable storage.
+   */
   packVersion: string | number | null;
+  /**
+   * Workshop / tenant owner for history isolation. Cross-tenant history access is rejected.
+   * Null = unauthenticated local workshop draft.
+   */
+  ownerUserId?: string | null;
   /** Deterministic hash of BOM-affecting profile geometry on the bound pack. */
   profileGeometryFingerprint: string;
   /**
-   * Declared assembly clearance (mm) aligned with CuttingCalibration.variations.assemblyClearance.
-   * FP-STUDIO-001R: stored for revision binding only — NOT yet consumed by production
-   * 3D/BOM/cut geometry. Do not treat as operationally effective until a future
-   * System Studio assembly-propagation milestone wires EnhancedCalibrationManager.
+   * Cut-length calibration metadata aligned with CuttingCalibration.variations.assemblyClearance.
+   * EnhancedCalibrationManager adds this to adjusted cut length — it is NOT a 3D track/sash offset.
    */
   assemblyClearanceMm: number | null;
+  /**
+   * Geometric sliding-track Z clearance (mm) inside frame depth — FP-STUDIO-002 operational
+   * assembly relationship for DESIGN/SIMULATION previews. Distinct from assemblyClearanceMm.
+   */
+  slidingTrackClearanceMm?: number | null;
   /** True when clearance/geometry knobs are synthetic test parameters — never manufacturing authority. */
   synthetic: boolean;
   boundAt: string;
-  /** Always unavailable for Wave-1 UPVC under this authorization. */
+  /** Always unavailable for Wave-1 UPVC under this authorization. Client flags cannot elevate this. */
   manufacturingAuthorityStatus: 'unavailable';
 };
 
@@ -84,7 +99,82 @@ export function fingerprintPackProfileGeometry(pack: SystemPack): string {
       const rightRole = typeof b.role === 'string' ? b.role : '';
       return compareUtf16(leftRole, rightRole);
     });
-  return sha256HexSync(JSON.stringify(profiles));
+  const assembly = {
+    slidingTrackClearanceMm: readSlidingTrackClearanceMm(pack),
+    synthetic: pack.studioAssemblyGeometry?.synthetic === true,
+  };
+  return sha256HexSync(JSON.stringify({ profiles, assembly }));
+}
+
+/** Geometric sliding-track clearance (mm) from pack contract; null when unset. */
+export function readSlidingTrackClearanceMm(pack: SystemPack): number | null {
+  const mm = pack.studioAssemblyGeometry?.slidingTrackClearanceMm;
+  if (typeof mm !== 'number' || !Number.isFinite(mm) || mm < 0) return null;
+  return mm;
+}
+
+/** Frame depth datum (mm) for track layout — matches generateProfileCrossSection (height→depth). */
+export function resolveFrameDepthMmForTrackClearance(pack: SystemPack): number {
+  const depthProfile = resolveSystemPackProfiles(pack).find(
+    (p) => p.profileRole === 'frame' || p.id === WAVE1_UPVC.frameProfileId,
+  );
+  if (typeof depthProfile?.height === 'number' && depthProfile.height > 0) return depthProfile.height;
+  if (typeof depthProfile?.width === 'number' && depthProfile.width > 0) return depthProfile.width;
+  return 60;
+}
+
+/**
+ * Apply FP-STUDIO-002/002R geometric track clearance to a workshop pack.
+ * Validates against geometry-derived feasibility limits — does not silently clamp.
+ * Synthetic values must pass synthetic:true — never manufacturing authority.
+ */
+export function applyStudioSlidingTrackClearance(
+  pack: SystemPack,
+  slidingTrackClearanceMm: number,
+  options: { synthetic?: boolean; frameDepthMm?: number } = {},
+): SystemPack {
+  const depthMm = options.frameDepthMm ?? resolveFrameDepthMmForTrackClearance(pack);
+  const validated = validateSlidingTrackClearanceMm(slidingTrackClearanceMm, depthMm);
+  if (!validated.ok) {
+    throw new Error(
+      `invalid_sliding_track_clearance:${validated.errors[0] ?? 'unknown'}`,
+    );
+  }
+
+  return {
+    ...pack,
+    studioAssemblyGeometry: {
+      ...(pack.studioAssemblyGeometry ?? {}),
+      slidingTrackClearanceMm: validated.valueMm,
+      synthetic: options.synthetic === true,
+    },
+  };
+}
+
+/**
+ * BOM/estimate pack resolution aligned with binding-aware 3D.
+ * Catalog-bound poses keep catalog packs even when a live overlay exists.
+ */
+export function resolvePackForBomEstimate(
+  unit: WindowUnit,
+  fallbackPack: SystemPack,
+): { pack: SystemPack; unresolved: boolean; source: StudioPackSource | 'fallback' } {
+  // Without a Studio binding, the caller-supplied pack is authoritative for this
+  // estimate (preserves explicit pack id / workshop overlay passed into BOM).
+  // Binding-aware historical/catalog resolution applies only when a binding exists.
+  const binding = readStudioBinding(unit);
+  if (!binding) {
+    return { pack: fallbackPack, unresolved: false, source: 'fallback' };
+  }
+  const resolved = resolveEngineeringPackForGeometry(unit);
+  if (resolved.ok) {
+    return {
+      pack: resolved.pack,
+      unresolved: resolved.fingerprintMismatch,
+      source: resolved.source,
+    };
+  }
+  return { pack: fallbackPack, unresolved: true, source: 'fallback' };
 }
 
 export function buildStudioEngineeringBinding(
@@ -92,25 +182,36 @@ export function buildStudioEngineeringBinding(
   source: StudioPackSource,
   options: {
     assemblyClearanceMm?: number | null;
+    slidingTrackClearanceMm?: number | null;
     synthetic?: boolean;
     boundAt?: string;
+    ownerUserId?: string | null;
+    /** Ignored — manufacturing authority cannot be granted by client input. */
+    manufacturingAuthorityStatus?: unknown;
   } = {},
 ): StudioEngineeringBinding {
   const storedVersion = (pack as { version?: number | string }).version;
   const metaVersion = (pack.meta as { version?: number | string } | undefined)?.version;
   const version: string | number | null =
     storedVersion ?? metaVersion ?? null;
+  const trackMm =
+    typeof options.slidingTrackClearanceMm === 'number' && Number.isFinite(options.slidingTrackClearanceMm)
+      ? options.slidingTrackClearanceMm
+      : readSlidingTrackClearanceMm(pack);
   return {
     packId: pack.meta?.id ?? (pack as { id?: string }).id ?? '',
     packSource: source,
     packVersion: version,
+    ownerUserId: options.ownerUserId ?? null,
     profileGeometryFingerprint: fingerprintPackProfileGeometry(pack),
     assemblyClearanceMm:
       typeof options.assemblyClearanceMm === 'number' && Number.isFinite(options.assemblyClearanceMm)
         ? options.assemblyClearanceMm
         : null,
-    synthetic: options.synthetic === true,
+    slidingTrackClearanceMm: trackMm,
+    synthetic: options.synthetic === true || pack.studioAssemblyGeometry?.synthetic === true,
     boundAt: options.boundAt ?? new Date().toISOString(),
+    // Never honor client-provided approval / authority elevation.
     manufacturingAuthorityStatus: 'unavailable',
   };
 }
@@ -167,6 +268,20 @@ export function resolveEngineeringPackForGeometry(
     const fingerprintMismatch =
       Boolean(binding.profileGeometryFingerprint) &&
       binding.profileGeometryFingerprint !== fp;
+    // Historical revision binds: fingerprint mismatch must not silently substitute another configuration.
+    const pinnedRevision =
+      binding.packSource === 'custom' &&
+      binding.packVersion != null &&
+      String(binding.packVersion).trim() !== '';
+    if (fingerprintMismatch && pinnedRevision) {
+      return {
+        ok: false,
+        pack: null,
+        source: null,
+        unresolvedReason: 'fingerprint_mismatch_historical_revision',
+        fingerprintMismatch: true,
+      };
+    }
     return {
       ok: true,
       pack: resolved.pack,
@@ -206,6 +321,10 @@ export function resolveEngineeringPackForGeometry(
 /**
  * Resolve pack for a frozen binding. Catalog-bound designs keep the built-in
  * approved geometry even if a later workshop draft overlays the same id.
+ *
+ * Custom binds with packVersion pin resolve the immutable workshop history
+ * snapshot (local mirror of fabricator_system_pack_history). Missing history
+ * is unresolved — live overlay must not silently substitute.
  */
 export function resolvePackForBinding(
   binding: StudioEngineeringBinding,
@@ -237,6 +356,62 @@ export function resolvePackForBinding(
     return { ok: true, pack: fromCatalog, source: 'catalog' };
   }
 
+  const versionRaw = binding.packVersion;
+  const versionNum =
+    typeof versionRaw === 'number'
+      ? versionRaw
+      : typeof versionRaw === 'string' && versionRaw.trim() !== ''
+        ? Number(versionRaw)
+        : null;
+
+  if (versionNum != null && Number.isFinite(versionNum) && versionNum >= 1) {
+    const hist = loadLocalWorkshopPackRevision(
+      id,
+      Math.trunc(versionNum),
+      binding.ownerUserId ?? null,
+    );
+    if (hist.ok) {
+      return { ok: true, pack: hist.pack, source: 'custom' };
+    }
+    if (hist.reason === 'cross_tenant_history_forbidden') {
+      return {
+        ok: false,
+        error: {
+          code: 'UNKNOWN_SYSTEM_PACK',
+          message: `Historical workshop revision ${id}@v${versionNum} unresolved (${hist.reason}).`,
+          packId: id,
+        },
+      };
+    }
+    // Compatibility: when the immutable snapshot was never recorded, allow the live
+    // workshop pack only if its stamped version and geometry fingerprint still match
+    // the binding — never a newer/mutated overlay.
+    const live = loadCustomSystems().find((p) => p.meta.id === id && !p.isArchived);
+    const liveVersion =
+      typeof live?.version === 'number'
+        ? live.version
+        : typeof live?.meta?.version === 'number'
+          ? live.meta.version
+          : null;
+    if (
+      live &&
+      liveVersion === Math.trunc(versionNum) &&
+      binding.profileGeometryFingerprint &&
+      fingerprintPackProfileGeometry(live) === binding.profileGeometryFingerprint
+    ) {
+      return { ok: true, pack: live, source: 'custom' };
+    }
+    return {
+      ok: false,
+      error: {
+        code: 'UNKNOWN_SYSTEM_PACK',
+        message: `Historical workshop revision ${id}@v${versionNum} unresolved (${hist.reason}).`,
+        packId: id,
+      },
+    };
+  }
+
+  // Legacy custom bind without revision pin — live overlay (pre-003 behavior).
   const fromCustom = loadCustomSystems().find((p) => p.meta.id === id && !p.isArchived);
   if (!fromCustom) {
     return {
@@ -271,6 +446,14 @@ export function validateStudioEngineeringConfig(
   if (clearance != null && (!Number.isFinite(clearance) || clearance < 0)) {
     errors.push('invalid_assembly_clearance');
   }
+  if (pack.studioAssemblyGeometry?.slidingTrackClearanceMm != null) {
+    const depthMm = resolveFrameDepthMmForTrackClearance(pack);
+    const trackCheck = validateSlidingTrackClearanceMm(
+      pack.studioAssemblyGeometry.slidingTrackClearanceMm,
+      depthMm,
+    );
+    if (!trackCheck.ok) errors.push(...trackCheck.errors);
+  }
 
   // Sliding fixture expects a sash-capable profile; role naming varies (sash / sash_sliding / sash_casement).
   const sash = profiles.find(
@@ -295,7 +478,9 @@ export function bindUnitToStudioEngineering(
   source: StudioPackSource,
   options: {
     assemblyClearanceMm?: number | null;
+    slidingTrackClearanceMm?: number | null;
     synthetic?: boolean;
+    ownerUserId?: string | null;
   } = {},
 ): WindowUnit {
   const binding = buildStudioEngineeringBinding(pack, source, options);
@@ -318,8 +503,10 @@ export function createSyntheticWorkshopOverlay(
   adjustments: {
     /** Synthetic frame width mm — test-only; not a manufacturer approval. */
     frameWidthMm?: number;
-    /** Synthetic assembly clearance mm — maps to CuttingCalibration.variations.assemblyClearance contract. */
+    /** Cut-length calibration metadata only — not a 3D geometric offset. */
     assemblyClearanceMm?: number;
+    /** Geometric sliding track Z clearance (mm) — FP-STUDIO-002 operational assembly knob. */
+    slidingTrackClearanceMm?: number;
   },
 ): { pack: SystemPack; assemblyClearanceMm: number | null; synthetic: true } | null {
   const base = SYSTEM_PACKS.find((p) => p.meta.id === basePackId);
@@ -345,7 +532,7 @@ export function createSyntheticWorkshopOverlay(
 
   const priorMetaVersion = (base.meta as { version?: number }).version;
   const nextMetaVersion = typeof priorMetaVersion === 'number' ? priorMetaVersion + 1 : 1;
-  const pack = {
+  let pack = {
     ...base,
     profiles,
     meta: {
@@ -357,6 +544,12 @@ export function createSyntheticWorkshopOverlay(
     },
     version: 1,
   } as SystemPack;
+
+  if (typeof adjustments.slidingTrackClearanceMm === 'number') {
+    pack = applyStudioSlidingTrackClearance(pack, adjustments.slidingTrackClearanceMm, {
+      synthetic: true,
+    });
+  }
 
   return {
     pack,

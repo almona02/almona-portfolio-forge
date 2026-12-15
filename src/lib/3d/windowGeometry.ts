@@ -20,9 +20,15 @@ import { getPatternById, type EgyptianPattern } from '@/lib/fabricator/presetUti
 import { BORDER_ORDER, partRefKey, placementFromBarType } from '@/lib/fabricator/assembly/partRef';
 import { normalizeOpeningType } from '@/lib/fabricator/openingType';
 import {
+  readSlidingTrackClearanceMm,
   resolveEngineeringPackForGeometry,
+  resolveFrameDepthMmForTrackClearance,
   type GeometryPackResolution,
 } from '@/lib/fabricator/studio/studioEngineeringBinding';
+import {
+  formatSlidingTrackClearanceError,
+  validateSlidingTrackClearanceMm,
+} from '@/lib/fabricator/studio/slidingTrackClearanceContract';
 import { resolveSystemPackProfiles } from '@/lib/fabricator/engineering/resolveSystemPackProfiles';
 import { FabricationData, Profile, WindowUnit } from '@/types/fabricator';
 import { FeatureFlagManager } from '../featureFlags';
@@ -342,8 +348,28 @@ export interface FrameGeometry {
     /**
      * FP-STUDIO-001R — How pack profiles were resolved for this simplified preview.
      * Not manufacturing authority. Exact DXF cross-section accuracy is not claimed.
+     * FrameGeometry is never a fabrication/cutting authority.
      */
     engineeringPackResolution?: GeometryPackResolution;
+    /**
+     * Preview authority label for UI.
+     * unresolved_fallback / fingerprint_mismatch_simplified must not be shown as exact resolved profiles.
+     * invalid_track_clearance_defaulted: stored clearance rejected; default track layout shown — not the saved value.
+     */
+    previewAuthority?:
+      | 'resolved_simplified'
+      | 'unresolved_fallback'
+      | 'fingerprint_mismatch_simplified'
+      | 'invalid_track_clearance_defaulted';
+    /**
+     * FP-STUDIO-002R-CLOSE — When a persisted track clearance is invalid, preview uses default
+     * layout but preserves the stored source value for diagnosis (never auto-overwrites storage).
+     */
+    trackClearanceDiagnostic?: {
+      storedMm: number | null;
+      applied: 'validated' | 'system_default';
+      reason: string;
+    };
 }
 
 // ============================================================================
@@ -1477,14 +1503,56 @@ function resolveSystemProfiles(
   supportsFlyScreen: boolean;
   isThreeTrack: boolean;
   packResolution: GeometryPackResolution;
+  slidingTrackClearanceM: number | null;
+  trackClearanceDiagnostic: FrameGeometry['trackClearanceDiagnostic'];
 } {
   const packResolution = resolveEngineeringPackForGeometry(windowUnit);
 
-  // Unresolved / missing pack: do not conceal with an unrelated catalog substitute.
-  // Fall back only to the unit's own component profile (or default), never SYSTEM_PACKS.find.
+  // Unresolved / missing pack: do not use an unrelated catalog substitute.
+  // Preview continues with the unit component profile or a default profile shape —
+  // that fallback is a NON-AUTHORITATIVE simplified preview, not an exact resolved pack profile.
   const profiles = packResolution.ok
     ? resolveSystemPackProfiles(packResolution.pack)
     : [];
+
+  let slidingTrackClearanceM: number | null = null;
+  let trackClearanceDiagnostic: FrameGeometry['trackClearanceDiagnostic'];
+  if (packResolution.ok) {
+    const rawStored = packResolution.pack.studioAssemblyGeometry?.slidingTrackClearanceMm;
+    const storedPresent =
+      rawStored !== undefined && rawStored !== null && !(typeof rawStored === 'string' && rawStored === '');
+    const mm = readSlidingTrackClearanceMm(packResolution.pack);
+    if (storedPresent) {
+      const depthMm = resolveFrameDepthMmForTrackClearance(packResolution.pack);
+      const validated = validateSlidingTrackClearanceMm(
+        mm ?? rawStored,
+        depthMm,
+      );
+      if (validated.ok) {
+        slidingTrackClearanceM = validated.valueMm / 1000;
+        trackClearanceDiagnostic = {
+          storedMm: validated.valueMm,
+          applied: 'validated',
+          reason: 'ok',
+        };
+      } else {
+        // Invalid persisted value: do not apply; show system-default track layout and expose diagnostic.
+        // Do not overwrite the stored configuration.
+        const storedMm =
+          typeof mm === 'number'
+            ? mm
+            : typeof rawStored === 'number' && Number.isFinite(rawStored)
+              ? rawStored
+              : null;
+        trackClearanceDiagnostic = {
+          storedMm,
+          applied: 'system_default',
+          reason: formatSlidingTrackClearanceError(validated),
+        };
+        slidingTrackClearanceM = null;
+      }
+    }
+  }
   const opening = normalizeOpeningType(windowUnit.type, windowUnit.grid);
   const door = isDoorUnit(windowUnit, pattern?.type);
 
@@ -1542,6 +1610,8 @@ function resolveSystemProfiles(
     supportsFlyScreen,
     isThreeTrack,
     packResolution,
+    slidingTrackClearanceM,
+    trackClearanceDiagnostic,
   };
 }
 
@@ -1556,7 +1626,17 @@ function clampWithinFrameDepth(
   return Math.max(-limit, Math.min(limit, z));
 }
 
-function getSlidingTrackLayout(frameDepth: number, trackCount: number): {
+/**
+ * Sliding track Z layout inside frame depth (meters).
+ * Optional trackClearanceM overrides the default geometric clearance
+ * (from SystemPack.studioAssemblyGeometry.slidingTrackClearanceMm / 1000).
+ * Not CuttingCalibration.variations.assemblyClearance (cut-length only).
+ */
+function getSlidingTrackLayout(
+  frameDepth: number,
+  trackCount: number,
+  options?: { trackClearanceM?: number },
+): {
   trackPositions: number[];
   trackDepth: number;
   trackHeight: number;
@@ -1565,7 +1645,11 @@ function getSlidingTrackLayout(frameDepth: number, trackCount: number): {
   const safeDepth = Math.max(frameDepth, 0.04);
   const trackDepth = Math.min(0.015, safeDepth * 0.2);
   const trackHeight = Math.min(0.008, safeDepth * 0.12);
-  const trackClearance = Math.min(0.01, safeDepth * 0.15);
+  const defaultClearance = Math.min(0.01, safeDepth * 0.15);
+  const trackClearance =
+    typeof options?.trackClearanceM === 'number' && Number.isFinite(options.trackClearanceM) && options.trackClearanceM >= 0
+      ? options.trackClearanceM
+      : defaultClearance;
 
   if (trackCount <= 1) {
     return {
@@ -1674,7 +1758,11 @@ function generateGenericGeometries(
       normalizeOpeningType(windowUnit.type, windowUnit.grid) === 'sliding'
     );
     const trackCount = resolvedProfiles.isThreeTrack || resolvedProfiles.supportsFlyScreen ? 3 : 2;
-    const slidingTrackLayout = hasSlidingCells ? getSlidingTrackLayout(frameProfile.depth || 0.05, trackCount) : null;
+    const slidingTrackLayout = hasSlidingCells
+      ? getSlidingTrackLayout(frameProfile.depth || 0.05, trackCount, {
+          trackClearanceM: resolvedProfiles.slidingTrackClearanceM ?? undefined,
+        })
+      : null;
     const hasScreenTrack = trackCount === 3;
     const usableTracks = Math.max(1, trackCount - (hasScreenTrack ? 1 : 0));
     const slidingTrackByCell = windowUnit.grid
@@ -2238,13 +2326,26 @@ function generateGenericGeometries(
         }
     }
 
+    const packRes = resolvedProfiles.packResolution;
+    const invalidTrackDefaulted =
+      resolvedProfiles.trackClearanceDiagnostic?.applied === 'system_default';
+    const previewAuthority: FrameGeometry['previewAuthority'] = !packRes.ok
+      ? 'unresolved_fallback'
+      : packRes.fingerprintMismatch
+        ? 'fingerprint_mismatch_simplified'
+        : invalidTrackDefaulted
+          ? 'invalid_track_clearance_defaulted'
+          : 'resolved_simplified';
+
     return {
         frame: { profile: frameProfile, parts: frameParts },
         sashes,
         fixedGlass,
         fixedSpacers,
         muntins,
-        engineeringPackResolution: resolvedProfiles.packResolution,
+        engineeringPackResolution: packRes,
+        previewAuthority,
+        trackClearanceDiagnostic: resolvedProfiles.trackClearanceDiagnostic,
     };
 }
 

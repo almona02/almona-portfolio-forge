@@ -297,9 +297,24 @@ export const BOMReviewPanel: React.FC = () => {
               </Badge>
             </div>
           </div>
-          {bom.qualification?.status !== 'qualified' && (
+          {bom.studioEngineeringUnresolved === true && (
+            <div
+              className="mt-3 text-sm text-destructive space-y-1"
+              data-testid="bom-studio-engineering-unresolved"
+              dir="auto"
+            >
+              <p className="font-semibold">Unresolved engineering configuration</p>
+              <p>
+                Engineering configuration unresolved. Do not use this estimate or quotation as verified
+                engineering or manufacturing output. Confidence is forced to 0; not manufacturing-qualified
+                and not manufacturing-authorized. Non-authoritative estimate generation may still be
+                permitted by existing quotation workflows.
+              </p>
+            </div>
+          )}
+          {bom.qualification?.status !== 'qualified' && bom.studioEngineeringUnresolved !== true && (
             <div className="mt-3 text-sm text-warning/80 space-y-1" data-testid="bom-gate-actions">
-              <p>Manufacturing release blocked. Resolve via:</p>
+              <p>Non-authoritative estimate — manufacturing qualification and manufacturing authority not granted. Resolve via:</p>
               <ul className="list-disc list-inside">
                 {(bom.qualification?.reasons ?? ['Manufacturing qualification evidence is missing']).map((reason) => (
                   <li key={reason}>{reason}</li>

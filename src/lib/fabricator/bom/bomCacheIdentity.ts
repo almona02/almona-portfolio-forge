@@ -100,11 +100,21 @@ function packContentSlice(systemPack: SystemPack): unknown {
         return compareUtf16(leftRole, rightRole);
       })
     : [];
+  const assembly = (systemPack as {
+    studioAssemblyGeometry?: { slidingTrackClearanceMm?: number; synthetic?: boolean };
+  }).studioAssemblyGeometry;
   return {
     id: systemPack.id ?? meta?.id ?? null,
     metaId: meta?.id ?? null,
     version: meta?.version ?? (systemPack as { version?: unknown }).version ?? null,
     profiles: profileSlices,
+    // Geometric Studio assembly knobs (placement) — not cut-length calibration.
+    studioAssemblyGeometry: assembly
+      ? {
+          slidingTrackClearanceMm: Number(assembly.slidingTrackClearanceMm) || 0,
+          synthetic: assembly.synthetic === true,
+        }
+      : null,
   };
 }
 
