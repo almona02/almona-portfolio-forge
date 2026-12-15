@@ -49,6 +49,14 @@ export type DxfWarningSummary = {
   samples?: string[];
 };
 
+export type DxfSourcePreviewEntity = {
+  handle: string;
+  dxftype: string;
+  layer: string;
+  points_mm: DxfExtractedPoint[];
+  representation?: string;
+};
+
 export type DxfExtractResponse = {
   status: string;
   source_sha256?: string;
@@ -63,6 +71,13 @@ export type DxfExtractResponse = {
   unit_declaration?: string;
   unit_to_mm_factor?: number;
   tolerances?: Record<string, unknown>;
+  inventory?: {
+    layers?: Record<string, number>;
+    entity_counts?: Record<string, number>;
+    unsupported_present?: string[];
+    dxf_version?: string;
+    entity_total?: number;
+  };
   candidates?: DxfProfileCandidate[];
   candidate_count?: number;
   selection_policy?: string;
@@ -70,6 +85,19 @@ export type DxfExtractResponse = {
   warnings?: string[];
   warning_summary?: DxfWarningSummary[];
   blocking_diagnostics?: DxfWarningSummary[];
+  scope?: {
+    include_layers?: string[] | null;
+    include_handles?: string[] | null;
+    notes?: string[];
+    classification?: string | null;
+    complete_supplier_profile?: boolean | null;
+    scope_warning?: string | null;
+  };
+  source_preview?: {
+    coordinate_space?: string;
+    note?: string;
+    entities?: DxfSourcePreviewEntity[];
+  };
   acceptance?: {
     contour_pending_operator_review?: boolean;
     auto_commercial_approval?: boolean;
@@ -203,8 +231,13 @@ export function decideContourAcceptance(args: {
   candidate?: DxfProfileCandidate | null;
   /** Explicit operator confirmation (distinct from discovery). */
   operatorConfirmed: boolean;
+  /**
+   * When true (FP-DXF-002-CLOSE confirmation path), never fall through to
+   * single-candidate auto-selection — caller must supply the selected candidate.
+   */
+  requireExplicitCandidate?: boolean;
 }): ContourAcceptanceDecision {
-  const { base, extract, operatorConfirmed } = args;
+  const { base, extract, operatorConfirmed, requireExplicitCandidate } = args;
   const blocking = collectBlockingDiagnostics(extract);
   const pendingBase: Profile = {
     ...base,
@@ -282,12 +315,19 @@ export function decideContourAcceptance(args: {
   }
 
   const candidates = extract.candidates ?? [];
+  // FP-DXF-002-CLOSE recognition confirm: requireExplicitCandidate disables single-candidate fallthrough.
   const candidate =
-    args.candidate ?? (candidates.length === 1 ? candidates[0] : null);
+    args.candidate ??
+    (!requireExplicitCandidate && candidates.length === 1 ? candidates[0] : null);
   if (!candidate) {
+    const reason = requireExplicitCandidate
+      ? 'explicit_selection_required'
+      : candidates.length > 1
+        ? 'multi_candidate_requires_selection'
+        : 'no_candidate';
     return {
       accepted: false,
-      reason: candidates.length > 1 ? 'multi_candidate_requires_selection' : 'no_candidate',
+      reason,
       profile: {
         ...pendingBase,
         specifications: {

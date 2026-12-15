@@ -598,6 +598,98 @@ def _scale_ring(ring: ContourRing, factor: float) -> Optional[ContourRing]:
     )
 
 
+def _entity_layer(ent: Any) -> str:
+    return str(getattr(getattr(ent, "dxf", None), "layer", "") or "")
+
+
+def _entity_handle(ent: Any) -> str:
+    return str(getattr(getattr(ent, "dxf", None), "handle", "") or "")
+
+
+def _filter_entities_by_scope(
+    entities: Sequence[Any],
+    *,
+    include_layers: Optional[Sequence[str]] = None,
+    include_handles: Optional[Sequence[str]] = None,
+) -> Tuple[List[Any], List[str]]:
+    """
+    Operator source isolation (FP-DXF-002). Empty filters ⇒ no restriction.
+    Incomplete selections that yield no closed candidates remain unresolved upstream.
+    """
+    notes: List[str] = []
+    layer_set = {x.strip() for x in (include_layers or []) if str(x).strip()}
+    handle_set = {x.strip().upper() for x in (include_handles or []) if str(x).strip()}
+    if not layer_set and not handle_set:
+        return list(entities), notes
+    out: List[Any] = []
+    for ent in entities:
+        layer_ok = (not layer_set) or (_entity_layer(ent) in layer_set)
+        handle_ok = (not handle_set) or (_entity_handle(ent).upper() in handle_set)
+        if layer_ok and handle_ok:
+            out.append(ent)
+    notes.append(
+        f"scope_filter:layers={sorted(layer_set) or 'ALL'}:handles={len(handle_set) or 'ALL'}:kept={len(out)}"
+    )
+    return out, notes
+
+
+def _source_preview_polylines(
+    entities: Sequence[Any],
+    unit_factor: float,
+    chord_dev: float,
+    *,
+    max_entities: int = 400,
+) -> List[Dict[str, Any]]:
+    """
+    Supported source edges in millimetres for interactive overlay.
+    Distinct from reconstructed candidate rings — tessellated where curves exist.
+    """
+    preview: List[Dict[str, Any]] = []
+    for ent in entities:
+        if len(preview) >= max_entities:
+            break
+        t = ent.dxftype()
+        if t not in {"LINE", "ARC", "CIRCLE", "LWPOLYLINE", "POLYLINE"}:
+            continue
+        try:
+            path = make_path(ent)
+            pts = _flatten_path_to_points(path, chord_dev)
+            if abs(unit_factor - 1.0) > 1e-15:
+                pts = [Point2(p.x * unit_factor, p.y * unit_factor) for p in pts]
+            if len(pts) < 2 or not _coords_finite(pts):
+                continue
+            # Straight LINE → source_edge; ARC/CIRCLE → tessellated;
+            # LWPOLYLINE with bulges → tessellated; straight LWPOLYLINE → source_edge.
+            if t == "LINE":
+                representation = "source_edge"
+            elif t in {"ARC", "CIRCLE"}:
+                representation = "source_edge_tessellated"
+            elif t == "LWPOLYLINE":
+                try:
+                    with_bulge = list(ent.get_points("xyb"))
+                    representation = (
+                        "source_edge_tessellated"
+                        if any(abs(float(pt[2])) > 1e-12 for pt in with_bulge)
+                        else "source_edge"
+                    )
+                except Exception:
+                    representation = "source_edge_tessellated"
+            else:
+                representation = "source_edge_tessellated"
+            preview.append(
+                {
+                    "handle": _entity_handle(ent),
+                    "dxftype": t,
+                    "layer": _entity_layer(ent),
+                    "points_mm": [{"x": p.x, "y": p.y} for p in pts],
+                    "representation": representation,
+                }
+            )
+        except Exception:
+            continue
+    return preview
+
+
 def extract_profile_contours(
     file_bytes: bytes,
     *,
@@ -606,6 +698,9 @@ def extract_profile_contours(
     chord_dev_mm: float = CHORD_DEV_MM,
     source_filename: Optional[str] = None,
     provenance_kind: str = "source_file_geometry",
+    include_layers: Optional[Sequence[str]] = None,
+    include_handles: Optional[Sequence[str]] = None,
+    include_source_preview: bool = True,
 ) -> Dict[str, Any]:
     """
     Extract contour candidates from a DXF byte stream.
@@ -613,6 +708,9 @@ def extract_profile_contours(
     If drawing units are unknown/unitless, returns status=needs_unit_confirmation
     unless a *valid* unit_override_mm_factor is provided.
     An *invalid* supplied override returns status=error (never treated as omitted).
+
+    Optional include_layers / include_handles scopes extraction to operator-selected
+    source entities (same extractor — not a second service).
     """
     t0 = time.perf_counter()
     if not file_bytes:
@@ -681,6 +779,11 @@ def extract_profile_contours(
         }
 
     geom_entities, insert_warnings = _iter_geometry_entities(msp)
+    geom_entities, scope_notes = _filter_entities_by_scope(
+        geom_entities,
+        include_layers=include_layers,
+        include_handles=include_handles,
+    )
     rings = _closed_polyline_rings(geom_entities, chord_dev_mm)
     # Always attempt EdgeMiner for open LINE/ARC chains; merge with polyline rings.
     exploded_rings, exploded_warnings = _edges_from_exploded(geom_entities, gap_tol_mm, chord_dev_mm)
@@ -723,10 +826,16 @@ def extract_profile_contours(
         open_chains_note.append(f"open_polylines_unresolved:{open_count}")
 
     candidates = _classify_candidates(unique)
-    raw_warnings = insert_warnings + exploded_warnings + open_chains_note + scale_warnings
+    raw_warnings = insert_warnings + exploded_warnings + open_chains_note + scale_warnings + scope_notes
     warning_summary = _aggregate_warnings(raw_warnings)
     blocking = [w for w in warning_summary if w.get("blocking")]
     elapsed_ms = (time.perf_counter() - t0) * 1000.0
+
+    source_preview = (
+        _source_preview_polylines(geom_entities, unit_factor, chord_dev_mm)
+        if include_source_preview
+        else []
+    )
 
     return {
         "status": "success",
@@ -750,6 +859,28 @@ def extract_profile_contours(
         "candidates": [_candidate_to_dict(c) for c in candidates],
         "candidate_count": len(candidates),
         "selection_policy": "operator_must_confirm_candidate — largest is NOT manufacturing truth",
+        "scope": {
+            "include_layers": list(include_layers) if include_layers else None,
+            "include_handles": list(include_handles) if include_handles else None,
+            "notes": scope_notes,
+            "classification": (
+                "layer_or_handle_scoped"
+                if (include_layers or include_handles)
+                else "full_modelspace_supported_edges"
+            ),
+            "complete_supplier_profile": False if (include_layers or include_handles) else None,
+            "scope_warning": (
+                "Scoped extraction may omit cavities or geometry from excluded source layers — "
+                "not a complete original supplier profile reproduction."
+                if (include_layers or include_handles)
+                else None
+            ),
+        },
+        "source_preview": {
+            "coordinate_space": "millimetres",
+            "note": "Supported source edges for overlay — not a complete DXF viewer; ARC/CIRCLE/bulge edges may be tessellated",
+            "entities": source_preview,
+        },
         "acceptance": {
             "contour_pending_operator_review": True,
             "auto_commercial_approval": False,
@@ -759,6 +890,7 @@ def extract_profile_contours(
             "extract_ms": round(elapsed_ms, 3),
             "file_bytes": len(file_bytes),
             "entity_total": inv["entity_total"],
+            "preview_entity_count": len(source_preview),
         },
         "manufacturingAuthorityStatus": "unavailable",
     }
