@@ -26,13 +26,31 @@ function isServiceRoleKey(key: string): boolean {
 
 const describeLive = RUN_LIVE && url && anonKey ? describe : describe.skip;
 
-async function countEventsForEntity(client: SupabaseClient, entityId: string): Promise<number> {
-  const { count, error } = await client
-    .from('reality_events')
-    .select('event_hash', { count: 'exact', head: true })
-    .eq('entity_id', entityId);
-  if (error) return -1;
-  return count ?? 0;
+async function readTicketAndLedger(client: SupabaseClient, ticketId: string) {
+  const [ticket, ledger] = await Promise.all([
+    client.from('service_tickets').select('*').eq('id', ticketId).single(),
+    client.from('reality_events').select('*').eq('entity_id', ticketId).order('chain_position'),
+  ]);
+  if (ticket.error || !ticket.data) {
+    throw new Error(`Cannot read probe ticket: ${ticket.error?.message ?? 'missing row'}`);
+  }
+  if (ledger.error || !ledger.data) {
+    throw new Error(`Cannot read probe ledger: ${ledger.error?.message ?? 'missing rows'}`);
+  }
+  return { ticket: ticket.data, ledger: ledger.data };
+}
+
+function expectProtectedWriteDenied(
+  error: { code: string; message: string } | null,
+  legacyMessage: RegExp,
+) {
+  // Both database triggers are installed on the RC. Either can reject the direct write.
+  if (error?.code === '42501') {
+    expect(error.message).toBe('Protected ticket fields require govern_ticket_* RPC');
+  } else {
+    expect(error?.code).toBe('23514');
+    expect(error?.message).toMatch(legacyMessage);
+  }
 }
 
 async function recordEventViaAdmin(
@@ -189,16 +207,9 @@ describeLive('P0.11 — Live Supabase service ticketing boundary', () => {
   it('negative path: open → resolved rejected, ticket unchanged, no false success', async () => {
     if (!probeTicketId) throw new Error('probe ticket missing');
 
-    const { data: before } = await admin
-      .from('service_tickets')
-      .select('status')
-      .eq('id', probeTicketId)
-      .single();
-
-    expect(before?.status).toBe('open');
-
-    const eventsBefore = await countEventsForEntity(admin, probeTicketId);
-    expect(eventsBefore).toBeGreaterThanOrEqual(0);
+    const before = await readTicketAndLedger(admin, probeTicketId);
+    expect(before.ticket.status).toBe('open');
+    expect(before.ledger.some((event) => event.event_hash === createEventHash)).toBe(true);
 
     const { data: badRows, error: badErr } = await admin
       .from('service_tickets')
@@ -206,20 +217,9 @@ describeLive('P0.11 — Live Supabase service ticketing boundary', () => {
       .eq('id', probeTicketId)
       .select('status');
 
-    expect(badErr).not.toBeNull();
-    expect(badErr!.message).toMatch(/Invalid ticket status transition|check_violation/i);
+    expect(await readTicketAndLedger(admin, probeTicketId)).toEqual(before);
     expect(badRows ?? []).toHaveLength(0);
-
-    const { data: after } = await admin
-      .from('service_tickets')
-      .select('status')
-      .eq('id', probeTicketId)
-      .single();
-
-    expect(after?.status).toBe('open');
-
-    const eventsAfter = await countEventsForEntity(admin, probeTicketId);
-    expect(eventsAfter).toBe(eventsBefore);
+    expectProtectedWriteDenied(badErr, /^Invalid ticket status transition: open -> resolved/);
   });
 
   it('positive path: legal FSM transition open → assigned via govern_ticket_transition RPC', async () => {
@@ -293,12 +293,18 @@ describeLive('P0.11 — Live Supabase service ticketing boundary', () => {
   it('protected SLA fields reject mutation after create (migration 081)', async () => {
     if (!probeTicketId) throw new Error('probe ticket missing');
 
-    const { error } = await admin
+    const before = await readTicketAndLedger(admin, probeTicketId);
+    expect(before.ticket.sla_response_due).toBeTruthy();
+    expect(before.ledger.some((event) => event.event_hash === createEventHash)).toBe(true);
+
+    const { data, error } = await admin
       .from('service_tickets')
       .update({ sla_response_due: new Date(Date.now() + 999999999).toISOString() })
-      .eq('id', probeTicketId);
+      .eq('id', probeTicketId)
+      .select('id');
 
-    expect(error).not.toBeNull();
-    expect(error!.message).toMatch(/immutable|check_violation/i);
+    expect(await readTicketAndLedger(admin, probeTicketId)).toEqual(before);
+    expect(data ?? []).toHaveLength(0);
+    expectProtectedWriteDenied(error, /^sla_response_due is immutable after creation$/);
   });
 });
