@@ -6,6 +6,10 @@
  *
  * Set SUPABASE_INTEGRATION_TESTS=true (via npm run test:ticketing-boundary).
  * Requires SUPABASE_SERVICE_ROLE_KEY for DB FSM probes and cleanup.
+ *
+ * Every check builds its own probe ticket (and ledger event where needed), so
+ * each check passes standalone (`vitest run -t "<check name>"`) as well as in
+ * the full suite. No database guard is altered by these checks.
  */
 import { config } from 'dotenv';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
@@ -40,17 +44,21 @@ async function readTicketAndLedger(client: SupabaseClient, ticketId: string) {
   return { ticket: ticket.data, ledger: ledger.data };
 }
 
-function expectProtectedWriteDenied(
-  error: { code: string; message: string } | null,
-  legacyMessage: RegExp,
-) {
-  // Both database triggers are installed on the RC. Either can reject the direct write.
-  if (error?.code === '42501') {
-    expect(error.message).toBe('Protected ticket fields require govern_ticket_* RPC');
-  } else {
-    expect(error?.code).toBe('23514');
-    expect(error?.message).toMatch(legacyMessage);
-  }
+function expectGovernedWriteDenied(error: { code: string; message: string } | null) {
+  // Direct writes hit the governed-columns trigger first (BEFORE UPDATE triggers
+  // fire in name order: enforce_governed_* before enforce_ticket_*). Pin that
+  // exact denial so a missing governed guard cannot hide behind the FSM guard.
+  expect(error).not.toBeNull();
+  expect(error?.code).toBe('42501');
+  expect(error?.message).toBe('Protected ticket fields require govern_ticket_* RPC');
+}
+
+function expectFsmTransitionDenied(error: { code: string; message: string } | null) {
+  // The FSM guard is authoritative on the governed RPC path, where the
+  // governed-columns trigger passes for the definer owner.
+  expect(error).not.toBeNull();
+  expect(error?.code).toBe('23514');
+  expect(error?.message).toBe('Invalid ticket status transition: open -> resolved');
 }
 
 async function recordEventViaAdmin(
@@ -79,9 +87,9 @@ describeLive('P0.11 — Live Supabase service ticketing boundary', () => {
   let admin: SupabaseClient;
   let connected = false;
   let probeUserId: string | null = null;
-  let probeTicketId: string | null = null;
-  let createEventHash: string | null = null;
-  const probeMarker = `P011-LIVE-${Date.now()}`;
+  let staffId: string | null = null;
+  const createdTicketIds = new Set<string>();
+  let fixtureSeq = 0;
 
   beforeAll(async () => {
     if (!isServiceRoleKey(serviceKey)) {
@@ -120,26 +128,40 @@ describeLive('P0.11 — Live Supabase service ticketing boundary', () => {
   });
 
   afterAll(async () => {
-    if (probeTicketId) {
-      await admin.from('service_tickets').delete().eq('id', probeTicketId);
+    // Best-effort cleanup of synthetic probe tickets. Ledger rows are
+    // append-only by design and stay entity-scoped to deleted probe ids.
+    for (const ticketId of createdTicketIds) {
+      await admin.from('service_tickets').delete().eq('id', ticketId);
     }
   });
 
-  it('connects to live Supabase service_tickets', () => {
-    expect(connected).toBe(true);
-  });
+  async function staffActorId(): Promise<string> {
+    if (staffId) return staffId;
+    // Slice 0: protected columns require govern_* RPCs; direct UPDATE is rejected.
+    // Service-role calls must pass p_actor_id of an admin/support profile.
+    const { data: staff } = await admin
+      .from('profiles')
+      .select('id, role')
+      .in('role', ['admin', 'support'])
+      .limit(1)
+      .maybeSingle();
+    if (!staff?.id) {
+      throw new Error('[P0.11] No admin/support profile available for govern RPC actor');
+    }
+    staffId = staff.id as string;
+    return staffId;
+  }
 
-  it('positive path: create → canonical SLA → Postgres persistence → read-back', async () => {
+  async function createProbeTicket() {
+    fixtureSeq += 1;
     const ticketType = 'technical';
     const ticketPriority = 'critical';
-    const createdAt = new Date();
-    const sla = computeSlaFields(ticketPriority, ticketType, createdAt);
-
+    const sla = computeSlaFields(ticketPriority, ticketType, new Date());
     const { data, error } = await admin
       .from('service_tickets')
       .insert({
-        title: probeMarker,
-        description: 'P0.11 live boundary test — positive path',
+        title: `P011-LIVE-${Date.now()}-${fixtureSeq}`,
+        description: 'P0.11 live boundary test — isolated probe',
         type: ticketType,
         priority: ticketPriority,
         status: 'open',
@@ -150,22 +172,47 @@ describeLive('P0.11 — Live Supabase service ticketing boundary', () => {
       })
       .select('id, sla_response_due, sla_resolution_due, status, ticket_number')
       .single();
+    if (error || !data) {
+      throw new Error(`Cannot create probe ticket: ${error?.message ?? 'missing row'}`);
+    }
+    createdTicketIds.add(data.id as string);
+    return { ticketId: data.id as string, sla, created: data };
+  }
 
-    expect(error).toBeNull();
-    expect(new Date(String(data?.sla_response_due)).getTime()).toBe(
+  async function createProbeTicketWithLedger() {
+    const { ticketId } = await createProbeTicket();
+    const result = await recordEventViaAdmin(admin, ticketId, 'ON', {
+      kind: 'ticket_created',
+      test: 'P0.11-positive',
+    });
+    if (!result.persisted || !result.eventHash) {
+      throw new Error(
+        `Event NOT persisted (078 unverified or not granted): ${result.error ?? 'unknown'}`,
+      );
+    }
+    return { ticketId, eventHash: result.eventHash };
+  }
+
+  it('connects to live Supabase service_tickets', () => {
+    expect(connected).toBe(true);
+  });
+
+  it('positive path: create → canonical SLA → Postgres persistence → read-back', async () => {
+    const { ticketId, sla, created } = await createProbeTicket();
+
+    expect(new Date(String(created.sla_response_due)).getTime()).toBe(
       new Date(sla.sla_response_due).getTime(),
     );
-    expect(new Date(String(data?.sla_resolution_due)).getTime()).toBe(
+    expect(new Date(String(created.sla_resolution_due)).getTime()).toBe(
       new Date(sla.sla_resolution_due).getTime(),
     );
-    expect(data?.status).toBe('open');
-    expect(data?.ticket_number).toMatch(/^TKT-\d{4}-\d+$/);
-    probeTicketId = data!.id;
+    expect(created.status).toBe('open');
+    expect(created.ticket_number).toMatch(/^TKT-\d{4}-\d+$/);
 
     const { data: readBack, error: readErr } = await admin
       .from('service_tickets')
       .select('sla_response_due, sla_resolution_due, status')
-      .eq('id', probeTicketId)
+      .eq('id', ticketId)
       .single();
 
     expect(readErr).toBeNull();
@@ -179,9 +226,9 @@ describeLive('P0.11 — Live Supabase service ticketing boundary', () => {
   });
 
   it('positive path: RealityOS create event → read-back from reality_events', async () => {
-    if (!probeTicketId) throw new Error('probe ticket missing');
+    const { ticketId } = await createProbeTicket();
 
-    const result = await recordEventViaAdmin(admin, probeTicketId, 'ON', {
+    const result = await recordEventViaAdmin(admin, ticketId, 'ON', {
       kind: 'ticket_created',
       test: 'P0.11-positive',
     });
@@ -192,57 +239,69 @@ describeLive('P0.11 — Live Supabase service ticketing boundary', () => {
       );
     }
     expect(result.eventHash).toMatch(/^[a-f0-9]{64}$/);
-    createEventHash = result.eventHash;
 
     const { data: ledgerRow, error: ledgerErr } = await admin
       .from('reality_events')
       .select('event_hash, entity_id, payload')
-      .eq('event_hash', createEventHash)
+      .eq('event_hash', result.eventHash!)
       .single();
 
     expect(ledgerErr).toBeNull();
-    expect(ledgerRow?.entity_id).toBe(probeTicketId);
+    expect(ledgerRow?.entity_id).toBe(ticketId);
   });
 
   it('negative path: open → resolved rejected, ticket unchanged, no false success', async () => {
-    if (!probeTicketId) throw new Error('probe ticket missing');
+    const { ticketId, eventHash } = await createProbeTicketWithLedger();
+    const actorId = await staffActorId();
 
-    const before = await readTicketAndLedger(admin, probeTicketId);
+    const before = await readTicketAndLedger(admin, ticketId);
     expect(before.ticket.status).toBe('open');
-    expect(before.ledger.some((event) => event.event_hash === createEventHash)).toBe(true);
+    expect(before.ledger.some((event) => event.event_hash === eventHash)).toBe(true);
+    const { count: auditBefore } = await admin
+      .from('ticket_governance_audit')
+      .select('id', { count: 'exact', head: true })
+      .eq('ticket_id', ticketId);
 
+    // Direct write: the governed-columns guard rejects before any mutation.
     const { data: badRows, error: badErr } = await admin
       .from('service_tickets')
       .update({ status: 'resolved' })
-      .eq('id', probeTicketId)
+      .eq('id', ticketId)
       .select('status');
 
-    expect(await readTicketAndLedger(admin, probeTicketId)).toEqual(before);
+    expectGovernedWriteDenied(badErr);
     expect(badRows ?? []).toHaveLength(0);
-    expectProtectedWriteDenied(badErr, /^Invalid ticket status transition: open -> resolved/);
+    expect(await readTicketAndLedger(admin, ticketId)).toEqual(before);
+
+    // Governed path: the FSM guard rejects the same illegal transition.
+    const { data: rpcRows, error: rpcErr } = await admin.rpc('govern_ticket_transition', {
+      p_ticket_id: ticketId,
+      p_to_status: 'resolved',
+      p_rationale: 'p011-integration-test',
+      p_resolution_summary: null,
+      p_actor_id: actorId,
+    });
+
+    expectFsmTransitionDenied(rpcErr);
+    expect(rpcRows ?? null).toBeNull();
+    expect(await readTicketAndLedger(admin, ticketId)).toEqual(before);
+    const { count: auditAfter } = await admin
+      .from('ticket_governance_audit')
+      .select('id', { count: 'exact', head: true })
+      .eq('ticket_id', ticketId);
+    expect(auditAfter).toBe(auditBefore);
   });
 
   it('positive path: legal FSM transition open → assigned via govern_ticket_transition RPC', async () => {
-    if (!probeTicketId) throw new Error('probe ticket missing');
-
-    // Slice 0: protected columns require govern_* RPCs; direct UPDATE is rejected.
-    // Service-role calls must pass p_actor_id of an admin/support profile.
-    const { data: staff } = await admin
-      .from('profiles')
-      .select('id, role')
-      .in('role', ['admin', 'support'])
-      .limit(1)
-      .maybeSingle();
-    if (!staff?.id) {
-      throw new Error('[P0.11] No admin/support profile available for govern RPC actor');
-    }
+    const { ticketId } = await createProbeTicket();
+    const actorId = await staffActorId();
 
     const { data, error } = await admin.rpc('govern_ticket_transition', {
-      p_ticket_id: probeTicketId,
+      p_ticket_id: ticketId,
       p_to_status: 'assigned',
       p_rationale: 'p011-integration-test',
       p_resolution_summary: null,
-      p_actor_id: staff.id,
+      p_actor_id: actorId,
     });
 
     expect(error).toBeNull();
@@ -252,7 +311,7 @@ describeLive('P0.11 — Live Supabase service ticketing boundary', () => {
     const { data: audit } = await admin
       .from('ticket_governance_audit')
       .select('action, to_status')
-      .eq('ticket_id', probeTicketId)
+      .eq('ticket_id', ticketId)
       .eq('action', 'status_transition')
       .order('created_at', { ascending: false })
       .limit(1);
@@ -260,51 +319,53 @@ describeLive('P0.11 — Live Supabase service ticketing boundary', () => {
   });
 
   it('positive path: assigned → in_progress via govern_ticket_transition with read-back', async () => {
-    if (!probeTicketId) throw new Error('probe ticket missing');
+    const { ticketId } = await createProbeTicket();
+    const actorId = await staffActorId();
 
-    const { data: staff } = await admin
-      .from('profiles')
-      .select('id')
-      .in('role', ['admin', 'support'])
-      .limit(1)
-      .maybeSingle();
-    if (!staff?.id) {
-      throw new Error('[P0.11] No admin/support profile available for govern RPC actor');
-    }
+    const { error: assignErr } = await admin.rpc('govern_ticket_transition', {
+      p_ticket_id: ticketId,
+      p_to_status: 'assigned',
+      p_rationale: 'p011-integration-test',
+      p_resolution_summary: null,
+      p_actor_id: actorId,
+    });
+    expect(assignErr).toBeNull();
 
     const { error } = await admin.rpc('govern_ticket_transition', {
-      p_ticket_id: probeTicketId,
+      p_ticket_id: ticketId,
       p_to_status: 'in_progress',
       p_rationale: 'p011-integration-test',
       p_resolution_summary: null,
-      p_actor_id: staff.id,
+      p_actor_id: actorId,
     });
     expect(error).toBeNull();
 
     const { data: readBack } = await admin
       .from('service_tickets')
       .select('status')
-      .eq('id', probeTicketId)
+      .eq('id', ticketId)
       .single();
 
     expect(readBack?.status).toBe('in_progress');
   });
 
   it('protected SLA fields reject mutation after create (migration 081)', async () => {
-    if (!probeTicketId) throw new Error('probe ticket missing');
+    const { ticketId, eventHash } = await createProbeTicketWithLedger();
 
-    const before = await readTicketAndLedger(admin, probeTicketId);
+    const before = await readTicketAndLedger(admin, ticketId);
     expect(before.ticket.sla_response_due).toBeTruthy();
-    expect(before.ledger.some((event) => event.event_hash === createEventHash)).toBe(true);
+    expect(before.ledger.some((event) => event.event_hash === eventHash)).toBe(true);
 
+    // sla_* are governed columns: the direct write is rejected with the exact
+    // governed denial, and the full ticket + ledger state stays unchanged.
     const { data, error } = await admin
       .from('service_tickets')
       .update({ sla_response_due: new Date(Date.now() + 999999999).toISOString() })
-      .eq('id', probeTicketId)
+      .eq('id', ticketId)
       .select('id');
 
-    expect(await readTicketAndLedger(admin, probeTicketId)).toEqual(before);
+    expectGovernedWriteDenied(error);
     expect(data ?? []).toHaveLength(0);
-    expectProtectedWriteDenied(error, /^sla_response_due is immutable after creation$/);
+    expect(await readTicketAndLedger(admin, ticketId)).toEqual(before);
   });
 });
