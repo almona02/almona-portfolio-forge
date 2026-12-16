@@ -111,7 +111,26 @@ export const serviceContractApi = {
   async listVisits(contractId: string): Promise<ServiceVisit[]> {
     const { data, error } = await db.from('service_visits').select('*').eq('contract_id', contractId).order('scheduled_at', { ascending: true })
     if (error) throw error
-    return data ?? []
+    const storage = supabase.storage.from('service-visit-photos')
+    return Promise.all((data ?? []).map(async (visit) => {
+      const urls = await Promise.all((visit.photos ?? []).map(async (ref) => {
+        let path = ref
+        if (ref.includes('://')) {
+          try {
+            const url = new URL(ref)
+            const prefix = '/service-visit-photos/'
+            const start = url.pathname.indexOf(prefix)
+            if (start < 0) return null
+            path = decodeURIComponent(url.pathname.slice(start + prefix.length))
+          } catch {
+            return null
+          }
+        }
+        const { data: signed, error } = await storage.createSignedUrl(path, 300)
+        return error ? null : signed?.signedUrl ?? null
+      }))
+      return { ...visit, photos: urls.filter((url): url is string => url !== null) }
+    }))
   },
 
   async createVisit(input: { contract_id: string; scheduled_at: string; type?: ServiceVisit['type']; technician?: string | null }): Promise<ServiceVisit> {
@@ -130,13 +149,12 @@ export const serviceContractApi = {
     if (error) throw error
   },
 
-  async uploadPhoto(file: File): Promise<string> {
+  async uploadPhoto(visitId: string, file: File): Promise<string> {
     if (!file.type.startsWith('image/')) throw new Error('Only image files are allowed.')
     const ext = (file.name.split('.').pop() || 'jpg').toLowerCase()
-    const path = `${Date.now()}-${Math.random().toString(36).slice(2, 10)}.${ext}`
+    const path = `${visitId}/${crypto.randomUUID()}.${ext}`
     const { error } = await supabase.storage.from('service-visit-photos').upload(path, file, { upsert: false })
     if (error) throw error
-    const { data } = supabase.storage.from('service-visit-photos').getPublicUrl(path)
-    return data.publicUrl
+    return path
   },
 }
