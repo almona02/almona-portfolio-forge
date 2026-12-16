@@ -60,7 +60,9 @@
     "concurrencyPerWorkshop": 2,
     "jobsPerWorkshop": 6,
     "globalConcurrencyCap": 2,
-    "description": "Increase workshop count against a fixed globalConcurrencyCap=2 (2 slots/ws requested, 6 large-solver jobs/ws) until a named budget metric first breaches"
+    "description": "Increase workshop count against a fixed globalConcurrencyCap=2 (2 slots/ws requested, 6 large-solver jobs/ws) until a named budget metric first breaches",
+    "establishedCapacityWorkshops": 1,
+    "establishedCapacityEvidence": "docs/evidence/wave3/benchmark-results.json ranAt 2026-12-12T21:16:09.550Z: 1 workshop queueWaitP95Ms 58 vs 120 PASS; 2 workshops 137 vs 120 FAIL (firstBreach). Budget 120 is not raised; 2 concurrent workshops are out of published capacity. See docs/audits/PERF_75CUT_REPORT.md."
   },
   "shiftStability": {
     "path": "adaptive_solver",
