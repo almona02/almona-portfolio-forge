@@ -14,7 +14,7 @@ ALMONA Portfolio Forge is an industrial computing platform for aluminum & UPVC f
 | Service | Command | Port | Notes |
 |---------|---------|------|-------|
 | Frontend dev server | `npm run dev` (from repo root) | 3000 | Vite HMR; proxies `/api` to backend on 8000 |
-| Backend dev server | `python3 -m uvicorn api.prestige_endpoints:app --host 0.0.0.0 --port 8000` (from `python_backend/`) | 8000 | Requires `PATH` to include `/home/ubuntu/.local/bin` for pip-installed binaries |
+| Backend dev server | `python3 -m uvicorn apis.main:app --host 0.0.0.0 --port 8000` (from `python_backend/`) | 8000 | Same module as production (`python_backend/railway.json` startCommand). `api.prestige_endpoints:app` is a standalone YDT chat/G-code app only — not the production API. `PATH` must include `/home/ubuntu/.local/bin` for pip-installed binaries. |
 
 ### Lint / Test / Build
 

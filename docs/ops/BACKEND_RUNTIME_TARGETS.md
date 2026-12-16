@@ -9,7 +9,7 @@ document and the Wave 0 release gate.
 | Target | Module path | Used by |
 |---|---|---|
 | **Canonical** | `apis.main:app` | [`python_backend/railway.json`](../../python_backend/railway.json), [`Dockerfile.realistic`](../../python_backend/Dockerfile.realistic), [`Dockerfile.prod`](../../python_backend/Dockerfile.prod), [`Dockerfile`](../../python_backend/Dockerfile), [`Procfile`](../../python_backend/Procfile) |
-| Local prestige (dev only) | `api.prestige_endpoints:app` | AGENTS.md local recipe; not a production deploy target |
+| Local prestige (dev only) | `api.prestige_endpoints:app` | Standalone YDT chat/G-code; not the default local recipe and not a production deploy target |
 | v2 mount | `apis.v2.app` | Included by `apis.main`; never start alone in production |
 
 Start command (production):
