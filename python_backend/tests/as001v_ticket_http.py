@@ -1,6 +1,6 @@
 """Local HTTP qualification of the registered v2 router and real bearer dependency."""
 from datetime import datetime, timedelta, timezone
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import jwt
 import pytest
@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 
 from apis.v2 import deps
 from apis.v2.tickets import router
+from services.unified_ticket_service import UnifiedTicketService
 from test_ticket_access_scope import FakeClient, _seed_ticket
 
 
@@ -83,9 +84,34 @@ def test_ticket_intake_binds_authenticated_owner(service_api):
     assert db.store["service_tickets"][-1]["user_id"] == users["owner"]
 
 
-def test_internal_message_creation_requires_staff(service_api):
-    client, base, ticket, authenticate, db, _ = service_api
-    response = client.post(f"{base}/{ticket}/messages", headers=authenticate("owner"),
-                           json={"message": "Synthetic staff-only note", "is_internal": True})
-    assert response.status_code in (403, 404)
+@pytest.mark.parametrize("classification", [{"is_internal": True}, {"message_type": "internal_note"}])
+@pytest.mark.parametrize(("actor", "status"), [
+    ("owner", 403), ("unrelated", 404), ("unassigned", 404),
+    ("assigned", 200), ("support", 200), ("admin", 200),
+])
+def test_internal_message_creation_requires_staff(service_api, classification, actor, status):
+    client, base, ticket, authenticate, db, users = service_api
+    response = client.post(f"{base}/{ticket}/messages", headers=authenticate(actor),
+                           json={"message": "Synthetic staff-only note", **classification})
+    assert response.status_code == status
+    if status == 200:
+        assert db.store["ticket_messages"][-1]["author_id"] == users[actor]
+        owner_view = client.get(f"{base}/{ticket}/messages", headers=authenticate("owner"))
+        assert [row["message"] for row in owner_view.json()] == ["Customer update"]
+    else:
+        assert len(db.store["ticket_messages"]) == 2
+
+
+def test_legacy_service_checks_message_scope_before_insert(service_api):
+    _, _, ticket, _, db, users = service_api
+    service = UnifiedTicketService(db)
+    ticket_id = UUID(ticket)
+    with pytest.raises(PermissionError):
+        service.add_message(ticket_id, UUID(users["unrelated"]), "Synthetic update")
+    with pytest.raises(PermissionError):
+        service.add_message(ticket_id, UUID(users["owner"]), "Synthetic note", message_type="internal_note")
     assert len(db.store["ticket_messages"]) == 2
+
+    note = service.add_message(ticket_id, UUID(users["assigned"]), "Synthetic note", is_internal=True)
+    assert note["is_internal_note"] is True
+    assert len(db.store["ticket_messages"]) == 3
