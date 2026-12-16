@@ -287,8 +287,11 @@ class ProductionDXFParser:
             if len(all_points) == 0:
                 return None
             
-            min_x, min_y = np.min(all_points, axis=0)
-            max_x, max_y = np.max(all_points, axis=0)
+            # Flattened vertices are Vec3 (x, y, z); take XY components.
+            min_vals = np.min(all_points, axis=0)
+            max_vals = np.max(all_points, axis=0)
+            min_x, min_y = float(min_vals[0]), float(min_vals[1])
+            max_x, max_y = float(max_vals[0]), float(max_vals[1])
             
             metrics = CadProfileMetrics(
                 area_mm2=float(total_area),
@@ -331,9 +334,14 @@ class ProductionDXFParser:
                         'tolerance_mm': self.TOLERANCE_MM,
                     })
             
-            # Check for degenerate segments (too short)
+            # Check for degenerate segments (too short). The wrap segment of
+            # an already-closed polygon (last vertex repeats the first) is
+            # zero-length by construction and is not a degenerate segment.
+            closed = len(polygon) > 2 and float(np.linalg.norm(polygon[-1] - polygon[0])) <= self.TOLERANCE_MM
             for j in range(len(polygon)):
                 next_j = (j + 1) % len(polygon)
+                if closed and j == len(polygon) - 1:
+                    continue
                 segment_length = np.linalg.norm(polygon[next_j] - polygon[j])
                 
                 if segment_length < 0.001:  # 1 micron minimum
