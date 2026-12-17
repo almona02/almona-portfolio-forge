@@ -303,7 +303,7 @@ const VisitTicketDialog: React.FC<{
     try {
       const photos: string[] = []
       if (files) {
-        for (const f of Array.from(files).slice(0, 6)) photos.push(await serviceContractApi.uploadPhoto(f))
+        for (const f of Array.from(files).slice(0, 6)) photos.push(await serviceContractApi.uploadPhoto(ticket.visit.id, f))
       }
       await serviceContractApi.completeVisit(ticket.visit.id, { technician: technician.trim() || null, summary: summary.trim() || null, photos })
       toast({ title: 'Visit completed with evidence' })

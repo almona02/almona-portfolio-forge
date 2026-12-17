@@ -9,6 +9,8 @@ from supabase import Client  # type: ignore
 from apis.v2.repositories.tickets import TicketsRepository
 from apis.v2.core.errors import (
     TicketValidationError,
+    TicketPermissionError,
+    TicketNotFoundError,
     SupabaseError,
 )
 from apis.v2.services.ticket_access import (
@@ -16,6 +18,7 @@ from apis.v2.services.ticket_access import (
     can_read_ticket_record,
     can_view_internal_messages,
     filter_messages_for_viewer,
+    is_internal_message,
     merge_ticket_rows,
 )
 from models.api_v2_models import (
@@ -345,6 +348,14 @@ class TicketService:
             "is_internal_note": is_internal,
             "created_at": utcnow_iso(),
         }
+        ticket = self._repo.get_ticket_by_id(ticket_id)
+        role = self._role_for(author_id)
+        if not ticket or not self._viewer_may_read_row(ticket, author_id, role):
+            raise TicketNotFoundError(ticket_id)
+        if is_internal_message(msg) and not can_view_internal_messages(
+            role=role, ticket=ticket, user_id=author_id
+        ):
+            raise TicketPermissionError("Internal notes require staff or ticket assignment")
         return self._repo.insert_message(msg)
 
     def list_messages(

@@ -376,15 +376,14 @@ def add_message(
     current_user: Dict[str, Any] = Depends(get_current_user),
 ):
     svc = _service(supabase)
-    if not svc.get_ticket(ticket_id, _user_uuid(current_user)):
-        raise HTTPException(status_code=404, detail="Ticket not found")
-    return svc.add_message(
-        ticket_id,
-        _user_uuid(current_user),
-        message,
-        message_type,
-        is_internal,
-    )
+    try:
+        return svc.add_message(
+            ticket_id, _user_uuid(current_user), message, message_type, is_internal
+        )
+    except TicketNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="Ticket not found") from exc
+    except TicketPermissionError as exc:
+        raise HTTPException(status_code=403, detail="Internal note access denied") from exc
 
 
 @router.get("/{ticket_id}/messages")

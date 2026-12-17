@@ -24,6 +24,7 @@ from apis.v2.services.ticket_access import (
     can_read_ticket_record,
     can_view_internal_messages,
     filter_messages_for_viewer,
+    is_internal_message,
     merge_ticket_rows,
 )
 
@@ -389,6 +390,16 @@ class UnifiedTicketService:
             "is_internal_note": is_internal,
             "created_at": utcnow_iso(),
         }
+        rows = self.supabase.table("service_tickets").select("*").eq(
+            "id", str(ticket_id)
+        ).execute().data
+        role = self._get_role(author_id)
+        if not rows or not self._viewer_may_read_row(rows[0], author_id, role):
+            raise PermissionError("Ticket not accessible")
+        if is_internal_message(msg) and not can_view_internal_messages(
+            role=role, ticket=rows[0], user_id=author_id
+        ):
+            raise PermissionError("Internal notes require staff or ticket assignment")
         resp = self.supabase.table("ticket_messages").insert(msg).execute()
         if not resp.data:
             raise ValueError("Failed to add message")
