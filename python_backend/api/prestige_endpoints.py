@@ -18,19 +18,21 @@ import sys
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
-# Add parent directory to path for imports
-ydt_agent_path = Path(__file__).parent.parent.parent / "ai_agents" / "ydt_agent"
-sys.path.append(str(ydt_agent_path))
+# Add the repository root to the path so the YDT package imports with its
+# package context (the engine uses relative imports). Mirrors apis/v2/prestige.py.
+repo_root = Path(__file__).resolve().parents[2]
+if str(repo_root) not in sys.path:
+    sys.path.append(str(repo_root))
 
 # Import YDT engine modules
 try:
-    from ydt_chatbot_engine import (
+    from ai_agents.ydt_agent.ydt_chatbot_engine import (
         YDTChatbotEngine,
         Language,
         Persona,
         ChatContext,
     )
-    from gcode_ydt_integration import YDTGCodeEnhancer
+    from ai_agents.ydt_agent.gcode_ydt_integration import YDTGCodeEnhancer
 
     logger.info("✅ Successfully imported YDT modules")
 except ImportError as e:
@@ -195,7 +197,10 @@ async def startup_event():
             )
 
         if YDTGCodeEnhancer and knowledge_base_path.exists():
-            gcode_enhancer = YDTGCodeEnhancer(knowledge_base_path)
+            processed_dir = knowledge_base_path / "processed" / "aim-7510"
+            gcode_enhancer = YDTGCodeEnhancer(
+                processed_dir if processed_dir.exists() else knowledge_base_path
+            )
             logger.info("✅ G-Code Enhancer initialized")
         else:
             logger.warning("G-Code Enhancer not available")
@@ -404,25 +409,20 @@ async def validate_gcode(request: GCodeRequest):
                 },
             }
 
-        # Validate G-code parameters
-        params = {
-            "feed_rate": 3000,  # Extract from G-code if possible
-            "spindle_speed": 12000,
-            "length": 2000,
-            "angle": 45,
+        # Advisory validation against the AIM-7510 manual tables and limits.
+        validation_result = gcode_enhancer.validate_program(request.gcode_program)
+        findings = validation_result.get("findings", [])
+
+        # Machine limits from the manual (not invented cutting values).
+        optimal_params = {
+            "spindle_rpm_limit": gcode_enhancer.spindle_rpm_limit(),
+            "feed_mm_min_limits": gcode_enhancer.feed_mm_min_limits(),
         }
-
-        validation_result = gcode_enhancer.validate_gcode_parameters(params)
-
-        # Get optimal parameters
-        optimal_params = gcode_enhancer.suggest_optimal_parameters(
-            request.operation_type, request.material
-        )
 
         # Explain G-code commands
         explanations = {}
         for cmd in ["G21", "G90", "G01", "M03", "M06"]:
-            explanations[cmd] = gcode_enhancer.explain_gcode_command(cmd)
+            explanations[cmd] = gcode_enhancer.explain_command(cmd, request.language)
 
         return {
             "success": True,
@@ -430,7 +430,7 @@ async def validate_gcode(request: GCodeRequest):
                 "validation": validation_result,
                 "optimal_parameters": optimal_params,
                 "explanations": explanations,
-                "suggested_improvements": validation_result.get("suggestions", []),
+                "suggested_improvements": [f["message"] for f in findings if f.get("message")],
             },
         }
 
