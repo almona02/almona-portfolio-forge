@@ -30,8 +30,9 @@ def _parse(name: str):
 def _collect_paths(routes) -> set[str]:
     """Collect leaf route paths from a routes list, descending into nesting.
 
-    Newer FastAPI/Starlette keeps included routers as nested ``_IncludedRouter``
-    entries (no ``.path``); handle both ``.routes`` and ``.router.routes`` shapes.
+    FastAPI 0.137+ wraps included routers as ``_IncludedRouter`` entries that
+    expose the wrapped router via ``original_router`` (no ``.path``); older
+    versions flatten into ``.routes`` or ``.router.routes``. Handle all shapes.
     """
     paths: set[str] = set()
     for route in routes:
@@ -39,7 +40,12 @@ def _collect_paths(routes) -> set[str]:
         if isinstance(path, str):
             paths.add(path)
             continue
-        nested = getattr(route, "routes", None)
+        nested = None
+        original = getattr(route, "original_router", None)
+        if original is not None:
+            nested = getattr(original, "routes", None)
+        if nested is None:
+            nested = getattr(route, "routes", None)
         if nested is None:
             wrapped = getattr(route, "router", None)
             nested = getattr(wrapped, "routes", None) if wrapped is not None else None
