@@ -1,13 +1,20 @@
 import { useEffect, useRef, useState } from 'react'
-import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
+import { Navigate, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
+import { buildReturnPath } from '@/lib/auth/safeReturnPath'
 import { supabase } from '@/lib/supabase'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { TicketStatusBadge } from '@/components/support/TicketStatusBadge'
+import { ServiceJobAssignmentPanel } from '@/components/support/ServiceJobAssignmentPanel'
+import { CustomerIssuedReportsSection } from '@/components/support/CustomerIssuedReportsSection'
+import { TicketWorkflowClosurePanel } from '@/components/support/TicketWorkflowClosurePanel'
 import { useAuth } from '@/context/AuthContext'
 import { useToast } from '@/hooks/use-toast'
 import { ticketMessageApi, type TicketAttachment } from '@/lib/ticketMessageApi'
+import { getTechnicianTicketHeader } from '@/lib/technicianTicketHeaderApi'
+import { resolveTechnicianTicketFocus } from '@/lib/technicianDailyOpsApi'
+import { resolveCustomerTicketFocus } from '@/lib/customerDailyOpsApi'
 import { ArrowLeft, Clock, MapPin, Phone, Mail, Cpu, Loader2, AlertCircle, Send, ImagePlus, Share2, User, Headset } from 'lucide-react'
 import { format } from 'date-fns'
 
@@ -22,6 +29,7 @@ interface TicketRow {
   status: string
   source: string | null
   maintenance_type: string | null
+  machine_id: string | null
   machine_serial_number: string | null
   site_location: string | null
   contact_phone: string | null
@@ -52,9 +60,10 @@ const priorityColor: Record<string, string> = {
 const TicketDetailPage = () => {
   const { ticketId } = useParams()
   const navigate = useNavigate()
+  const location = useLocation()
   const [searchParams] = useSearchParams()
   const shareToken = searchParams.get('share')
-  const { user } = useAuth()
+  const { user, supabaseUser, loading: authLoading, isProfileResolved } = useAuth()
   const { toast } = useToast()
 
   const [ticket, setTicket] = useState<TicketRow | null>(null)
@@ -67,18 +76,236 @@ const TicketDetailPage = () => {
   const [sending, setSending] = useState(false)
   const [sharing, setSharing] = useState(false)
   const endRef = useRef<HTMLDivElement>(null)
+  const [focusJobId, setFocusJobId] = useState<string | null>(null)
+  const [focusVisitId, setFocusVisitId] = useState<string | null>(null)
+  const [focusPanel, setFocusPanel] = useState<string | null>(null)
+  const [focusRevisionId, setFocusRevisionId] = useState<string | null>(null)
+  const [focusRevisionNumber, setFocusRevisionNumber] = useState<number | null>(null)
+
+  const requestedJobId = searchParams.get('job')
+  const requestedVisitId = searchParams.get('visit')
+  const requestedPanel = searchParams.get('panel')
+  const requestedRevisionId = searchParams.get('revision')
 
   const isSharedView = !!shareToken
+  const staffRoles = new Set(['admin', 'support', 'technician'])
+  const canManageJobs = Boolean(
+    user?.id && isProfileResolved && user.role && staffRoles.has(user.role) && !isSharedView,
+  )
+  const canManageClosure = Boolean(
+    user?.id &&
+      isProfileResolved &&
+      (user.role === 'admin' || user.role === 'support') &&
+      !isSharedView,
+  )
+  // Owner issued-report access only — does not open staff job/review controls.
+  // UI requires role=customer (sales-role owners are fail-closed here; RPC remains ownership-based).
+  const canViewIssuedReports = Boolean(
+    user?.id &&
+      isProfileResolved &&
+      user.role === 'customer' &&
+      !isSharedView &&
+      ticket?.user_id === user.id,
+  )
+
+  const hydrateAttachmentUrls = async (
+    rows: MessageRow[],
+    token: string | null,
+  ): Promise<MessageRow[]> => {
+    return Promise.all(rows.map(async (m) => ({
+      ...m,
+      attachments: await Promise.all((m.attachments ?? []).map(async (a) => {
+        const storagePath = a.storage_path
+        if (!storagePath) {
+          return { filename: a.filename, size: a.size, type: a.type, storage_path: undefined }
+        }
+        try {
+          const url = token
+            ? await ticketMessageApi.createSharedAttachmentUrl(token, storagePath)
+            : await ticketMessageApi.createSignedAttachmentUrl(storagePath)
+          return { ...a, storage_path: storagePath, url }
+        } catch {
+          return { filename: a.filename, size: a.size, type: a.type, storage_path: storagePath }
+        }
+      })),
+    })))
+  }
 
   const loadAuthenticated = async () => {
     if (!ticketId) return
-    const { data, error: err } = await supabase.from('service_tickets').select('*').eq('id', ticketId).maybeSingle()
-    if (err || !data) { setError('Ticket not found or unavailable.'); setLoading(false); return }
-    setTicket(data as TicketRow)
-    const { data: msgs } = await supabase.from('ticket_messages').select('*').eq('ticket_id', ticketId).order('created_at', { ascending: true })
-    setMessages((msgs ?? []) as MessageRow[])
+    // Technicians: narrow header RPC only (T-G1). Do not select('*') — staging-eq RLS
+    // denies job-assigned techs on service_tickets, and contact_* must stay off this route.
+    if (user?.role === 'technician') {
+      try {
+        const header = await getTechnicianTicketHeader(ticketId)
+        if (!header) {
+          setError('Ticket not found or unavailable.')
+          setLoading(false)
+          return
+        }
+        setTicket({
+          id: header.id,
+          user_id: null,
+          ticket_number: header.ticket_number ?? '',
+          title: header.title ?? '',
+          description: header.description ?? '',
+          type: header.type ?? '',
+          priority: header.priority ?? '',
+          status: header.status ?? '',
+          source: null,
+          maintenance_type: header.maintenance_type,
+          machine_id: header.machine_id,
+          machine_serial_number: header.machine_serial_number,
+          site_location: header.site_location,
+          contact_phone: null,
+          contact_email: null,
+          resolution_summary: null,
+          resolved_at: null,
+          created_at: header.created_at ?? new Date().toISOString(),
+          updated_at: header.created_at ?? new Date().toISOString(),
+        })
+      } catch {
+        setError('Ticket not found or unavailable.')
+        setLoading(false)
+        return
+      }
+    } else {
+      const { data, error: err } = await supabase.from('service_tickets').select('*').eq('id', ticketId).maybeSingle()
+      if (err || !data) { setError('Ticket not found or unavailable.'); setLoading(false); return }
+      setTicket(data as TicketRow)
+    }
+    // Messages may be denied under staging-eq RLS for job-only / historical-attending
+    // technicians. Fail soft — do not block the ticket shell or job/report getters.
+    {
+      const { data: msgs, error: msgErr } = await supabase
+        .from('ticket_messages')
+        .select('*')
+        .eq('ticket_id', ticketId)
+        .order('created_at', { ascending: true })
+      if (msgErr) {
+        setMessages([])
+      } else {
+        const hydrated = await hydrateAttachmentUrls((msgs ?? []) as MessageRow[], null)
+        setMessages(hydrated)
+      }
+    }
     setLoading(false)
   }
+
+  useEffect(() => {
+    if (!ticketId || !ticket || isSharedView) {
+      setFocusJobId(null)
+      setFocusVisitId(null)
+      setFocusPanel(null)
+      setFocusRevisionId(null)
+      setFocusRevisionNumber(null)
+      return
+    }
+    if (!requestedJobId && !requestedVisitId && !requestedPanel && !requestedRevisionId) {
+      setFocusJobId(null)
+      setFocusVisitId(null)
+      setFocusPanel(null)
+      setFocusRevisionId(null)
+      setFocusRevisionNumber(null)
+      return
+    }
+
+    let cancelled = false
+    const applySafeFallback = () => {
+      if (cancelled) return
+      setFocusJobId(null)
+      setFocusVisitId(null)
+      setFocusPanel(null)
+      setFocusRevisionId(null)
+      setFocusRevisionNumber(null)
+    }
+
+    void (async () => {
+      // DO-3 customer issued focus (panel=issued / revision=) — separate from tech panels.
+      if (requestedPanel === 'issued' || requestedRevisionId) {
+        const resolved = await resolveCustomerTicketFocus({
+          ticketId,
+          visitId: requestedVisitId,
+          revisionId: requestedRevisionId,
+          panel: requestedPanel === 'issued' || requestedRevisionId ? 'issued' : requestedPanel,
+        })
+        if (cancelled) return
+        if (!resolved.focused) {
+          applySafeFallback()
+          return
+        }
+        setFocusJobId(null)
+        setFocusVisitId(resolved.visit_id ?? null)
+        setFocusPanel(resolved.panel ?? 'issued')
+        setFocusRevisionId(resolved.revision_id ?? null)
+        setFocusRevisionNumber(
+          resolved.revision_number != null ? Number(resolved.revision_number) : null,
+        )
+        return
+      }
+
+      // Technicians (and any caller without full ticket SELECT) resolve focus only
+      // through the authorized getter — never by probing foreign ids for disclosure.
+      if (user?.role === 'technician') {
+        const resolved = await resolveTechnicianTicketFocus({
+          ticketId,
+          jobId: requestedJobId,
+          visitId: requestedVisitId,
+          panel: requestedPanel,
+        })
+        if (cancelled) return
+        if (!resolved.focused) {
+          applySafeFallback()
+          return
+        }
+        setFocusJobId(resolved.job_id ?? null)
+        setFocusVisitId(resolved.visit_id ?? null)
+        setFocusPanel(resolved.panel ?? null)
+        setFocusRevisionId(null)
+        setFocusRevisionNumber(null)
+        return
+      }
+
+      // Staff/owner job/visit/report panels: require membership via getter.
+      const resolved = await resolveTechnicianTicketFocus({
+        ticketId,
+        jobId: requestedJobId,
+        visitId: requestedVisitId,
+        panel: requestedPanel,
+      })
+      if (cancelled) return
+      if (!resolved.focused) {
+        applySafeFallback()
+        return
+      }
+      setFocusJobId(resolved.job_id ?? null)
+      setFocusVisitId(resolved.visit_id ?? null)
+      setFocusPanel(resolved.panel ?? null)
+      setFocusRevisionId(null)
+      setFocusRevisionNumber(null)
+    })()
+
+    return () => {
+      cancelled = true
+    }
+  }, [
+    ticketId,
+    ticket?.id,
+    isSharedView,
+    user?.role,
+    requestedJobId,
+    requestedVisitId,
+    requestedPanel,
+    requestedRevisionId,
+  ])
+
+  useEffect(() => {
+    if (focusPanel !== 'issued') return
+    const card = document.querySelector('[data-testid="customer-issued-reports-card"]')
+    if (card instanceof HTMLElement) {
+      card.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+    }
+  }, [focusPanel, focusVisitId, focusRevisionId])
 
   useEffect(() => {
     if (!ticketId) return
@@ -86,19 +313,28 @@ const TicketDetailPage = () => {
     setError(null)
     if (shareToken) {
       void ticketMessageApi.getSharedTicket(shareToken)
-        .then((data) => {
+        .then(async (data) => {
           setTicket(data.ticket as TicketRow)
-          setMessages(data.messages as MessageRow[])
+          const hydrated = await hydrateAttachmentUrls(data.messages as MessageRow[], shareToken)
+          setMessages(hydrated)
           setLoading(false)
         })
         .catch(() => { setError('Invalid or expired share link.'); setLoading(false) })
-    } else {
+    } else if (user || supabaseUser) {
       void loadAuthenticated()
+    } else if (!authLoading) {
+      setLoading(false)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ticketId, shareToken])
+  }, [ticketId, shareToken, user?.id, user?.role, supabaseUser?.id, authLoading, isProfileResolved])
 
   useEffect(() => { endRef.current?.scrollIntoView({ behavior: 'smooth' }) }, [messages.length])
+
+  // Authenticated ticket view requires a session; share links remain public.
+  // Preserve pathname + query (job/visit/panel) through login via safeReturnPath.
+  if (!isSharedView && !authLoading && !user && !supabaseUser) {
+    return <Navigate to="/login" replace state={{ from: buildReturnPath(location) }} />
+  }
 
   const send = async () => {
     if (!reply.trim() || !user || !ticket || sending) return
@@ -106,13 +342,15 @@ const TicketDetailPage = () => {
     try {
       const attachments: TicketAttachment[] = []
       if (files) {
-        for (const f of Array.from(files).slice(0, 6)) attachments.push(await ticketMessageApi.uploadAttachment(f))
+        for (const f of Array.from(files).slice(0, 6)) {
+          attachments.push(await ticketMessageApi.uploadAttachment(f, ticket.id))
+        }
       }
       await ticketMessageApi.sendMessage({ ticketId: ticket.id, authorId: user.id, message: reply.trim(), attachments })
       setReply('')
       setFiles(null)
       const { data: msgs } = await supabase.from('ticket_messages').select('*').eq('ticket_id', ticket.id).order('created_at', { ascending: true })
-      setMessages((msgs ?? []) as MessageRow[])
+      setMessages(await hydrateAttachmentUrls((msgs ?? []) as MessageRow[], null))
       toast({ title: 'Message sent' })
     } catch (e) {
       toast({ title: 'Send failed', description: (e as Error)?.message ?? 'Unknown error', variant: 'destructive' })
@@ -208,9 +446,15 @@ const TicketDetailPage = () => {
                           {m.attachments?.length > 0 && (
                             <div className="mt-2 grid grid-cols-3 gap-2">
                               {m.attachments.map((a, i) => (
-                                <a key={i} href={a.url} target="_blank" rel="noopener noreferrer">
-                                  <img src={a.url} alt={a.filename} className="w-full h-20 object-cover rounded border" />
-                                </a>
+                                a.url ? (
+                                  <a key={i} href={a.url} target="_blank" rel="noopener noreferrer">
+                                    <img src={a.url} alt={a.filename} className="w-full h-20 object-cover rounded border" />
+                                  </a>
+                                ) : (
+                                  <div key={i} className="w-full h-20 rounded border flex items-center justify-center text-[10px] text-muted-foreground px-1 text-center">
+                                    {a.filename || 'Attachment unavailable'}
+                                  </div>
+                                )
                               ))}
                             </div>
                           )}
@@ -261,12 +505,61 @@ const TicketDetailPage = () => {
               <div className="flex justify-between gap-4"><span className="text-muted-foreground">Type</span><span className="capitalize text-right">{String(ticket.type).replace(/_/g, ' ')}</span></div>
               <div className="flex justify-between gap-4"><span className="text-muted-foreground">Created</span><span className="text-right">{format(new Date(ticket.created_at), 'MMM dd, yyyy HH:mm')}</span></div>
               {ticket.resolved_at && <div className="flex justify-between gap-4"><span className="text-muted-foreground">Resolved</span><span className="text-right">{format(new Date(ticket.resolved_at), 'MMM dd, yyyy HH:mm')}</span></div>}
-              {ticket.machine_serial_number && <div className="flex items-center justify-between gap-4"><span className="text-muted-foreground flex items-center gap-1"><Cpu className="h-3.5 w-3.5" /> Machine</span><span className="font-mono text-right">{ticket.machine_serial_number}</span></div>}
+              {ticket.machine_id && <div className="flex items-center justify-between gap-4"><span className="text-muted-foreground flex items-center gap-1"><Cpu className="h-3.5 w-3.5" /> Machine ID</span><span className="font-mono text-right text-xs break-all">{ticket.machine_id}</span></div>}
+              {ticket.machine_serial_number && <div className="flex items-center justify-between gap-4"><span className="text-muted-foreground flex items-center gap-1"><Cpu className="h-3.5 w-3.5" /> Manufacturer serial</span><span className="font-mono text-right">{ticket.machine_serial_number}</span></div>}
               {ticket.site_location && <div className="flex items-center justify-between gap-4"><span className="text-muted-foreground flex items-center gap-1"><MapPin className="h-3.5 w-3.5" /> Location</span><span className="text-right">{ticket.site_location}</span></div>}
               {ticket.contact_phone && <div className="flex items-center justify-between gap-4"><span className="text-muted-foreground flex items-center gap-1"><Phone className="h-3.5 w-3.5" /> Phone</span><a className="text-right" href={`tel:${ticket.contact_phone}`}>{ticket.contact_phone}</a></div>}
               {ticket.contact_email && <div className="flex items-center justify-between gap-4"><span className="text-muted-foreground flex items-center gap-1"><Mail className="h-3.5 w-3.5" /> Email</span><a className="text-right break-all" href={`mailto:${ticket.contact_email}`}>{ticket.contact_email}</a></div>}
             </CardContent>
           </Card>
+
+          {canManageJobs && user && (
+            <Card>
+              <CardHeader><CardTitle className="text-base">Service jobs</CardTitle></CardHeader>
+              <CardContent>
+                <ServiceJobAssignmentPanel
+                  ticketId={ticket.id}
+                  currentUserId={user.id}
+                  viewerRole={user.role}
+                  focusJobId={focusJobId}
+                  focusVisitId={focusVisitId}
+                  focusPanel={focusPanel}
+                />
+              </CardContent>
+            </Card>
+          )}
+
+          {canManageClosure && user && (
+            <Card data-testid="ticket-workflow-closure-card">
+              <CardHeader>
+                <CardTitle className="text-base">Closure prerequisites</CardTitle>
+              </CardHeader>
+              <CardContent>
+                <TicketWorkflowClosurePanel
+                  ticketId={ticket.id}
+                  currentStatus={ticket.status}
+                  currentUserId={user.id}
+                  resolutionSummary={ticket.resolution_summary}
+                />
+              </CardContent>
+            </Card>
+          )}
+
+          {canViewIssuedReports && (
+            <Card data-testid="customer-issued-reports-card">
+              <CardHeader>
+                <CardTitle className="text-base">Issued service reports</CardTitle>
+              </CardHeader>
+              <CardContent>
+                <CustomerIssuedReportsSection
+                  ticketId={ticket.id}
+                  focusVisitId={focusPanel === 'issued' ? focusVisitId : null}
+                  focusRevisionId={focusPanel === 'issued' ? focusRevisionId : null}
+                  focusRevisionNumber={focusPanel === 'issued' ? focusRevisionNumber : null}
+                />
+              </CardContent>
+            </Card>
+          )}
         </div>
       </div>
     </div>

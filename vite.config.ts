@@ -14,6 +14,14 @@ import { sanitizeClientEnv } from './vite.clientEnv';
 export default defineConfig(({ mode }) => {
   // Load env file based on `mode` in the current working directory.
   const env = loadEnv(mode, process.cwd(), "");
+  const clientEnv = loadEnv(mode, process.cwd(), 'VITE_');
+  clientEnv.VITE_RELEASE_ID = process.env.VERCEL_GIT_COMMIT_SHA || clientEnv.VITE_RELEASE_ID || 'local';
+  const removed = sanitizeClientEnv(clientEnv);
+  clientEnv.VITE_RELEASE_ID ??= 'local';
+  if (removed.length) console.warn(`Excluded server credentials from the browser environment: ${removed.join(', ')}`);
+  const clientDefines = Object.fromEntries(
+    Object.entries(clientEnv).map(([name, value]) => [`import.meta.env.${name}`, JSON.stringify(value)]),
+  );
   const isProduction = mode === "production";
   const eagerJavascript = new Set<string>();
   
@@ -29,8 +37,10 @@ export default defineConfig(({ mode }) => {
       format: 'es',
       plugins: () => [],
     },
+    // Vite snapshots its environment during resolution for client and worker transforms.
+    envPrefix: [],
     define: {
-      'import.meta.env.VITE_RELEASE_ID': JSON.stringify(process.env.VERCEL_GIT_COMMIT_SHA || env.VITE_RELEASE_ID || 'local'),
+      ...clientDefines,
       __APP_ENV__: JSON.stringify(env.APP_ENV),
       __BUILD_TIME__: JSON.stringify(new Date().toISOString()),
       __VERSION__: JSON.stringify(process.env.npm_package_version || "1.0.0"),
@@ -81,13 +91,6 @@ export default defineConfig(({ mode }) => {
     },
     plugins: [
       publicResourceBoundary(),
-      {
-        name: 'protect-public-environment',
-        configResolved(config) {
-          const removed = sanitizeClientEnv(config.env);
-          if (removed.length) console.warn(`Excluded server credentials from the browser environment: ${removed.join(', ')}`);
-        },
-      },
       {
         name: 'entry-asset-boundary',
         generateBundle(this: PluginContext, _options: NormalizedOutputOptions, bundle: OutputBundle) {

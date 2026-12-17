@@ -7,6 +7,7 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { GoldTierInput as Input, PasswordInput } from '@/components/ui/input-gold-tier';
 import { Label } from '@/components/ui/label';
 import { useAuth } from '@/context/AuthContext';
+import { safeReturnPath } from '@/lib/auth/safeReturnPath';
 import { roleHomePath } from '@/lib/roleRouting';
 import { FADE_IN, SCALE_IN, SLIDE_UP } from '@/lib/animations/motion';
 import { motion } from 'framer-motion';
@@ -44,14 +45,16 @@ const Login = () => {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [rememberMe, setRememberMe] = useState(false);
-  const { signIn: login, user, actionLoading } = useAuth();
+  const { signIn: login, user, actionLoading, isProfileResolved } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
   const from = (location.state as { from?: string } | null)?.from;
-  const postLoginPath = from && from.startsWith('/') && !from.startsWith('//') ? from : roleHomePath(user?.role);
+  const postLoginPath = safeReturnPath(from, roleHomePath(user?.role));
 
+  // Wait for profiles.role before choosing the home path. Optimistic
+  // placeholder role=customer would send technicians/support to /portal.
   useEffect(() => {
-    if (user) {
+    if (user && isProfileResolved) {
       requestAnimationFrame(() => {
         toast.success('Logged in successfully!');
         startTransition(() => {
@@ -59,7 +62,7 @@ const Login = () => {
         });
       });
     }
-  }, [user, navigate, postLoginPath]);
+  }, [user, isProfileResolved, navigate, postLoginPath]);
 
   useEffect(() => {
     try {
@@ -88,7 +91,7 @@ const Login = () => {
       } catch {
         // ignore storage issues
       }
-      void navigate(postLoginPath, { replace: true });
+      // Navigation is owned by the isProfileResolved effect above.
     } catch (error) {
       const errorMessage = getLoginErrorMessage(error);
       setError(errorMessage);
