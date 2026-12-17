@@ -51,12 +51,12 @@ import { format } from 'date-fns'
 
 interface AdminTicketDashboardProps {
   currentUserId: string
-  userRole: 'admin' | 'technician' | 'sales_rep'
+  userRole: 'admin' | 'support' | 'technician' | 'sales_rep'
 }
 
 export const AdminTicketDashboard: React.FC<AdminTicketDashboardProps> = ({
   currentUserId,
-  userRole: _userRole
+  userRole
 }) => {
   const [selectedTicket, setSelectedTicket] = useState<TicketWithDetails | null>(null)
   const [assignmentDialogOpen, setAssignmentDialogOpen] = useState(false)
@@ -375,7 +375,7 @@ export const AdminTicketDashboard: React.FC<AdminTicketDashboardProps> = ({
                   <SelectItem value="in_progress">In Progress</SelectItem>
                   <SelectItem value="awaiting_parts">Awaiting parts</SelectItem>
                   <SelectItem value="awaiting_customer">Awaiting customer</SelectItem>
-                  <SelectItem value="pending_approval">Pending approval</SelectItem>
+                  {/* pending_approval removed in Slice 0 until product policy is defined */}
                   <SelectItem value="cancelled">Cancelled</SelectItem>
                   <SelectItem value="resolved">Resolved</SelectItem>
                   <SelectItem value="closed">Closed</SelectItem>
@@ -496,6 +496,8 @@ export const AdminTicketDashboard: React.FC<AdminTicketDashboardProps> = ({
           setDetailDialogOpen(false)
           setSelectedTicket(null)
         }}
+        currentUserId={currentUserId}
+        viewerRole={userRole === 'technician' ? 'technician' : userRole === 'support' ? 'support' : 'admin'}
       />
     </div>
   )
