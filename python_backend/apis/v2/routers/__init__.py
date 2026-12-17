@@ -50,6 +50,15 @@ from apis.v2.core.errors import (
 router = APIRouter()
 router.include_router(prestige_router)
 
+# DXF import (hardened parser). ImportError stays optional like the routers
+# below; any other import failure must surface instead of silently 404ing.
+try:
+    from apis.v2.dxf_parser import router as dxf_router
+
+    router.include_router(dxf_router)  # /dxf/parse
+except ImportError:
+    pass  # DXF parser router is optional
+
 # Note: Exception handlers are registered at the FastAPI app level in v2_app.
 # FastAPI's APIRouter does not support add_exception_handler; registering here
 # triggers AttributeError during import in tests. Handlers are added in app.py.

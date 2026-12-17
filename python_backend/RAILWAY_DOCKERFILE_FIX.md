@@ -92,10 +92,10 @@ Create `railway.json` at **project root** (not in python_backend):
   "$schema": "https://railway.app/railway.schema.json",
   "build": {
     "builder": "DOCKERFILE",
-    "dockerfilePath": "python_backend/Dockerfile"
+    "dockerfilePath": "python_backend/Dockerfile.realistic"
   },
   "deploy": {
-    "startCommand": "uvicorn api.prestige_endpoints:app --host 0.0.0.0 --port $PORT --workers ${API_WORKERS:-4}",
+    "startCommand": "uvicorn apis.main:app --host 0.0.0.0 --port $PORT --workers 1",
     "restartPolicyType": "ON_FAILURE",
     "restartPolicyMaxRetries": 10
   }
