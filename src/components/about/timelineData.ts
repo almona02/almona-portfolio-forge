@@ -163,7 +163,7 @@ export const MILESTONES: Milestone[] = [
     ],
     impact: [
       "Reduced downtime through predictive maintenance recommendations",
-      "Improved equipment fit and ROI via automation-guided advisory",
+      "Improved equipment fit via automation-guided advisory (outcomes workshop-measured)",
     ],
     media: [
       {

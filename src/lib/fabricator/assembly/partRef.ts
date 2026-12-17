@@ -16,6 +16,7 @@ export type AssemblyPartKind =
   | 'transom'
   | 'track'
   | 'track_guide'
+  | 'threshold'
   | 'glass'
   | 'spacer'
   | 'gasket'

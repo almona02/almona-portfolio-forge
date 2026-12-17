@@ -19,8 +19,21 @@
 import { SYSTEM_PACKS } from '@/data/systemPacks';
 import { getPatternById, type EgyptianPattern } from '@/lib/fabricator/presetUtils';
 import { BORDER_ORDER, partRefKey, placementFromBarType } from '@/lib/fabricator/assembly/partRef';
+import { normalizeOpeningType } from '@/lib/fabricator/openingType';
 import { FabricationData, Profile, WindowUnit } from '@/types/fabricator';
 import { FeatureFlagManager } from '../featureFlags';
+import {
+  assignSlidingTrackIndices,
+  buildAutoTransomSegments,
+  buildAutoVerticalDivideSegments,
+  isDoorUnit,
+  isOperableLeaf,
+  isSlidingLeaf,
+  mergeGridWithPresetDefaults,
+  resolveCellBounds,
+  resolveGlazingStack,
+  slidingLayoutUsesInterlocks,
+} from './layoutGeometryHelpers';
 import { renderFrameLevelMullions, renderSashLevelMullions } from './manualMullionRenderer';
 import { addOpeningMechanisms } from './openingMechanisms';
 // Tree-shakeable imports - only import what we use
@@ -56,6 +69,9 @@ const CACHE_TTL = 5 * 60 * 1000; // 5 minutes
  * Generate cache key from window unit properties
  */
 function getCacheKey(windowUnit: WindowUnit, pattern?: EgyptianPattern | null): string {
+  const glazingKey = windowUnit.glazing
+    ? JSON.stringify(windowUnit.glazing)
+    : null;
   return JSON.stringify({
     id: windowUnit.id,
     width: windowUnit.overallWidth,
@@ -63,7 +79,11 @@ function getCacheKey(windowUnit: WindowUnit, pattern?: EgyptianPattern | null): 
     gridHash: windowUnit.grid ? JSON.stringify(windowUnit.grid) : null,
     presetId: windowUnit.presetId,
     patternId: pattern?.id,
-    componentsCount: windowUnit.components?.length || 0
+    systemPackId: windowUnit.systemPackId,
+    type: windowUnit.type,
+    glazingKey,
+    componentsCount: windowUnit.components?.length || 0,
+    hardwareCount: windowUnit.hardware?.length || 0,
   });
 }
 
@@ -1154,33 +1174,13 @@ export function generatePresetAwareGeometries(
     }
   }
   
-  // Store pattern data in windowUnit for use in generateGenericGeometries
-  // IMPORTANT: Apply pattern.gridSpec.colWidths/rowHeights to grid if not already set
-  const gridWithPatternProportions = windowUnit.grid ? {
-    ...windowUnit.grid,
-    // Use pattern proportions if grid doesn't have them or if pattern specifies them
-    colWidths: pattern.gridSpec.colWidths && (!windowUnit.grid.colWidths || windowUnit.grid.colWidths.length !== pattern.gridSpec.cols)
-      ? pattern.gridSpec.colWidths
-      : windowUnit.grid.colWidths,
-    rowHeights: pattern.gridSpec.rowHeights && (!windowUnit.grid.rowHeights || windowUnit.grid.rowHeights.length !== pattern.gridSpec.rows)
-      ? pattern.gridSpec.rowHeights
-      : windowUnit.grid.rowHeights
-  } : {
-    rows: pattern.gridSpec.rows,
-    cols: pattern.gridSpec.cols,
-    cells: pattern.gridSpec.cells.map(cell => ({
-      id: `${cell.row}-${cell.col}`,
-      row: cell.row,
-      col: cell.col,
-      type: cell.type,
-      openingDirection: cell.openingDirection
-    })),
-    colWidths: pattern.gridSpec.colWidths,
-    rowHeights: pattern.gridSpec.rowHeights
-  };
-  
+  // Authored grid wins; preset fills only missing proportions / cell fields.
+  const gridWithPatternProportions = mergeGridWithPresetDefaults(windowUnit.grid, pattern);
+
   const windowUnitWithPattern = {
     ...windowUnit,
+    type: windowUnit.type || pattern.type,
+    presetId: windowUnit.presetId || pattern.id,
     grid: gridWithPatternProportions,
     presetData: {
       ...windowUnit.presetData,
@@ -1190,55 +1190,54 @@ export function generatePresetAwareGeometries(
   };
   
   // Start with base geometry generation (with pattern data available)
-  const baseGeometry = generateGenericGeometries(windowUnitWithPattern);
+  const baseGeometry = generateGenericGeometries(windowUnitWithPattern, pattern);
   
   // KEY VISUAL TEST: Handle Mullions based on pattern
   // This is the most visible and testable change.
   if (pattern.mullions && pattern.mullions.length > 0) {
     // Pattern SPECIFIES mullions (e.g., 'casement-double')
     // Generate mullion geometry at positions from pattern.mullions[]
-    baseGeometry.fixedSpacers = createMullionsFromSpec(pattern.mullions, windowUnit, baseGeometry.fixedSpacers);
+    // Use the same resolved unit so mullion positions match sash proportions.
+    baseGeometry.fixedSpacers = createMullionsFromSpec(pattern.mullions, windowUnitWithPattern, baseGeometry.fixedSpacers);
   } else {
     // Pattern has NO mullions (e.g., 'sliding-2s' uses interlock)
-    // CLEAR all mullion geometry from fixedSpacers (keep only glass spacers)
-    // Filter out vertical mullions (between columns) but keep glass spacers
+    // CLEAR structural mullions from fixedSpacers but keep tracks / glass spacers / thresholds.
+    // Interlocks live on baseGeometry.muntins and must remain.
     baseGeometry.fixedSpacers = baseGeometry.fixedSpacers.filter((spacer: BufferGeometry) => {
-      // Keep only glass spacers (smaller, square-ish) not mullions (tall vertical bars)
-      // Mullions are typically taller than they are wide
+      const partRef = typeof spacer.userData?.partRef === 'string' ? spacer.userData.partRef as string : '';
+      if (partRef.startsWith('track|') || partRef.startsWith('track_guide|') || partRef.startsWith('threshold|')) {
+        return true;
+      }
+      if (partRef.startsWith('mullion|')) return false;
+      if (partRef.startsWith('interlock|')) return true;
       const bbox = new Box3().setFromBufferAttribute(spacer.attributes.position as BufferAttribute);
       if (!bbox.isEmpty()) {
         const size = bbox.getSize(new Vector3());
-        // Mullions are vertical bars (height >> width), glass spacers are more square
-        const isMullion = size.y > size.x * 1.5; // Height is 1.5x width = mullion
-        return !isMullion; // Keep only non-mullions
+        const isMullion = size.y > size.x * 1.5;
+        return !isMullion;
       }
-      return true; // Keep if we can't determine
+      return true;
     });
   }
   
   // Handle Transoms (horizontal divisions)
   if (pattern.transoms && pattern.transoms.length > 0) {
-    const transomGeometries = createTransomsFromSpec(pattern.transoms, windowUnit);
+    const transomGeometries = createTransomsFromSpec(pattern.transoms, windowUnitWithPattern);
     baseGeometry.fixedSpacers = [...baseGeometry.fixedSpacers, ...transomGeometries];
   }
   
-  // Handle Manual Mullions (user-drawn, takes precedence over presets)
-  // Frame-level mullions are added to fixedSpacers
-  if (windowUnit.grid?.manualMullions) {
-    const frameMullions = renderFrameLevelMullions(windowUnit, baseGeometry.frame.profile);
-    baseGeometry.fixedSpacers = [...baseGeometry.fixedSpacers, ...frameMullions];
-  }
+  // Manual mullions already rendered into muntins inside generateGenericGeometries — do not duplicate.
   
-  // WEEK 1: Add opening mechanism visualization (ADDITIVE - feature flagged)
-  // This enhances the 3D preview without modifying existing geometry
+  // Opening mechanism visualization: hinges / tilt-turn pivots only.
+  // Sliding tracks are already generated as multi-rail geometry in generateGenericGeometries;
+  // adding createSlidingTracks() here duplicated flat single tracks and made multi-sash messy.
   if (pattern.openingMechanism) {
     try {
-      // Check feature flag
       if (FeatureFlagManager.isEnabled('ENABLE_OPENING_MECHANISMS')) {
         const mechanisms = addOpeningMechanisms(windowUnit, pattern);
-        
-        // Add mechanism geometries to fixedSpacers for rendering
-        if (mechanisms.tracks) {
+        const isSlidingMechanism = pattern.openingMechanism.type === 'sliding';
+
+        if (mechanisms.tracks && !isSlidingMechanism) {
           baseGeometry.fixedSpacers = [...baseGeometry.fixedSpacers, ...mechanisms.tracks];
         }
         if (mechanisms.hinges) {
@@ -1252,7 +1251,6 @@ export function generatePresetAwareGeometries(
         }
       }
     } catch (error) {
-      // Graceful fallback if opening mechanisms module fails
       console.warn('Failed to load opening mechanisms visualization:', error);
     }
   }
@@ -1459,10 +1457,12 @@ function createTransomsFromSpec(
  */
 function resolveSystemProfiles(
   windowUnit: WindowUnit,
-  fallbackProfile: Profile
+  fallbackProfile: Profile,
+  pattern?: EgyptianPattern | null,
 ): {
   frameProfile: Profile;
   sashProfile: Profile;
+  thresholdProfile?: Profile;
   screenSashProfile?: Profile;
   glazingBeadProfile?: Profile;
   supportsFlyScreen: boolean;
@@ -1479,6 +1479,8 @@ function resolveSystemProfiles(
 
   const systemPack = SYSTEM_PACKS.find(pack => pack.meta.id === windowUnit.systemPackId);
   const profiles = systemPack?.profiles ?? [];
+  const opening = normalizeOpeningType(windowUnit.type, windowUnit.grid);
+  const door = isDoorUnit(windowUnit, pattern?.type);
 
   const frameProfile =
     profiles.find(profile => profile.profileRole === 'frame') ??
@@ -1487,10 +1489,24 @@ function resolveSystemProfiles(
     profiles.find(profile => profile.profileRole === 'jamb') ??
     fallbackProfile;
 
+  // Prefer opening-appropriate sash roles — never force sash_sliding onto casement/tilt-turn.
+  // Roles must stay inside Profile.profileRole union (no invented door_frame / sash_tilt_turn).
   const sashProfile =
+    (door
+      ? profiles.find(profile => profile.profileRole === 'sash_door')
+      : undefined) ??
+    (opening === 'sliding'
+      ? profiles.find(profile => profile.profileRole === 'sash_sliding') ??
+        profiles.find(profile => profile.profileRole === 'sash')
+      : profiles.find(profile => profile.profileRole === 'sash') ??
+        profiles.find(profile => profile.profileRole === 'sash_casement')) ??
     profiles.find(profile => profile.profileRole === 'sash_sliding') ??
     profiles.find(profile => profile.profileRole === 'sash') ??
     fallbackProfile;
+
+  const thresholdProfile =
+    profiles.find(profile => profile.profileRole === 'threshold') ??
+    profiles.find(profile => profile.profileRole === 'sill');
 
   const screenSashProfile =
     profiles.find(profile => profile.profileRole === 'sash_flyscreen') ??
@@ -1514,6 +1530,7 @@ function resolveSystemProfiles(
   return {
     frameProfile,
     sashProfile,
+    thresholdProfile,
     screenSashProfile,
     glazingBeadProfile,
     supportsFlyScreen,
@@ -1608,7 +1625,10 @@ function createBorderFrameGeometries(
   return geometries;
 }
 
-function generateGenericGeometries(windowUnit: WindowUnit): FrameGeometry {
+function generateGenericGeometries(
+  windowUnit: WindowUnit,
+  pattern?: EgyptianPattern | null,
+): FrameGeometry {
     const width = windowUnit.overallWidth / 1000;
     const height = windowUnit.overallHeight / 1000;
     const defaultProfile: Profile = { 
@@ -1616,7 +1636,13 @@ function generateGenericGeometries(windowUnit: WindowUnit): FrameGeometry {
         costPerMeter: 0, cuttingAllowance: 0, stockQuantity: 0, minStockLevel: 0, supplier: '' 
     };
     const baseProfile = windowUnit.components?.[0]?.profile || defaultProfile;
-    const resolvedProfiles = resolveSystemProfiles(windowUnit, baseProfile);
+    const resolvedPattern = pattern ?? (windowUnit.presetId ? getPatternById(windowUnit.presetId) : null);
+    const resolvedProfiles = resolveSystemProfiles(windowUnit, baseProfile, resolvedPattern);
+    const doorUnit = isDoorUnit(windowUnit, resolvedPattern?.type);
+    const glazingStack = resolveGlazingStack(windowUnit);
+    const glassThicknessBase = glazingStack.totalThicknessM;
+    const paneCount = glazingStack.paneCount;
+    const paneThicknessM = glazingStack.paneThicknessM;
 
     const frameProfile = generateProfileCrossSection(resolvedProfiles.frameProfile);
     const sashProfile = generateProfileCrossSection(resolvedProfiles.sashProfile);
@@ -1637,12 +1663,29 @@ function generateGenericGeometries(windowUnit: WindowUnit): FrameGeometry {
 
     const isKatraSystem = windowUnit.systemPackId?.includes('katra');
     const hasSlidingCells = Boolean(
-      windowUnit.grid?.cells?.some(cell => cell.type === 'sliding') ||
-      windowUnit.type?.toLowerCase().includes('sliding')
+      windowUnit.grid?.cells?.some(cell => isSlidingLeaf(cell, windowUnit)) ||
+      normalizeOpeningType(windowUnit.type, windowUnit.grid) === 'sliding'
     );
     const trackCount = resolvedProfiles.isThreeTrack || resolvedProfiles.supportsFlyScreen ? 3 : 2;
     const slidingTrackLayout = hasSlidingCells ? getSlidingTrackLayout(frameProfile.depth || 0.05, trackCount) : null;
     const hasScreenTrack = trackCount === 3;
+    const usableTracks = Math.max(1, trackCount - (hasScreenTrack ? 1 : 0));
+    const slidingTrackByCell = windowUnit.grid
+      ? assignSlidingTrackIndices(windowUnit.grid.cells, windowUnit, usableTracks)
+      : new Map<string, number>();
+
+    // Door threshold sits proud of the bottom frame (balcony / french doors).
+    if (doorUnit) {
+      const thresholdDepth = Math.min(
+        0.04,
+        (resolvedProfiles.thresholdProfile?.height ?? resolvedProfiles.thresholdProfile?.width ?? 40) / 1000,
+      );
+      const thresholdHeight = Math.min(0.02, frameProfile.width * 0.45);
+      const thresholdWidth = Math.max(0.05, width - frameProfile.width * 0.5);
+      const threshold = new BoxGeometry(thresholdWidth, thresholdHeight, thresholdDepth);
+      threshold.translate(0, -height / 2 + thresholdHeight / 2, frameProfile.depth * 0.15);
+      fixedSpacers.push(tagPart(threshold, partRefKey({ kind: 'threshold', cellId: null, placement: null, index: 0 })));
+    }
 
     if (slidingTrackLayout) {
         const trackWidth = Math.max(0.05, width - frameProfile.width * 2);
@@ -1687,39 +1730,79 @@ function generateGenericGeometries(windowUnit: WindowUnit): FrameGeometry {
             return acc - h; // Subtract because we're going DOWN from top
         }, height / 2);
 
+        // Reserve real meeting/frame clearances: sliding leaves need interlock half-width;
+        // casement/door leaves need mullion half-width so sashes do not collide visually.
+        const meetingBarHalf = Math.min(frameProfile.width * 0.55, doorUnit ? 0.03 : 0.025);
         const sashInset = isKatraSystem
           ? Math.min(0.05, frameProfile.width * 0.9)
-          : Math.min(frameProfile.width * 0.4, 0.01); // tighter fit than subtracting full profile width
-        const glassInset = Math.min(frameProfile.width * 0.25, 0.006);
+          : Math.min(Math.max(frameProfile.width * 0.22, meetingBarHalf * 0.35), doorUnit ? 0.018 : 0.014);
+        const glassInset = Math.min(sashProfile.width * 0.35, 0.008);
+        const usesInterlocks = slidingLayoutUsesInterlocks(windowUnit, windowUnit.grid);
 
-        // Mullion/Transom Generation
-        // const muntins: BufferGeometry[] = []; // Removed: Declared at function scope
+        // 1. Automatic Grid Mullions / Interlocks / Transoms
+        // Sliding patterns with empty mullion specs still need interlocks at leaf meetings.
+        // Structural mullions are skipped when the pattern already supplies mullion geometry.
+        // Transoms are independent of interlocks so multi-row sliding keeps horizontal dividers.
+        const patternDeclaresMullions = Boolean(
+          resolvedPattern?.mullions && resolvedPattern.mullions.length > 0
+        );
+        const patternDeclaresTransoms = Boolean(
+          resolvedPattern?.transoms && resolvedPattern.transoms.length > 0
+        );
+        const isCustomGrid = !windowUnit.presetId && !windowUnit.presetData;
+        const shouldAutoDivide =
+          isCustomGrid || (usesInterlocks && !patternDeclaresMullions);
+        // Transoms are independent of mullion/interlock eligibility: multi-row
+        // layouts that retain a mullion-declaring presetId still need horizontal
+        // dividers unless the pattern already supplies explicit transoms.
+        const shouldAutoGenerateTransoms = rows > 1 && !patternDeclaresTransoms;
 
-        // 1. Automatic Grid Mullions (Predictive Grid)
-        // Only if NO preset is used, to avoid conflicts
-        if (!windowUnit.presetId && !windowUnit.presetData) {
-            if (cols > 1 && colStarts.length >= cols) {
-                for (let c = 1; c < cols; c++) {
-                    const x = colStarts[c];
-                    if (x === undefined || !Number.isFinite(x)) continue;
-                    const mullionW = frameProfile.width;
-                    const mullionD = frameProfile.depth;
-                    const bar = new BoxGeometry(mullionW, height - frameProfile.width * 2, mullionD);
-                    bar.translate(x, 0, 0);
-                    // Sliding panels meet at an interlock, not a mullion: name the piece by what the design ledger calls it.
-                    muntins.push(tagPart(bar, partRefKey({ kind: hasSlidingCells ? 'interlock' : 'mullion', cellId: null, placement: null, index: c - 1 })));
-                }
+        if (shouldAutoDivide && cols > 1 && colStarts.length >= cols) {
+            const verticalSegments = buildAutoVerticalDivideSegments(
+              windowUnit,
+              windowUnit.grid,
+              colStarts,
+              rowStarts,
+              rowSizes,
+              { usesInterlocks },
+            );
+            for (const segment of verticalSegments) {
+              if (patternDeclaresMullions && segment.kind === 'mullion') continue;
+              const mullionW = segment.kind === 'interlock'
+                ? Math.min(Math.max(frameProfile.width * 0.9, 0.028), 0.048)
+                : frameProfile.width;
+              const bar = new BoxGeometry(mullionW, segment.length, frameProfile.depth);
+              bar.translate(segment.axis, segment.center, 0);
+              const partIndex = segment.subIndex > 0
+                ? segment.index * 100 + segment.subIndex
+                : segment.index;
+              muntins.push(tagPart(bar, partRefKey({
+                kind: segment.kind,
+                cellId: null,
+                placement: null,
+                index: partIndex,
+              })));
             }
-            if (rows > 1 && rowStarts.length >= rows) {
-                for (let r = 1; r < rows; r++) {
-                    const y = rowStarts[r];
-                    if (y === undefined || !Number.isFinite(y)) continue;
-                    const transomH = frameProfile.width;
-                    const transomD = frameProfile.depth;
-                    const bar = new BoxGeometry(width - frameProfile.width * 2, transomH, transomD);
-                    bar.translate(0, y, 0);
-                    muntins.push(tagPart(bar, partRefKey({ kind: 'transom', cellId: null, placement: null, index: r - 1 })));
-                }
+        }
+        if (shouldAutoGenerateTransoms && rows > 1 && rowStarts.length >= rows) {
+            const transomSegments = buildAutoTransomSegments(
+              windowUnit.grid,
+              colStarts,
+              rowStarts,
+              colSizes,
+            );
+            for (const segment of transomSegments) {
+              const bar = new BoxGeometry(segment.length, frameProfile.width, frameProfile.depth);
+              bar.translate(segment.center, segment.axis, 0);
+              const partIndex = segment.subIndex > 0
+                ? segment.index * 100 + segment.subIndex
+                : segment.index;
+              muntins.push(tagPart(bar, partRefKey({
+                kind: 'transom',
+                cellId: null,
+                placement: null,
+                index: partIndex,
+              })));
             }
         }
 
@@ -1734,25 +1817,24 @@ function generateGenericGeometries(windowUnit: WindowUnit): FrameGeometry {
             if (cell.type === 'empty') return;
             if (cell.col < 0 || cell.col >= cols || cell.row < 0 || cell.row >= rows) return;
 
-            const cellW = colSizes[cell.col];
-            const cellH = rowSizes[cell.row];
-            if (cellW <= 0 || cellH <= 0 || !Number.isFinite(cellW) || !Number.isFinite(cellH)) return;
-            // Cell X center: column start + half column width
-            const cellX = colStarts[cell.col] + cellW / 2;
-            // Cell Y center: row start (top edge) - half row height (going down from top)
-            const cellY = rowStarts[cell.row] - cellH / 2;
+            const bounds = resolveCellBounds(cell, colStarts, rowStarts, colSizes, rowSizes);
+            if (!bounds) return;
+            const { width: cellW, height: cellH, centerX: cellX, centerY: cellY } = bounds;
             
-            const isSash = cell.type === 'sash' || cell.type === 'sliding';
-            const isSliding = cell.type === 'sliding';
-            const glassThickness = 0.006;
-            const spacerThickness = 0.01;
+            const isSash = isOperableLeaf(cell);
+            const isSliding = isSlidingLeaf(cell, windowUnit);
+            const glassThickness = glassThicknessBase;
+            const spacerThickness = Math.min(0.012, Math.max(0.008, glassThickness * 0.4));
             const glassRecess = Math.min(0.004, sashProfile.depth * 0.2);
 
             if (isSash) {
                 // Each sash is a 4-bar frame (like the main frame but smaller)
-                // Sash dimensions: inset from cell edges
+                // Sash dimensions: inset from cell edges + meeting clearance
                 const sashW = Math.max(0.05, cellW - sashInset * 2);
-                const sashH = Math.max(0.05, cellH - sashInset * 2);
+                const sashH = Math.max(
+                  0.05,
+                  cellH - sashInset * 2 - (doorUnit ? Math.min(0.012, frameProfile.width * 0.25) : 0),
+                );
                 
                 // Create 4-bar frame for this sash using createGoldTierMiteredFrame
                 const sashFrameParts = tagFrameParts(createGoldTierMiteredFrame(sashW, sashH, sashProfile, true), cell.id, 'sash');
@@ -1770,14 +1852,30 @@ function generateGenericGeometries(windowUnit: WindowUnit): FrameGeometry {
                 );
                 
                 const trackIndex = isSliding && slidingTrackLayout
-                  ? getSlidingTrackIndex(cell.col, trackCount, hasScreenTrack)
+                  ? (slidingTrackByCell.get(cell.id) ?? getSlidingTrackIndex(cell.col, trackCount, hasScreenTrack))
                   : 0;
                 const targetZ = isSliding && slidingTrackLayout
-                  ? slidingTrackLayout.trackPositions[trackIndex] ?? 0
+                  ? slidingTrackLayout.trackPositions[hasScreenTrack ? trackIndex + 1 : trackIndex] ??
+                    slidingTrackLayout.trackPositions[trackIndex] ??
+                    0
                   : 0;
-                const sashZ = clampWithinFrameDepth(targetZ, sashProfile.depth, frameProfile.depth);
-                const glassZ = clampWithinFrameDepth(sashZ - glassRecess, glassThickness, frameProfile.depth);
-                const spacerZ = clampWithinFrameDepth(sashZ, spacerThickness, frameProfile.depth);
+                // Sliding leaves must keep the track Z from getSlidingTrackLayout.
+                // clampWithinFrameDepth(sashDepth ≈ frameDepth) collapses every rail to 0 and
+                // makes 2/3/4-sash layouts look coplanar / "messy".
+                const slidingDepthBudget = slidingTrackLayout
+                  ? Math.max(
+                      frameProfile.depth,
+                      Math.abs(
+                        (slidingTrackLayout.trackPositions[0] ?? 0) -
+                          (slidingTrackLayout.trackPositions[slidingTrackLayout.trackPositions.length - 1] ?? 0),
+                      ) + sashProfile.depth + 0.01,
+                    )
+                  : frameProfile.depth;
+                const sashZ = isSliding && slidingTrackLayout
+                  ? targetZ
+                  : clampWithinFrameDepth(targetZ, sashProfile.depth, frameProfile.depth);
+                const glassZ = clampWithinFrameDepth(sashZ - glassRecess, glassThickness, slidingDepthBudget);
+                const spacerZ = clampWithinFrameDepth(sashZ, spacerThickness, slidingDepthBudget);
 
                 // Sash geometry is LOCAL to the sash group: the renderer places the group at
                 // openingPath.position (cell centre) and animates/explodes it as one unit, so
@@ -1785,9 +1883,16 @@ function generateGenericGeometries(windowUnit: WindowUnit): FrameGeometry {
                 const localGlassX = glassBounds.x - cellX;
                 const localGlassY = glassBounds.y - cellY;
 
-                const glassGeom = new BoxGeometry(glassBounds.width, glassBounds.height, glassThickness);
-                glassGeom.translate(localGlassX, localGlassY, glassZ);
-                tagPart(glassGeom, partRefKey({ kind: 'glass', cellId: cell.id, placement: null, index: null }));
+                const glassGeoms: BufferGeometry[] = [];
+                // Clamp the full IGU stack once; individual panes are offsets of that centre.
+                const stackZ = clampWithinFrameDepth(glassZ, glassThickness, slidingDepthBudget);
+                for (let pane = 0; pane < paneCount; pane++) {
+                  const paneZ = stackZ + (glazingStack.paneOffsetsM[pane] ?? 0);
+                  const glassGeom = new BoxGeometry(glassBounds.width, glassBounds.height, paneThicknessM);
+                  glassGeom.translate(localGlassX, localGlassY, paneZ);
+                  tagPart(glassGeom, partRefKey({ kind: 'glass', cellId: cell.id, placement: null, index: paneCount > 1 ? pane : null }));
+                  glassGeoms.push(glassGeom);
+                }
                 
                 const spacerGeom = new BoxGeometry(
                   Math.max(0.01, glassBounds.width - 0.01), 
@@ -1867,7 +1972,7 @@ function generateGenericGeometries(windowUnit: WindowUnit): FrameGeometry {
                 
                 const sashEntry: SashData = {
                     parts: transformedSashParts,
-                    glass: [glassGeom], 
+                    glass: glassGeoms,
                     spacers: [spacerGeom, ...sashMullions, ...extraSashSpacers], // Include sash-level mullions
                     openingPath: { 
                         position: new Vector3(cellX, cellY, 0),
@@ -1897,9 +2002,13 @@ function generateGenericGeometries(windowUnit: WindowUnit): FrameGeometry {
                 );
                 const spacerZ = clampWithinFrameDepth(0, spacerThickness, frameProfile.depth);
 
-                const glassGeom = new BoxGeometry(glassBounds.width, glassBounds.height, glassThickness);
-                glassGeom.translate(glassBounds.x, glassBounds.y, fixedGlassZ);
-                fixedGlass.push(tagPart(glassGeom, partRefKey({ kind: 'glass', cellId: cell.id, placement: null, index: null })));
+                const stackZ = clampWithinFrameDepth(fixedGlassZ, glassThickness, frameProfile.depth);
+                for (let pane = 0; pane < paneCount; pane++) {
+                  const paneZ = stackZ + (glazingStack.paneOffsetsM[pane] ?? 0);
+                  const glassGeom = new BoxGeometry(glassBounds.width, glassBounds.height, paneThicknessM);
+                  glassGeom.translate(glassBounds.x, glassBounds.y, paneZ);
+                  fixedGlass.push(tagPart(glassGeom, partRefKey({ kind: 'glass', cellId: cell.id, placement: null, index: paneCount > 1 ? pane : null })));
+                }
                 
                 const spacerGeom = new BoxGeometry(
                     Math.max(0.01, glassBounds.width - 0.01), 

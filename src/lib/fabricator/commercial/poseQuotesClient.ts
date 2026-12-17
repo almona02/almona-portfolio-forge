@@ -1,9 +1,11 @@
 /**
  * UP-15 — Persist pose quotes bound to project / position / revision.
+ * FP-029 W1-B: round money and persist source BOM/optimization hashes + price provenance.
  */
 
 import { supabase } from '@/lib/supabase';
 import type { WorkflowQuote } from '@/store/workflowStore';
+import { roundMoney } from '@/lib/fabricator/bom/moneyRounding';
 
 export type PoseQuoteStatus = 'draft' | 'priced' | 'accepted' | 'superseded' | 'expired';
 
@@ -43,9 +45,9 @@ export async function upsertPoseQuote(
     return { ok: false, error: 'A positive integer revision is required.' };
   }
 
-  const subtotal = Number(quote.subtotal ?? (quote.total - (quote.tax ?? 0)));
-  const taxAmount = Number(quote.tax ?? Math.max(0, quote.total - subtotal));
-  const totalAmount = Number(quote.total);
+  const subtotal = roundMoney(Number(quote.subtotal ?? (quote.total - (quote.tax ?? 0))));
+  const taxAmount = roundMoney(Number(quote.tax ?? Math.max(0, quote.total - subtotal)));
+  const totalAmount = roundMoney(Number(quote.total));
   if (![subtotal, taxAmount, totalAmount].every((n) => Number.isFinite(n))) {
     return { ok: false, error: 'Quote money fields must be finite numbers.' };
   }
@@ -66,7 +68,14 @@ export async function upsertPoseQuote(
     quote_payload: {
       ...quote,
       taxInclusiveTotal: true,
+      moneyRounding: quote.moneyRounding ?? { policy: 'half-away-from-zero', decimals: 2 },
     },
+    source_bom_hash: quote.sourceBomHash ?? null,
+    source_optimization_hash: quote.sourceOptimizationHash ?? null,
+    catalogue_version: quote.catalogueVersion ?? null,
+    rule_version: quote.ruleVersion ?? null,
+    price_revision: quote.priceRevision ?? null,
+    price_as_of: quote.priceAsOf ?? null,
     updated_at: new Date().toISOString(),
   };
 

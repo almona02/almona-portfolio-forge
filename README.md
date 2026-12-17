@@ -36,10 +36,10 @@ python -m venv .venv
 # Activate .venv using your shell's activation command.
 pip install -r requirements-dev.txt
 cp .env.example .env
-python -m uvicorn api.prestige_endpoints:app --host 0.0.0.0 --port 8000
+python -m uvicorn apis.main:app --host 0.0.0.0 --port 8000
 ```
 
-The deployment entry point is descriptor-specific; `python_backend/railway.json` uses `apis.main:app`. External database and cache configuration is required for integration checks.
+Production is `apis.main:app` (`python_backend/railway.json`). `api.prestige_endpoints:app` is a standalone Prestige/YDT helper, not the deployed industrial API. External database and cache configuration is required for integration checks.
 
 ## Verification
 

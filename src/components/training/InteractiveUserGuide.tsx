@@ -194,12 +194,12 @@ const TRAINING_MODULES: TrainingModule[] = [
   {
     id: 'iot-monitoring-advanced',
     title: 'IoT Sensor Monitoring',
-    description: 'Advanced training on Industry 4.0 IoT sensor integration and predictive maintenance',
+    description: 'Advanced training on workshop IoT sensor integration and predictive maintenance',
     icon: <Target className="h-5 w-5" />,
     category: 'iot',
     duration: 30,
     difficulty: 'advanced',
-    completionReward: 'Industry 4.0 Expert Badge',
+    completionReward: 'Workshop Connectivity Training Badge',
     prerequisites: ['customer-portal-basics'],
     steps: [
       {

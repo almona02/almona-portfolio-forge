@@ -34,7 +34,7 @@ VITE_FABRICATOR_READ_V2=true
 
 ```bash
 npm run dev -- --host 127.0.0.1 --port 3000
-cd python_backend && python -m uvicorn api.prestige_endpoints:app --host 127.0.0.1 --port 8000
+cd python_backend && python -m uvicorn apis.main:app --host 127.0.0.1 --port 8000
 ```
 
 ## Migrations for full dual-write verification

@@ -6,6 +6,10 @@
  */
 
 import { supabase } from '@/lib/supabase';
+import {
+  buildScanIdempotencyKey,
+  type ScanCompletionTarget,
+} from '@/lib/fabricator/production/scanIdempotency';
 import { EXECUTION_WORKFLOW, type ExecutionFeedback, type ExecutionLog, type ExecutionStage, type ExecutionStageId, type ExecutionStatus, type ExecutionSummary, type InventoryConsumption, type LogType } from '@/types/execution';
 
 export class ExecutionService {
@@ -63,61 +67,64 @@ export class ExecutionService {
   }
 
   /**
-   * Update execution stage status
+   * Update execution stage status.
+   * FP-029 W1-C / W2-A: operator identity is resolved server-side (auth.uid());
+   * transition + stock consumption + audit run in one idempotent RPC transaction.
+   * Caller-held idempotencyKey is required — never invent a random key per attempt.
    */
   async updateStageStatus(
     stageId: string,
     status: ExecutionStatus,
-    feedback?: ExecutionFeedback
+    feedback?: ExecutionFeedback,
+    idempotencyKey?: string,
   ): Promise<ExecutionStage> {
-    const updates: any = {
-      status,
-      updated_at: new Date().toISOString()
-    };
-
-    // Handle status-specific updates
-    if (status === 'in_progress' && !feedback) {
-      updates.started_at = new Date().toISOString();
-      updates.assigned_operator = 'current_user'; // Would get from auth context
-    } else if ((status === 'completed' || status === 'failed') && feedback) {
-      updates.completed_at = new Date().toISOString();
-      updates.actual_duration_minutes = feedback.timeSpentMinutes;
-      updates.quality_score = feedback.qualityScore;
-      updates.notes = feedback.notes;
-
-      // Log completion/rejection
-      await this.logExecutionEvent(
-        stageId,
-        status === 'completed' ? 'completion' : 'error',
-        feedback.notes || `Stage ${status}`,
-        feedback
-      );
-
-      // Log issues if any
-      if (feedback.issues && feedback.issues.length > 0) {
-        for (const issue of feedback.issues) {
-          await this.logExecutionEvent(stageId, 'warning', issue, { issue });
-        }
-      }
-
-      // Handle inventory consumption data
-      if (feedback.consumptionData && feedback.consumptionData.length > 0) {
-        await this.recordInventoryConsumption(stageId, feedback.consumptionData);
-      }
+    const key = idempotencyKey?.trim() ?? '';
+    if (!key) {
+      throw new Error('idempotencyKey is required for execution transitions (W2-A)');
     }
 
-    const { data, error } = await supabase
-      .from('execution_stages')
-      .update(updates)
-      .eq('id', stageId)
-      .select()
-      .single();
+    const { data, error } = await (supabase as any).rpc('transition_execution_stage', {
+      p_stage_id: stageId,
+      p_to_status: status,
+      p_feedback: feedback
+        ? {
+            timeSpentMinutes: feedback.timeSpentMinutes,
+            qualityScore: feedback.qualityScore,
+            notes: feedback.notes,
+            issues: feedback.issues ?? [],
+            consumptionData: feedback.consumptionData ?? [],
+          }
+        : null,
+      p_idempotency_key: key,
+    });
 
     if (error) {
       throw new Error(`Failed to update stage status: ${error.message}`);
     }
+    if (!data) {
+      throw new Error('Failed to update stage status: empty RPC result');
+    }
 
-    return this.mapExecutionStageFromDB(data);
+    // Guard: never accept a literal client-side operator placeholder.
+    const mapped = this.mapExecutionStageFromDB(data);
+    if (mapped.assignedOperator === 'current_user') {
+      throw new Error('Server returned invalid operator identity');
+    }
+    return mapped;
+  }
+
+  /**
+   * FP-029 W2-A: barcode scan → lookup → completion.
+   * Duplicate scans reuse the same key and must not double-consume stock.
+   */
+  async completeStageFromScan(
+    stageId: string,
+    barcode: string,
+    toStatus: ScanCompletionTarget,
+    feedback?: ExecutionFeedback,
+  ): Promise<ExecutionStage> {
+    const key = buildScanIdempotencyKey(stageId, barcode, toStatus);
+    return this.updateStageStatus(stageId, toStatus, feedback, key);
   }
 
   /**
@@ -145,11 +152,12 @@ export class ExecutionService {
   }
 
   /**
-   * Record inventory consumption for a stage
+   * Inventory consumption is transactional with stage transition (W2-A).
+   * Direct browser inserts are forbidden — pass consumptionData via updateStageStatus.
    */
   async recordInventoryConsumption(
-    stageId: string,
-    consumptionData: {
+    _stageId: string,
+    _consumptionData: {
       bomItemId: string;
       itemCategory: string;
       itemCode: string;
@@ -164,29 +172,9 @@ export class ExecutionService {
       qualityCheckPassed?: boolean;
     }[]
   ): Promise<void> {
-    const consumptionRecords = consumptionData.map(item => ({
-      execution_stage_id: stageId,
-      bom_item_id: item.bomItemId,
-      item_category: item.itemCategory,
-      item_code: item.itemCode,
-      item_name: item.itemName,
-      planned_quantity: item.plannedQuantity,
-      actual_quantity: item.actualQuantity,
-      unit: item.unit,
-      wastage_quantity: item.wastageQuantity ?? 0,
-      wastage_reason: item.wastageReason,
-      supplier: item.supplier,
-      batch_number: item.batchNumber,
-      quality_check_passed: item.qualityCheckPassed
-    }));
-
-    const { error } = await supabase
-      .from('inventory_consumption')
-      .insert(consumptionRecords as any);
-
-    if (error) {
-      throw new Error(`Failed to record inventory consumption: ${error.message}`);
-    }
+    throw new Error(
+      'inventory_consumption writes must go through transition_execution_stage (W2-A). Pass consumptionData in stage feedback.',
+    );
   }
 
   /**

@@ -40,7 +40,14 @@ import {
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/shared/ui/ui/select';
 import { BarcodeLabelGenerator, type BarcodeLabel, type BarcodeLabelOptions } from '@/integrations/yilmaz/BarcodeLabelGenerator';
 import { generateCutSheets } from '@/lib/fabricator/production/CutSheetGenerator';
-import { evaluateProductionExportGate } from '@/lib/fabricator/production/machineExportPreflight';
+import {
+    assertProductionExportAllowed,
+    evaluateProductionExportGate,
+} from '@/lib/fabricator/production/machineExportPreflight';
+import {
+    advanceMachineExportLifecycle,
+    type MachineExportLifecycleRecord,
+} from '@/lib/fabricator/production/machineExportLifecycle';
 import { assertMachineSendAvailable, MACHINE_SEND_STATUS } from '@/lib/fabricator/production/machineSendAvailability';
 import type { CompleteBOM } from '@/lib/fabricator/PresetAwareBOMGenerator';
 import { OptimizationResult, Profile, WindowUnit, type Cut } from '@/types/fabricator';
@@ -234,6 +241,7 @@ const ProductionCommandComponent: React.FC<ProductionCommandProps> = ({
     const [showProductionPreview, setShowProductionPreview] = useState(false);
     const [pendingAction, setPendingAction] = useState<'gcode' | 'report' | 'send' | 'alm6510' | 'alm6510bin' | 'splitpo' | null>(null);
     const [lastActionResult, setLastActionResult] = useState<{ success: boolean; message: string } | null>(null);
+    const [exportLifecycle, setExportLifecycle] = useState<MachineExportLifecycleRecord | null>(null);
     const [isGeneratingALM6510, setIsGeneratingALM6510] = useState(false);
     const [alm6510ExportError, setAlm6510ExportError] = useState<string | null>(null);
     const [alm6510ExportSuccess, setAlm6510ExportSuccess] = useState(false);
@@ -314,7 +322,10 @@ const ProductionCommandComponent: React.FC<ProductionCommandProps> = ({
         try {
             // F04: conservation gate — refuse to generate when the cut list does
             // not reconcile to the saved design ledger.
-            const gate = evaluateProductionExportGate(project, optimization, 'gcode');
+            const gate = evaluateProductionExportGate(project, optimization, 'gcode', {
+                expectedRevision: project.revision ?? null,
+                artifactRevision: optimization.revision ?? project.revision ?? null,
+            });
             if (!gate.allowed) {
                 throw new Error(gate.blockingReasons.join('; '));
             }
@@ -339,6 +350,11 @@ const ProductionCommandComponent: React.FC<ProductionCommandProps> = ({
             const gCodeString = YilmazGCodeGenerator.commandsToString(gCodeCommands);
 
             setGCodePreview(gCodeString);
+            setExportLifecycle(
+                advanceMachineExportLifecycle('generated', 'gcode', {
+                    note: 'G-code generated — download for controller import',
+                })
+            );
             return Promise.resolve();
         } catch (error) {
             const err = error instanceof Error ? error : new Error(String(error));
@@ -351,6 +367,15 @@ const ProductionCommandComponent: React.FC<ProductionCommandProps> = ({
         if (!project || !optimization) return;
 
         try {
+            // F04: same conservation / revision gate as machine-file exports.
+            const gate = evaluateProductionExportGate(project, optimization, 'pdf', {
+                expectedRevision: project.revision ?? null,
+                artifactRevision: optimization.revision ?? project.revision ?? null,
+            });
+            if (!gate.allowed) {
+                throw new Error(gate.blockingReasons.join('; '));
+            }
+
             // PHASE 4: Lazy load PDF export library only when user clicks export
             // This prevents loading ~1.9MB document-vendor chunk until needed
             const blob = await lazyExportPDF(project, optimization, { branding });
@@ -364,6 +389,11 @@ const ProductionCommandComponent: React.FC<ProductionCommandProps> = ({
             link.click();
             document.body.removeChild(link);
             URL.revokeObjectURL(url);
+            setExportLifecycle(
+                advanceMachineExportLifecycle('downloaded', 'pdf', {
+                    note: 'Cutting report downloaded',
+                })
+            );
         } catch (error) {
             const err = error instanceof Error ? error : new Error(String(error));
             trackError('ProductionCommand', 'report_export', err.message);
@@ -393,7 +423,10 @@ const ProductionCommandComponent: React.FC<ProductionCommandProps> = ({
         try {
             // F04: conservation gate — refuse to export when the cut list does
             // not reconcile to the saved design ledger.
-            const gate = evaluateProductionExportGate(project, optimization, 'mdb');
+            const gate = evaluateProductionExportGate(project, optimization, 'mdb', {
+                expectedRevision: project.revision ?? null,
+                artifactRevision: optimization.revision ?? project.revision ?? null,
+            });
             if (!gate.allowed) {
                 throw new Error(gate.blockingReasons.join('; '));
             }
@@ -405,10 +438,18 @@ const ProductionCommandComponent: React.FC<ProductionCommandProps> = ({
                 project: {
                     positionNumber: parseInt(project.posNumber || '1'),
                 },
+                expectedRevision: project.revision ?? null,
+                artifactRevision: optimization.revision ?? project.revision ?? null,
+                approvedSettings: optimization.manufacturingSettings ?? null,
             };
 
             await alm6510MDBExport.downloadMDB(project, optimization, options);
             setAlm6510ExportSuccess(true);
+            setExportLifecycle(
+                advanceMachineExportLifecycle('downloaded', 'mdb-json-intermediate', {
+                    note: 'ALM 6510 intermediate JSON downloaded — not controller-ready',
+                })
+            );
         } catch (error) {
             const err = error instanceof Error ? error : new Error(String(error));
             trackError('ProductionCommand', 'alm6510_export', err.message);
@@ -428,7 +469,10 @@ const ProductionCommandComponent: React.FC<ProductionCommandProps> = ({
 
         try {
             // F04: same conservation gate as every other machine-file export.
-            const gate = evaluateProductionExportGate(project, optimization, 'mdb');
+            const gate = evaluateProductionExportGate(project, optimization, 'mdb', {
+                expectedRevision: project.revision ?? null,
+                artifactRevision: optimization.revision ?? project.revision ?? null,
+            });
             if (!gate.allowed) {
                 throw new Error(gate.blockingReasons.join('; '));
             }
@@ -440,10 +484,18 @@ const ProductionCommandComponent: React.FC<ProductionCommandProps> = ({
                 project: {
                     positionNumber: parseInt(project.posNumber || '1'),
                 },
+                expectedRevision: project.revision ?? null,
+                artifactRevision: optimization.revision ?? project.revision ?? null,
+                approvedSettings: optimization.manufacturingSettings ?? null,
             };
 
             await alm6510MDBExport.downloadBinaryMDB(project, optimization, options);
             setAlm6510BinarySuccess(true);
+            setExportLifecycle(
+                advanceMachineExportLifecycle('downloaded', 'mdb-binary', {
+                    note: 'Binary MDB downloaded — controller import acceptance still required',
+                })
+            );
         } catch (error) {
             const err = error instanceof Error ? error : new Error(String(error));
             trackError('ProductionCommand', 'alm6510_binary_export', err.message);
@@ -456,8 +508,10 @@ const ProductionCommandComponent: React.FC<ProductionCommandProps> = ({
     const confirmAndExecute = useCallback((action: 'gcode' | 'report' | 'send' | 'alm6510' | 'alm6510bin' | 'splitpo') => {
         // F01: the send action is fail-closed — the control stays disabled and
         // handleSendToMachine throws. Keep the preview dialog from opening.
+        // Never advance lifecycle to transmitted/accepted/completed.
         if (action === 'send') {
             setLastActionResult({ success: false, message: MACHINE_SEND_STATUS.reason });
+            setExportLifecycle(null);
             return;
         }
         setPendingAction(action);
@@ -481,7 +535,7 @@ const ProductionCommandComponent: React.FC<ProductionCommandProps> = ({
                     break;
                 case 'send':
                     // Unreachable via UI (confirmAndExecute blocks it) and
-                    // handleSendToMachine always throws. Never report sent.
+                    // handleSendToMachine always throws. Never report transmitted.
                     await handleSendToMachine();
                     resultMessage = t('production_command.job_sent', 'Direct machine send is not available.');
                     break;
@@ -493,12 +547,27 @@ const ProductionCommandComponent: React.FC<ProductionCommandProps> = ({
                     break;
                 case 'alm6510bin':
                     await handleDownloadALM6510Binary();
-                    resultMessage = t('production_command.alm6510_binary_downloaded', 'ALM 6510 binary file downloaded.');
+                    resultMessage = t(
+                        'production_command.alm6510_binary_downloaded',
+                        'ALM 6510 binary file downloaded — controller acceptance still required.'
+                    );
                     setShowProductionPreview(false);
                     break;
                 case 'splitpo':
                     if (project && optimization) {
+                        const gate = evaluateProductionExportGate(project, optimization, 'splitpo', {
+                            expectedRevision: project.revision ?? null,
+                            artifactRevision: optimization.revision ?? project.revision ?? null,
+                        });
+                        if (!gate.allowed) {
+                            throw new Error(gate.blockingReasons.join('; '));
+                        }
                         downloadSplitPO(project, optimization, installationBreakdown || undefined);
+                        setExportLifecycle(
+                            advanceMachineExportLifecycle('downloaded', 'splitpo', {
+                                note: 'Split POs downloaded',
+                            })
+                        );
                         resultMessage = 'Split POs (Profile / Glass / Accessory) downloaded.';
                         setShowProductionPreview(false);
                     } else {
@@ -506,6 +575,7 @@ const ProductionCommandComponent: React.FC<ProductionCommandProps> = ({
                     }
                     break;
             }
+            // F01: success here means generated/downloaded only — never transmitted.
             setLastActionResult({ success: true, message: resultMessage });
         } catch (error: unknown) {
             const err = error instanceof Error ? error : new Error(String(error));
@@ -521,11 +591,16 @@ const ProductionCommandComponent: React.FC<ProductionCommandProps> = ({
     const handleQuickExportPDF = useCallback(async () => {
         if (project && optimization) {
             try {
+                // F04: ExportService.exportProject also gates; assert here for honest UI errors.
+                assertProductionExportAllowed(project, optimization, 'pdf');
                 const exportService = new ExportService();
                 const result = await exportService.exportProject(project, optimization, 'pdf', {
                     includeDiagrams: true,
                     includeQRCode: true,
                 });
+                if (!result.success) {
+                    throw new Error(result.error || 'PDF export blocked');
+                }
                 if (result.blob) {
                     const url = URL.createObjectURL(result.blob);
                     const a = document.createElement('a');
@@ -537,6 +612,7 @@ const ProductionCommandComponent: React.FC<ProductionCommandProps> = ({
             } catch (error) {
                 const err = error instanceof Error ? error : new Error(String(error));
                 trackError('ProductionCommand', 'pdf_export', err.message);
+                setLastActionResult({ success: false, message: err.message });
             }
         }
     }, [project, optimization]);
@@ -544,11 +620,15 @@ const ProductionCommandComponent: React.FC<ProductionCommandProps> = ({
     const handleQuickExportDXF = useCallback(async () => {
         if (project && optimization) {
             try {
+                assertProductionExportAllowed(project, optimization, 'dxf');
                 const exportService = new ExportService();
                 const result = await exportService.exportProject(project, optimization, 'dxf', {
                     includeAnnotations: true,
                     includeQRCode: true,
                 });
+                if (!result.success) {
+                    throw new Error(result.error || 'DXF export blocked');
+                }
                 if (result.blob) {
                     const url = URL.createObjectURL(result.blob);
                     const a = document.createElement('a');
@@ -560,13 +640,21 @@ const ProductionCommandComponent: React.FC<ProductionCommandProps> = ({
             } catch (error) {
                 const err = error instanceof Error ? error : new Error(String(error));
                 trackError('ProductionCommand', 'dxf_export', err.message);
+                setLastActionResult({ success: false, message: err.message });
             }
         }
     }, [project, optimization]);
 
     const handleQuickSplitPO = useCallback(() => {
         if (project && optimization) {
-            downloadSplitPO(project, optimization, installationBreakdown || undefined);
+            try {
+                assertProductionExportAllowed(project, optimization, 'splitpo');
+                downloadSplitPO(project, optimization, installationBreakdown || undefined);
+            } catch (error) {
+                const err = error instanceof Error ? error : new Error(String(error));
+                trackError('ProductionCommand', 'splitpo_export', err.message);
+                setLastActionResult({ success: false, message: err.message });
+            }
         }
     }, [project, optimization, installationBreakdown]);
 
@@ -760,15 +848,21 @@ const ProductionCommandComponent: React.FC<ProductionCommandProps> = ({
                                     variant="outline"
                                     size="sm"
                                     onClick={() => {
-                                        const gen = new BarcodeLabelGenerator();
-                                        const zpl = labels.map((l) => gen.generateZPL(l, labelOptions)).join('\n');
-                                        const blob = new Blob([zpl], { type: 'text/plain' });
-                                        const url = URL.createObjectURL(blob);
-                                        const a = document.createElement('a');
-                                        a.href = url;
-                                        a.download = `labels_${project?.orderNumber || 'export'}_zpl.txt`;
-                                        a.click();
-                                        URL.revokeObjectURL(url);
+                                        try {
+                                            assertProductionExportAllowed(project, optimization, 'pdf');
+                                            const gen = new BarcodeLabelGenerator();
+                                            const zpl = labels.map((l) => gen.generateZPL(l, labelOptions)).join('\n');
+                                            const blob = new Blob([zpl], { type: 'text/plain' });
+                                            const url = URL.createObjectURL(blob);
+                                            const a = document.createElement('a');
+                                            a.href = url;
+                                            a.download = `labels_${project?.orderNumber || 'export'}_zpl.txt`;
+                                            a.click();
+                                            URL.revokeObjectURL(url);
+                                        } catch (error) {
+                                            const err = error instanceof Error ? error : new Error(String(error));
+                                            setLastActionResult({ success: false, message: err.message });
+                                        }
                                     }}
                                 >
                                     <Download className="h-4 w-4 mr-2" />
@@ -778,14 +872,20 @@ const ProductionCommandComponent: React.FC<ProductionCommandProps> = ({
                                     variant="outline"
                                     size="sm"
                                     onClick={() => {
-                                        const html = generateLabelSheetHTML(labels, project?.orderNumber || '');
-                                        const blob = new Blob([html], { type: 'text/html' });
-                                        const url = URL.createObjectURL(blob);
-                                        const a = document.createElement('a');
-                                        a.href = url;
-                                        a.download = `labels_${project?.orderNumber || 'export'}.html`;
-                                        a.click();
-                                        URL.revokeObjectURL(url);
+                                        try {
+                                            assertProductionExportAllowed(project, optimization, 'pdf');
+                                            const html = generateLabelSheetHTML(labels, project?.orderNumber || '');
+                                            const blob = new Blob([html], { type: 'text/html' });
+                                            const url = URL.createObjectURL(blob);
+                                            const a = document.createElement('a');
+                                            a.href = url;
+                                            a.download = `labels_${project?.orderNumber || 'export'}.html`;
+                                            a.click();
+                                            URL.revokeObjectURL(url);
+                                        } catch (error) {
+                                            const err = error instanceof Error ? error : new Error(String(error));
+                                            setLastActionResult({ success: false, message: err.message });
+                                        }
                                     }}
                                 >
                                     <FileText className="h-4 w-4 mr-2" />
@@ -921,7 +1021,7 @@ const ProductionCommandComponent: React.FC<ProductionCommandProps> = ({
                         >
                             <Code className="h-6 w-6" />
                             <span className="text-sm font-semibold">DXF Export</span>
-                            <span className="text-xs opacity-90">CNC Ready</span>
+                            <span className="text-xs opacity-90">Draft DXF (gate required)</span>
                         </Button>
                         <Button
                             onClick={handleQuickSplitPO}
@@ -934,7 +1034,7 @@ const ProductionCommandComponent: React.FC<ProductionCommandProps> = ({
                         </Button>
                     </div>
                     <div className="text-xs text-muted-foreground text-center pt-2">
-                        All exports include Frame + Sash cuts separately • Ready for production
+                        Exports require a reconciled cut list and matching pose/artifact revision • Not a machine-acceptance claim
                     </div>
                 </CardContent>
             </Card>
@@ -976,6 +1076,12 @@ const ProductionCommandComponent: React.FC<ProductionCommandProps> = ({
                             </div>
                         )}
 
+                        {exportLifecycle && (
+                            <p className="text-xs text-muted-foreground" data-testid="machine-export-lifecycle" data-state={exportLifecycle.state}>
+                                Export state: {exportLifecycle.state}
+                                {exportLifecycle.note ? ` — ${exportLifecycle.note}` : ''}
+                            </p>
+                        )}
                         {lastActionResult && (
                             <Alert variant={lastActionResult.success ? 'default' : 'destructive'} className={lastActionResult.success ? "bg-green-900/30 border-green-500/50" : "bg-red-900/30 border-red-500/50"}>
                                 <AlertCircle className="h-4 w-4" />

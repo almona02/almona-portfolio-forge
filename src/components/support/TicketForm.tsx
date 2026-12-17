@@ -1,5 +1,5 @@
 ﻿import React, { useState, useEffect } from 'react';
-import { useForm, Controller } from 'react-hook-form';
+import { useForm, Controller, type Resolver } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { createTicketZodSchema, UnifiedTicketFormData, UnifiedTicketFormInput } from '@/lib/validation/ticket';
 import { useAuth } from '@/context/AuthContext';
@@ -83,7 +83,12 @@ export const TicketForm: React.FC<TicketFormProps> = ({
   const [activeTab, setActiveTab] = useState<'details' | 'attachments' | 'preview'>('details');
 
   const form = useForm<UnifiedTicketFormInput, unknown, UnifiedTicketFormData>({
-    resolver: zodResolver(createTicketZodSchema),
+    // RHF Resolver generics vs zodResolver inference mismatch (input vs output schema).
+    resolver: zodResolver(createTicketZodSchema) as Resolver<
+      UnifiedTicketFormInput,
+      unknown,
+      UnifiedTicketFormData
+    >,
     defaultValues: {
       type: 'general',
       priority: 'medium',

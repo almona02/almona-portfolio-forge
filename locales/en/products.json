@@ -1,12 +1,12 @@
 {
   "page": {
     "title": "Products | Almona",
-    "description": "Smart fabrication. Egyptian excellence. YILMAZ machinery, Fabricator Pro automation, Industry 4.0.",
+    "description": "YILMAZ machinery and Fabricator Pro for aluminium and UPVC workshops in Egypt.",
     "keywords": "YILMAZ machines, CNC machines Egypt, industrial machinery, aluminum processing, PVC machines, copy routers"
   },
   "hero": {
-    "title": "Industry 4.0",
-    "subtitle": "Smart Manufacturing",
+    "title": "Workshop tools",
+    "subtitle": "Fabrication support",
     "description": "Experience the future of industrial machinery with software-assisted recommendations, IoT connectivity, and digital twin technology. Transform your production with intelligent automation and predictive analytics.",
     "aiWizard": "Machine Wizard",
     "liveConfigurator": "Yilmaz Planner",
@@ -50,7 +50,7 @@
     "title": "Certifications & Standards",
     "iso9001": "Quality Management Systems",
     "ceMark": "European Safety Standards",
-    "industry40": "Smart Manufacturing Certified",
+    "industry40": "Workshop connectivity options",
     "energyStar": "Energy Efficiency",
     "rohs": "Environmental Standards",
     "ulListed": "Safety Certification"
@@ -88,7 +88,7 @@
   "faq": {
     "title": "Frequently Asked Questions",
     "industry40": {
-      "question": "What makes YILMAZ machines Industry 4.0 ready?",
+      "question": "What connectivity and software options are available on YILMAZ machines?",
       "answer": "YILMAZ machines feature IoT connectivity, software-assisted diagnostics, predictive maintenance, and digital twin technology for optimal performance monitoring."
     },
     "installation": {
@@ -106,15 +106,15 @@
   },
   "newsletter": {
     "title": "Stay Updated",
-    "description": "Get the latest Industry 4.0 insights, product updates, and exclusive offers delivered to your inbox.",
+    "description": "Get product updates and workshop offers delivered to your inbox.",
     "placeholder": "Enter your email",
     "subscribe": "Subscribe"
   },
   "whyChoose": {
     "title": "Why Choose YILMAZ Machines?",
-    "description": "Precision-built in our state-of-the-art factory with Industry 4.0 standards, digital QA, and certified processes. See the production floor in action—exactly where your machines are born.",
+    "description": "Built at the manufacturer facility with documented QA processes. Tour content shows representative production floors—confirm model-specific details with ALMONA.",
     "badges": {
-      "industry40": "Industry 4.0",
+      "industry40": "Connectivity",
       "digitalQA": "Digital QA",
       "ceCertified": "CE Certified"
     },

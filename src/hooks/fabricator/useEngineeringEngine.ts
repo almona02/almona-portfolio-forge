@@ -16,10 +16,12 @@ import { useTranslation } from 'react-i18next';
 // EngineeringBay was in src/components/fabricator/EngineeringBay.tsx
 // mergeHardwareArrays was imported from './utils/hardwareMergingUtils' -> src/components/fabricator/utils/hardwareMergingUtils
 import { transformWorkerResultToBOMData } from '@/components/fabricator/bom/utils/transformBOMResult';
+import type { DraftingSaveSnapshot } from '@/components/fabricator/drafting/utils/extractDraftingSaveSnapshot';
 import { useBOMCalculation } from '@/hooks/useBOMCalculation';
 import { mergeHardwareArrays } from '../../components/fabricator/utils/hardwareMergingUtils';
 
 export type { DesignCompletionPayload, DesignCompleteHandler } from '@/lib/fabricator/engineering/designCompletion';
+export type { DraftingSaveSnapshot } from '@/components/fabricator/drafting/utils/extractDraftingSaveSnapshot';
 
 interface UseEngineeringEngineProps {
     project: WindowUnit | null;
@@ -49,6 +51,25 @@ export function buildBomRequestKey(
     });
 }
 
+/** Empty grid for poses with no authored cells — never invent a 1×1 fixed cell. */
+export const EMPTY_DESIGN_GRID: WindowGrid = { rows: 0, cols: 0, cells: [] };
+
+/**
+ * Hydrate drafting grid from the authoritative pose.
+ * Gridless / cell-less poses stay empty so persistOnly cannot invent a valid
+ * layout after cross-pose navigation (swipe prev/next) and PATCH it.
+ */
+export function gridFromAuthoritativeProject(project: WindowUnit | null | undefined): WindowGrid {
+    if (project?.grid?.cells?.length) return project.grid;
+    if (project?.grid) {
+        return {
+            ...project.grid,
+            cells: project.grid.cells ?? [],
+        };
+    }
+    return EMPTY_DESIGN_GRID;
+}
+
 export const useEngineeringEngine = ({
     project,
     profiles,
@@ -58,21 +79,27 @@ export const useEngineeringEngine = ({
     const { t } = useTranslation('fabricator');
 
     // --- State Management ---
-    const [currentGrid, setCurrentGrid] = useState<WindowGrid>(
-        project?.grid || { rows: 1, cols: 1, cells: [{ id: '0-0', row: 0, col: 0, type: 'fixed' }] }
-    );
+    const [currentGrid, setCurrentGrid] = useState<WindowGrid>(() => gridFromAuthoritativeProject(project));
     const [activeSystemPackId, setActiveSystemPackId] = useState<string | null>(project?.systemPackId || null);
     const [activeTemplateId, setActiveTemplateId] = useState<string | null>(project?.presetId || null);
     const [error, setError] = useState<string | null>(null);
     const [pendingGeometryAction, setPendingGeometryAction] = useState<PendingGeometryAction | null>(null);
 
+    // Live pose identity for post-await race checks (stale closures must not update UI).
+    const projectIdRef = useRef<string | null>(project?.id ?? null);
+    useEffect(() => {
+        projectIdRef.current = project?.id ?? null;
+    }, [project?.id]);
+
     // Sync state when the master project object changes
     useEffect(() => {
         if (project) {
-            setCurrentGrid(project.grid || { rows: 1, cols: 1, cells: [{ id: '0-0', row: 0, col: 0, type: 'fixed' }] });
+            setCurrentGrid(gridFromAuthoritativeProject(project));
             setActiveSystemPackId(project.systemPackId || null);
             setActiveTemplateId(project.presetId || null);
             setPendingGeometryAction(null);
+            // Do not clear `error` here — Strict Mode / parent rerenders would wipe
+            // persist-failure messages from validateAsync before the UI can show them.
         }
     }, [project]);
 
@@ -333,28 +360,31 @@ export const useEngineeringEngine = ({
         setError(null);
     }, []);
 
-    const validate = useCallback((closeAfterSave?: unknown): boolean => {
+    const buildCompletionPayload = useCallback((options?: {
+        closeAfterSave?: boolean;
+        persistOnly?: boolean;
+    }) => {
         if (!liveProject) {
             setError('Cannot complete design: project data is missing.');
-            return false;
+            return null;
         }
         if (!activeSystemPackId) {
             setError('Cannot complete design: select a system pack first.');
-            return false;
+            return null;
         }
         if (!currentGrid?.cells?.length) {
             setError('Cannot complete design: the grid has no cells. Apply a pattern or draw the layout.');
-            return false;
+            return null;
         }
         if (selectedProfiles.length === 0 && effectiveProfiles.length === 0) {
             setError('Cannot complete design: no frame/sash profiles resolved for this system pack.');
-            return false;
+            return null;
         }
         if (liveProject.components.length === 0) {
             setError(
                 'Cannot complete design: no cut components were generated. Check system pack profiles and grid layout.',
             );
-            return false;
+            return null;
         }
 
         const validation = validateDesign(
@@ -366,28 +396,56 @@ export const useEngineeringEngine = ({
 
         if (!validation.isValid) {
             setError(validation.errors.join(' '));
-            return false;
+            return null;
         }
 
         setError(null);
-        // FP-028 / P5.3: persist grid + system + template with components
-        onDesignComplete({
-            ...(closeAfterSave === true ? { closeAfterSave: true } : {}),
+        return {
+            ...(options?.closeAfterSave ? { closeAfterSave: true as const } : {}),
+            ...(options?.persistOnly ? { persistOnly: true as const } : {}),
             components: liveProject.components,
             grid: currentGrid,
             systemPackId: activeSystemPackId,
             presetId: activeTemplateId,
-        });
-        return true;
+        };
     }, [
         liveProject,
         currentGrid,
         activeSystemPackId,
         activeTemplateId,
-        onDesignComplete,
         selectedProfiles.length,
         effectiveProfiles.length,
     ]);
+
+    const validate = useCallback((closeAfterSave?: unknown): boolean => {
+        const payload = buildCompletionPayload({
+            closeAfterSave: closeAfterSave === true,
+        });
+        if (!payload) return false;
+        // FP-028 / P5.3: persist grid + system + template with components.
+        // Fire-and-forget (Review BOM); swallow rejection so failed saves stay
+        // toast-only and do not become unhandled promise rejections.
+        void Promise.resolve(onDesignComplete(payload)).catch(() => {
+            setError('Failed to save design.');
+        });
+        return true;
+    }, [buildCompletionPayload, onDesignComplete]);
+
+    /** Awaited persist for save-then-navigate (stays on design step when persistOnly). */
+    const validateAsync = useCallback(async (options?: {
+        closeAfterSave?: boolean;
+        persistOnly?: boolean;
+    }): Promise<boolean> => {
+        const payload = buildCompletionPayload(options);
+        if (!payload) return false;
+        try {
+            await Promise.resolve(onDesignComplete(payload));
+            return true;
+        } catch {
+            setError('Failed to save design before navigating.');
+            return false;
+        }
+    }, [buildCompletionPayload, onDesignComplete]);
 
 
     
@@ -399,11 +457,123 @@ export const useEngineeringEngine = ({
     }, []);
 
     // For updates that might come from drafting
-    const updateFromDrafting = useCallback((grid: WindowGrid, systemId?: string) => {
+    const updateFromDrafting = useCallback((
+        grid: WindowGrid,
+        systemId?: string | null,
+        presetId?: string | null,
+    ) => {
         setPendingGeometryAction(null);
         setCurrentGrid(grid);
-        if (systemId) setActiveSystemPackId(systemId);
+        if (systemId !== undefined) {
+            setActiveSystemPackId(systemId || null);
+        }
+        if (presetId !== undefined) {
+            setActiveTemplateId(presetId);
+        }
     }, []);
+
+    /**
+     * Persist an explicit drafting snapshot without relying on React state flush.
+     * Resolves profiles from the snapshot pack and regenerates components from the
+     * candidate grid/pack/dimensions. Syncs UI only after a successful save when
+     * the pose identity is still current.
+     */
+    const persistDraftAsync = useCallback(async (
+        snapshot: DraftingSaveSnapshot,
+        options?: { persistOnly?: boolean },
+    ): Promise<boolean> => {
+        if (!project) {
+            setError('Cannot complete design: project data is missing.');
+            return false;
+        }
+        if (!snapshot?.positionId || snapshot.positionId !== project.id) {
+            setError('Cannot complete design: drafting snapshot does not match the current position.');
+            return false;
+        }
+        if (!snapshot.systemPackId) {
+            setError('Cannot complete design: select a system pack first.');
+            return false;
+        }
+        if (!snapshot.grid?.cells?.length) {
+            setError('Cannot complete design: the grid has no cells. Apply a pattern or draw the layout.');
+            return false;
+        }
+
+        const candidatePack =
+            systemPacks.find((pack) => pack.meta.id === snapshot.systemPackId) || null;
+        const packProfiles =
+            candidatePack?.profiles && candidatePack.profiles.length > 0
+                ? candidatePack.profiles
+                : resolveSystemPackProfiles(candidatePack);
+        const catalogProfiles = packProfiles.length > 0
+            ? [
+                ...packProfiles,
+                ...profiles.filter((profile) => !packProfiles.some((packProfile) => packProfile.id === profile.id)),
+              ]
+            : profiles;
+
+        if (catalogProfiles.length === 0) {
+            setError('Cannot complete design: no frame/sash profiles resolved for this system pack.');
+            return false;
+        }
+
+        const validation = validateDesign(
+            snapshot.overallWidth || project.overallWidth,
+            snapshot.overallHeight || project.overallHeight,
+            snapshot.grid,
+            snapshot.systemPackId || 'generic',
+        );
+        if (!validation.isValid) {
+            setError(validation.errors.join(' '));
+            return false;
+        }
+
+        const candidateProject: WindowUnit = {
+            ...project,
+            overallWidth: snapshot.overallWidth || project.overallWidth,
+            overallHeight: snapshot.overallHeight || project.overallHeight,
+            grid: snapshot.grid,
+            systemPackId: snapshot.systemPackId,
+            presetId: snapshot.presetId ?? undefined,
+        };
+
+        const { components } = generateComponentsFromGrid(
+            candidateProject,
+            snapshot.grid,
+            catalogProfiles,
+            snapshot.systemPackId,
+            candidatePack,
+        );
+
+        if (!components.length) {
+            setError(
+                'Cannot complete design: no cut components were generated. Check system pack profiles and grid layout.',
+            );
+            return false;
+        }
+
+        setError(null);
+        try {
+            await Promise.resolve(onDesignComplete({
+                ...(options?.persistOnly ? { persistOnly: true as const } : {}),
+                components,
+                grid: snapshot.grid,
+                systemPackId: snapshot.systemPackId,
+                presetId: snapshot.presetId,
+            }));
+        } catch {
+            setError('Failed to save design before navigating.');
+            return false;
+        }
+
+        // Race guard: do not apply position A's save onto position B's UI.
+        if (projectIdRef.current !== snapshot.positionId) {
+            return true;
+        }
+
+        updateFromDrafting(snapshot.grid, snapshot.systemPackId, snapshot.presetId);
+        return true;
+    }, [project, systemPacks, profiles, onDesignComplete, updateFromDrafting]);
 
     return {
         // Data
@@ -423,6 +593,8 @@ export const useEngineeringEngine = ({
             applyPendingGeometryAction,
             dismissPendingGeometryAction,
             validate,
+            validateAsync,
+            persistDraftAsync,
             setError,
             applyGrid,
             updateFromDrafting,

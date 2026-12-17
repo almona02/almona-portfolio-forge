@@ -1,6 +1,6 @@
 import { SavePoseActions } from '@/components/fabricator/SavePoseActions';
 import { useLocation } from 'react-router-dom';
-import { ValidationGate } from '@/components/fabricator/workflow/ValidationGate';
+import { ValidationGate, useWorkflowStepValidation } from '@/components/fabricator/workflow/ValidationGate';
 import React, { Component, type ErrorInfo, type ReactNode } from 'react';
 import { Outlet, useParams } from 'react-router-dom';
 import { useAuthoritativePosition } from '@/hooks/useFabricatorQueries';
@@ -52,12 +52,34 @@ const PoseWorkflowCoordinator: React.FC = () => {
   if (!projectId || !poseId) return <div role="alert" className="p-8 text-red-300">Authoritative project and position identifiers are required.</div>;
   if (isLoading || (data && !isHydrated)) return <div className="flex h-full items-center justify-center bg-slate-950 text-foreground">Loading authoritative position…</div>;
   if (error || !data) return <div role="alert" className="p-8 text-red-300">{error instanceof Error ? error.message : 'Position hydration failed.'}</div>;
+  return <PoseWorkflowValidatedShell pathname={location.pathname} />;
+};
+
+/** F07: banner + outlet block — failed step validation must not render the page. */
+const PoseWorkflowValidatedShell: React.FC<{ pathname: string }> = ({ pathname }) => {
+  const { blocksOutlet, validation } = useWorkflowStepValidation();
   return (
     <div className="flex flex-col h-full overflow-hidden">
       <ValidationGate />
-      {(/\/(bom|optimization)$/.test(location.pathname)) && <SavePoseActions />}
+      {(/\/(bom|optimization)$/.test(pathname)) && !blocksOutlet && <SavePoseActions />}
       <div className="flex-1 overflow-hidden min-h-0">
-        <Outlet />
+        {blocksOutlet ? (
+          <div
+            role="alert"
+            data-testid="workflow-validation-blocked-outlet"
+            className="flex h-full flex-col items-center justify-center gap-3 bg-slate-950 p-8 text-center"
+          >
+            <h2 className="text-lg font-semibold text-red-300">Step blocked</h2>
+            <p className="max-w-lg text-sm text-slate-400">
+              Resolve the validation errors above before continuing. Manufacturing data was not changed.
+            </p>
+            {validation?.issues[0] && (
+              <p className="max-w-lg text-xs font-mono text-red-400/80">{validation.issues[0].code}: {validation.issues[0].message}</p>
+            )}
+          </div>
+        ) : (
+          <Outlet />
+        )}
       </div>
     </div>
   );

@@ -47,6 +47,11 @@ vi.mock('@/lib/fabricator/performanceOptimizer', () => ({
     cacheGet: vi.fn().mockReturnValue(null),
     cacheSet: vi.fn(),
     optimizeMemoryUsage: vi.fn(),
+    // F-W3-MOCK-1: Enhanced3DPreview calls these; missing methods caused TypeError noise.
+    setIdentityScope: vi.fn(),
+    getIdentityScope: vi.fn().mockReturnValue('test'),
+    scopedKey: (parts: Array<string | number | null | undefined>) =>
+      `test:${parts.map((p) => String(p ?? '')).join('|')}`,
   },
 }));
 

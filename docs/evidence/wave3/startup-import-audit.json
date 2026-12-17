@@ -1,0 +1,18 @@
+{
+  "ranAt": "2026-12-12T18:20:58.671Z",
+  "entryFiles": [
+    "src/main.tsx",
+    "src/App.tsx"
+  ],
+  "heavyImportsFromEntryClosure": [],
+  "summary": {
+    "three": 0,
+    "tensorflow": 0,
+    "pdf": 0,
+    "spreadsheet": 0
+  },
+  "notes": [
+    "Lazy route chunks should keep three/pdf/xlsx out of the entry closure.",
+    "node:crypto in validateOptimizationEvidencePayload.ts is gated behind crypto.subtle fallback for Node/vitest — document as intentional dual-runtime, not a browser bundle requirement when subtle exists."
+  ]
+}

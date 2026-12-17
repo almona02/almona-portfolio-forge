@@ -17,6 +17,7 @@
 
 import type { FrameGeometry } from '@/lib/3d/windowGeometry';
 import { DualOutputGenerator, type DualOutputResult } from '@/lib/fabricator/DualOutputGenerator';
+import { DUAL_OUTPUT_ACCURACY } from '@/lib/fabricator/dualOutputConstants';
 import { ConstraintValidator, type ValidationResult } from '@/lib/fabricator/constraintValidator';
 import { PerformanceOptimizer } from '@/lib/fabricator/performanceOptimizer';
 import { getPatternById } from '@/lib/fabricator/presetUtils';
@@ -136,8 +137,15 @@ export const Enhanced3DPreview: React.FC<Enhanced3DPreviewProps> = ({
     setState(prev => ({ ...prev, status: 'loading' }));
 
     try {
-      // 0. CHECK CACHE
-      const cacheKey = `3d-${windowUnit.id}-${windowUnit.overallWidth}-${windowUnit.overallHeight}-${(windowUnit as any).presetId}-${JSON.stringify(windowUnit.grid)}`;
+      // 0. CHECK CACHE (identity-scoped; W3-C)
+      PerformanceOptimizer.setIdentityScope(String(windowUnit.id));
+      const cacheKey = PerformanceOptimizer.scopedKey([
+        '3d',
+        windowUnit.overallWidth,
+        windowUnit.overallHeight,
+        (windowUnit as any).presetId,
+        JSON.stringify(windowUnit.grid),
+      ]);
       const cached = PerformanceOptimizer.cacheGet<DualOutputResult>(cacheKey);
 
       let result: DualOutputResult;
@@ -350,7 +358,7 @@ export const Enhanced3DPreview: React.FC<Enhanced3DPreviewProps> = ({
             <div className="flex items-center space-x-2">
               <Eye className="h-4 w-4 text-warning" />
               <span className="text-sm font-medium text-amber-800">
-                Visual Preview: ~85% accuracy
+                Visual Preview: approximate (not a measured accuracy claim)
               </span>
             </div>
             <div className="flex items-center space-x-2">
@@ -393,7 +401,7 @@ export const Enhanced3DPreview: React.FC<Enhanced3DPreviewProps> = ({
           </CardTitle>
           <div className="flex items-center space-x-2">
             <Badge variant="outline" className="bg-blue-50">
-              <span className="text-xs">Accuracy: ~85%</span>
+              <span className="text-xs">Preview fidelity: approximate</span>
             </Badge>
             <div className="flex space-x-1">
               <Button
@@ -932,7 +940,8 @@ function convertCutListToFabrication(cutList: any): FabricationData {
     metadata: {
       generationTimestamp: new Date().toISOString(),
       patternUsed: 'none',
-      accuracyScore: 0.998,
+      // Configured target only — never surface as measured accuracy (W1-B).
+      configuredTargetAccuracy: DUAL_OUTPUT_ACCURACY.CONFIGURED_TARGET_ACCURACY,
       crossCheckStatus: 'passed',
       checksum: '',
       version: 'fallback-v1.0',
