@@ -1,0 +1,18 @@
+FP-029 W2 pgTAP — fabricator_w2_reserve_release_test.sql
+Staging project: apnmoevmvihfzcnttctx (almona02-staging)
+RanAt: 2026-12-12T21:49:00Z (approx; re-run via Supabase MCP execute_sql)
+Result: 1..13 all ok
+
+ok 1 - reserve_fabricator_material serializes via pg_advisory_xact_lock
+ok 2 - owner can reserve within server-side availability
+ok 3 - same idempotency_key returns the same reservation id
+ok 4 - idempotent reserve does not insert a second row
+ok 5 - over-reserve across users is rejected
+ok 6 - release_fabricator_position creates an active release
+ok 7 - re-release with same (position, source, revision) is idempotent
+ok 8 - idempotent re-release leaves a single active row
+ok 9 - immutability trigger blocks UPDATE of an active release
+ok 10 - immutability trigger blocks DELETE of an active release
+ok 11 - supersede_fabricator_position_release marks the active release
+ok 12 - superseded row is no longer treated as active
+ok 13 - re-release after supersede creates a new active row; old stays superseded

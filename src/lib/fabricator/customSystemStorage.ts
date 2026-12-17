@@ -76,13 +76,26 @@ export const saveCustomSystems = (systems: StoredSystemPack[]): void => {
 // Synchronous version (for backward compatibility)
 export const addCustomSystem = (system: SystemPack): StoredSystemPack[] => {
   const existing = loadCustomSystems();
+  // FP-STUDIO-003 — preserve stamped engineering revision when provided.
+  // Legacy callers without a version keep the historical default of 2.
+  const metaVersion =
+    typeof system.meta?.version === 'number' && Number.isInteger(system.meta.version)
+      ? system.meta.version
+      : undefined;
+  const stampedVersion =
+    typeof system.version === 'number' && Number.isInteger(system.version) && system.version >= 1
+      ? system.version
+      : typeof metaVersion === 'number' && metaVersion >= 1
+        ? metaVersion
+        : 2;
   const newSystem: StoredSystemPack = {
     ...system,
     meta: {
       ...system.meta,
       id: system.meta.id || `custom_${Date.now()}`,
+      version: stampedVersion,
     },
-    version: 2,
+    version: stampedVersion,
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString(),
   };
@@ -120,13 +133,24 @@ export const addCustomSystemAsync = async (
   }
 
   const existing = loadCustomSystems();
+  const metaVersion =
+    typeof packToStore.meta?.version === 'number' && Number.isInteger(packToStore.meta.version)
+      ? packToStore.meta.version
+      : undefined;
+  const stampedVersion =
+    typeof packToStore.version === 'number' && Number.isInteger(packToStore.version) && packToStore.version >= 1
+      ? packToStore.version
+      : typeof metaVersion === 'number' && metaVersion >= 1
+        ? metaVersion
+        : 2;
   const newSystem: StoredSystemPack = {
     ...packToStore,
     meta: {
       ...packToStore.meta,
       id: packToStore.meta.id || `custom_${Date.now()}`,
+      version: stampedVersion,
     },
-    version: 2,
+    version: stampedVersion,
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString(),
   };

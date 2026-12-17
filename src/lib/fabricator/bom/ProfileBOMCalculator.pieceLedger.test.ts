@@ -8,8 +8,8 @@ import { ProfileBOMCalculator } from './ProfileBOMCalculator';
 const systemPack = {
   id: 'rock-60',
   profiles: [
-    { id: 'frame-60', profileRole: 'frame', width: 60 },
-    { id: 'sash-60', profileRole: 'sash', width: 60 },
+    { id: 'frame-60', profileRole: 'frame', width: 60, cuttingAllowance: 0 },
+    { id: 'sash-60', profileRole: 'sash', width: 60, cuttingAllowance: 0 },
   ],
 } as unknown as SystemPack;
 

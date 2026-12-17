@@ -1,6 +1,7 @@
 import { LanguageSwitcher } from '@/components/shared/LanguageSwitcher';
 import { AlmonaNavbarLogo } from '@/components/ui/AlmonaNavbarLogo';
 import { isRTL } from '@/lib/i18n';
+import { fabricatorRoutes } from '@/lib/fabricator/routes';
 import { useCompanyBranding } from '@/modules/reporting/useCompanyBranding';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/shared/ui/ui/tooltip';
 import { getLiveAluminumPrice } from '@/utils/marketData';
@@ -245,7 +246,7 @@ const EnterpriseSidebar: React.FC<EnterpriseSidebarProps> = ({
           path: '/fabricator/studio',
           description: 'Profile & System Pack tuning',
           children: [
-            { id: 'profile-studio', label: 'Profile Studio', icon: Ruler, path: '/fabricator/profile-studio' },
+            { id: 'profile-studio', label: 'Profile Studio', icon: Ruler, path: fabricatorRoutes.studioDataProfileStudio() },
             { id: 'system-pack-studio', label: 'System Pack Studio', icon: Boxes, path: '/fabricator/system-pack-studio' },
             { id: 'tuning-studio', label: 'Tuning Studio', icon: Settings, path: '/fabricator/tuning-studio' }
           ]

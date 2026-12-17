@@ -19,7 +19,9 @@ jobs:
   lint-and-test:
     name: Lint & Test
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # Frontend lint + disk free + pip install + backend pytest routinely
+    # approaches 15m on cold runners; 25m leaves headroom without masking hangs.
+    timeout-minutes: 25
 
     steps:
       - name: Checkout code

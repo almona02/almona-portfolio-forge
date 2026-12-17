@@ -69,8 +69,8 @@ const input: ManufacturingDesignContractInput = {
   ],
   systemPack: { id: system.id, revision: 1, evidenceStatus: 'approved', approvalId: 'pack-approval' },
   profiles: [
-    { role: 'frame', profileId: 'R60-F', stockLengthMm: 6000, evidenceStatus: 'approved', approvalId: 'frame-approval' },
-    { role: 'sash', profileId: 'R60-S', stockLengthMm: 6000, evidenceStatus: 'approved', approvalId: 'sash-approval' },
+    { role: 'frame', profileId: 'R60-F', stockLengthMm: 6000, occurrenceAllowanceMm: 3, evidenceStatus: 'approved', approvalId: 'frame-approval' },
+    { role: 'sash', profileId: 'R60-S', stockLengthMm: 6000, occurrenceAllowanceMm: 3, evidenceStatus: 'approved', approvalId: 'sash-approval' },
   ],
   cuttingRules: [{ ruleId: 'cut-rule', revision: 1, evidenceStatus: 'approved', approvalId: 'cut-approval' }],
   toleranceRule: { ruleId: 'tol-rule', revision: 1, evidenceStatus: 'approved', approvalId: 'tol-approval' },

@@ -2,12 +2,15 @@
 
 /**
  * Material & System Pack Selector
- * Allows selection of material (Aluminum/UPVC) and compatible system packs
- * Integrates with drafting tools for material-aware design
+ * Uses the same engineering catalog as Engineering Bay / Profile Studio
+ * (built-ins + owner-saved packs). ProfileRegistry remains optional spec enrichment.
  */
 
+import { useEngineeringSystemPacks } from '@/hooks/fabricator/useEngineeringSystemPacks';
+import type { SystemPack } from '@/types/fabricator';
 import { Info, Layers } from 'lucide-react';
 import React, { useMemo } from 'react';
+import { packMatchesMaterial } from './packMaterial';
 import { ProfileRegistry } from './services/ProfileRegistry';
 import type { MaterialType } from './types/materialAware';
 
@@ -16,45 +19,45 @@ interface MaterialSystemSelectorProps {
   selectedSystemPackId?: string;
   onMaterialChange: (material: MaterialType) => void;
   onSystemPackChange: (systemPackId: string) => void;
+  /** Optional override — defaults to useEngineeringSystemPacks(). */
+  packs?: SystemPack[];
 }
 
 export const MaterialSystemSelector: React.FC<MaterialSystemSelectorProps> = ({
   selectedMaterial,
   selectedSystemPackId,
   onMaterialChange,
-  onSystemPackChange
+  onSystemPackChange,
+  packs: packsProp,
 }) => {
-  // Use ProfileRegistry to get systems
-  const compatibleSystemPacks = useMemo(() => {
-    const allSystems = ProfileRegistry.getInstance().getAllSystems();
+  const engineeringPacks = useEngineeringSystemPacks();
+  const catalog = packsProp ?? engineeringPacks;
 
-    return allSystems.filter(sys => {
-      // Logic to filter by material type (Aluminum vs UPVC based on ID/Name convention or explicit type if added)
-      // For now, based on ID convention in Phase 1 registry mock:
-      // Aluminum: alumil_*, ps_*
-      // UPVC: upvc_*, wintech_*
-
-      const isUpvc = sys.id.includes('upvc') || sys.id.includes('wintech') || sys.id.includes('kompen');
-
-      return selectedMaterial === 'upvc' ? isUpvc : !isUpvc;
-    });
-  }, [selectedMaterial]);
-
-  const effectiveSystemPack = useMemo(
-    () => selectedSystemPackId ?? compatibleSystemPacks[0]?.id ?? '',
-    [selectedSystemPackId, compatibleSystemPacks],
-  );
-  const selectedPackIsRegistered = compatibleSystemPacks.some(
-    (pack) => pack.id === effectiveSystemPack,
+  const compatibleSystemPacks = useMemo(
+    () => catalog.filter((pack) => packMatchesMaterial(pack, selectedMaterial)),
+    [catalog, selectedMaterial],
   );
 
-  // Never substitute another system's specifications for an authoritative pack.
+  const effectiveSystemPack = useMemo(() => {
+    if (selectedSystemPackId && catalog.some((pack) => pack.meta.id === selectedSystemPackId)) {
+      return selectedSystemPackId;
+    }
+    if (selectedSystemPackId) return selectedSystemPackId;
+    return compatibleSystemPacks[0]?.meta.id ?? '';
+  }, [selectedSystemPackId, catalog, compatibleSystemPacks]);
+
+  const selectedPackIsInMaterialList = compatibleSystemPacks.some(
+    (pack) => pack.meta.id === effectiveSystemPack,
+  );
+  const selectedPackInCatalog = catalog.some((pack) => pack.meta.id === effectiveSystemPack);
+
+  // ProfileRegistry remains enrichment for systems it knows — never the pack list source.
   const materialSpec = useMemo(
-    () => selectedPackIsRegistered
-      ? ProfileRegistry.getInstance().getSpecs(effectiveSystemPack)
-      : undefined,
-    [effectiveSystemPack, selectedPackIsRegistered],
+    () => ProfileRegistry.getInstance().getSpecs(effectiveSystemPack),
+    [effectiveSystemPack],
   );
+
+  const selectedPack = catalog.find((pack) => pack.meta.id === effectiveSystemPack);
 
   return (
     <div className="space-y-3">
@@ -64,13 +67,13 @@ export const MaterialSystemSelector: React.FC<MaterialSystemSelectorProps> = ({
           Material & System Pack
         </h3>
 
-        {/* Material Selection */}
         <div className="mb-3">
           <label className="typography-label text-sm text-muted-foreground block mb-2">
             Material Type
           </label>
           <div className="flex gap-2">
             <button
+              type="button"
               onClick={() => onMaterialChange('aluminum')}
               className={`flex-1 px-3 py-2 rounded text-sm font-medium transition-colors ${selectedMaterial === 'aluminum'
                 ? 'bg-blue-600 text-white'
@@ -80,6 +83,7 @@ export const MaterialSystemSelector: React.FC<MaterialSystemSelectorProps> = ({
               Aluminum
             </button>
             <button
+              type="button"
               onClick={() => onMaterialChange('upvc')}
               className={`flex-1 px-3 py-2 rounded text-sm font-medium transition-colors ${selectedMaterial === 'upvc'
                 ? 'bg-blue-600 text-white'
@@ -91,7 +95,6 @@ export const MaterialSystemSelector: React.FC<MaterialSystemSelectorProps> = ({
           </div>
         </div>
 
-        {/* System Pack Selection */}
         <div>
           <label className="typography-label text-sm text-muted-foreground block mb-2">
             System Pack
@@ -101,20 +104,30 @@ export const MaterialSystemSelector: React.FC<MaterialSystemSelectorProps> = ({
             onChange={(e) => onSystemPackChange(e.target.value)}
             className="w-full border border-border bg-background rounded px-2 py-1 text-sm text-foreground focus:border-blue-500 focus:ring-1 focus:ring-blue-500 outline-none"
           >
-            {!selectedPackIsRegistered && effectiveSystemPack && (
+            {!selectedPackInCatalog && effectiveSystemPack && (
               <option value={effectiveSystemPack} className="bg-background text-warning">
-                {effectiveSystemPack === 'rock60' ? 'ROCK 60' : effectiveSystemPack} (specifications unavailable)
+                {effectiveSystemPack} (unavailable to this owner)
               </option>
             )}
-            {compatibleSystemPacks.map(pack => (
-              <option key={pack.id} value={pack.id} className="bg-background text-foreground">
-                {pack.name} ({pack.manufacturer})
+            {selectedPackInCatalog && !selectedPackIsInMaterialList && selectedPack && (
+              <option value={selectedPack.meta.id} className="bg-background text-warning">
+                {selectedPack.meta.name} (other material)
+              </option>
+            )}
+            {compatibleSystemPacks.map((pack) => (
+              <option key={pack.meta.id} value={pack.meta.id} className="bg-background text-foreground">
+                {pack.meta.name}
+                {pack.meta.brands?.[0] ? ` (${pack.meta.brands[0]})` : ''}
               </option>
             ))}
           </select>
+          {compatibleSystemPacks.length === 0 && (
+            <p className="mt-1 text-xs text-muted-foreground">
+              No {selectedMaterial} packs in the engineering catalog for this owner.
+            </p>
+          )}
         </div>
 
-        {/* Material Specifications */}
         {materialSpec && (
           <div className="mt-3 p-3 bg-blue-500/10 rounded border border-blue-500/20">
             <div className="flex items-start gap-2 mb-2">
@@ -164,4 +177,3 @@ export const MaterialSystemSelector: React.FC<MaterialSystemSelectorProps> = ({
     </div>
   );
 };
-

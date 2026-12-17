@@ -351,8 +351,8 @@ export const AlmonaPrestigeChatbot: React.FC = () => {
 
             <div>
               <div className="flex items-center gap-2 mb-1">
-                <span className="text-[10px] font-mono uppercase tracking-[0.2em] text-info/90 border border-cyan-400/30 rounded px-1.5 py-0.5">Industry 4.0</span>
-                <span className="text-[10px] font-mono uppercase tracking-[0.2em] text-muted-foreground">Digital Twin</span>
+                <span className="text-[10px] font-mono uppercase tracking-[0.2em] text-info/90 border border-cyan-400/30 rounded px-1.5 py-0.5">Workshop Assist</span>
+                <span className="text-[10px] font-mono uppercase tracking-[0.2em] text-muted-foreground">ALMONA</span>
               </div>
               <h1 className="typography-h1 text-foreground">{copy("YDT")} <span className="text-transparent bg-clip-text bg-gradient-to-r from-cyan-400 to-amber-400">{copy("Technical support")}</span></h1>
               <p className="text-foreground flex items-center gap-2">

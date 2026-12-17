@@ -65,12 +65,13 @@ export default defineConfig(({ mode }) => {
       },
       // Reduce middleware overhead in dev
       middlewareMode: false,
+      // FastAPI mounts v1/v2 under `/api/v1` and `/api/v2` (see python_backend/apis/main.py).
+      // Preserve the `/api` prefix — stripping it produced 404s for every proxied route.
       proxy: {
         '/api': {
           target: 'http://localhost:8000',
           changeOrigin: true,
           secure: false,
-          rewrite: (path) => path.replace(/^\/api/, ''),
         },
       },
     },

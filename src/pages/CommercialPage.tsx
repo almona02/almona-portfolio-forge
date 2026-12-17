@@ -14,7 +14,6 @@ import { FabricatorSectionProvider } from '@/contexts/FabricatorSectionContext';
 import { SYSTEM_PACKS } from '@/data/systemPacks';
 import { getExchangeRate, type ExchangeRate } from '@/lib/currencyExchange';
 import { formatCurrency } from '@/lib/i18n/formatters';
-import { supabase } from '@/lib/supabase';
 import { QuotingEngine } from '@/modules/commercial/QuotingEngine';
 import { CommercialExportService } from '@/services/commercial/CommercialExportService';
 import { CommercialPDFService } from '@/services/commercial/CommercialPDFService';
@@ -146,59 +145,24 @@ const CommercialPageComponent: React.FC = () => {
   };
 
   const handleConvertToInvoice = (quoteId: string) => {
+    // W2-C: invoice creation must go through create_invoice_from_order RPC
+    // after a persisted order exists. Local draft→invoice is blocked.
     const quote = state.draftQuotes.find((q) => q.id === quoteId);
     if (!quote) return;
-
-    const invoice: DraftInvoice = {
-      id: `inv_${Date.now()}`,
-      customerName: quote.customerName,
-      amount: quote.amount,
-      currency: quote.currency,
-      invoiceNumber: `INV-${Date.now().toString(36).toUpperCase()}`,
-      dueDate: new Date(Date.now() + 14 * 24 * 60 * 60 * 1000),
-      status: 'draft',
-      type: 'invoice',
-      payload: quote.payload || {},
-      createdAt: new Date(),
-    };
-
-    dispatch({ type: 'ADD_DRAFT_INVOICE', payload: invoice });
-    dispatch({ type: 'REMOVE_DRAFT_QUOTE', payload: quoteId });
+    toast.error(
+      'Convert to Invoice requires a persisted order. Use Quote → Order (server RPC), then create_invoice_from_order.',
+    );
   };
 
   const handleConvertToOrder = async (quoteId: string) => {
+    // W2-C: browser insert into orders is forbidden. Pose quotes convert via
+    // convert_fabricator_pose_quote_to_order (QuoteBuilder). Draft commercial
+    // quotes without a pose identity cannot invent an order row.
     const quote = state.draftQuotes.find((q) => q.id === quoteId);
     if (!quote || !user?.id) return;
-
-    try {
-      // UP-16: draft amount is tax-inclusive (see handleCreateDraftQuote). Do not add VAT again.
-      const totalInclusive = Number(quote.amount || 0);
-      const taxRate = 0.14;
-      const subtotal = Number((totalInclusive / (1 + taxRate)).toFixed(2));
-      const tax = Number((totalInclusive - subtotal).toFixed(2));
-      const { error } = await supabase.from('orders').insert({
-        user_id: user.id,
-        status: 'pending' as const,
-        subtotal,
-        tax_amount: tax,
-        discount_amount: 0,
-        shipping_cost: 0,
-        total_amount: totalInclusive,
-        currency: quote.currency || 'EGP',
-        payment_status: 'pending',
-        customer_notes: `From quote: ${quote.projectTitle || quoteId}`,
-        billing_address: {},
-        shipping_address: {},
-        // Preserve link when draft carries a server quote id
-        ...(quote.id && !quote.id.startsWith('quote_') ? { quote_id: quote.id } : {}),
-      });
-      if (error) throw error;
-      dispatch({ type: 'UPDATE_DRAFT_QUOTE', payload: { ...quote, status: 'accepted' } });
-      toast.success('Order created from quote');
-    } catch (err) {
-      console.error('Failed to create order:', err);
-      toast.error('Failed to create order');
-    }
+    toast.error(
+      'Order creation must use convert_fabricator_pose_quote_to_order (server RPC). Open a saved position quote in Fabricator.',
+    );
   };
 
   const handleDeleteDraft = (id: string, type: 'quote' | 'invoice') => {

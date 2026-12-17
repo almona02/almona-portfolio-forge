@@ -1,4 +1,4 @@
-﻿import { publishActiveProject } from '@/lib/fabricator/activeProjectBridge';
+import { publishActiveProject } from '@/lib/fabricator/activeProjectBridge';
 import { PoseLayoutPreview } from '@/components/fabricator/project/PoseLayoutPreview';
 import { useAuth } from '@/context/AuthContext';
 import { useDeletePose, useProjectPositions, useUpsertPose } from '@/hooks/useFabricatorQueries';
@@ -105,7 +105,7 @@ export const MeasuringPage: React.FC = () => {
     const { projectId, poseId } = useParams<{ projectId?: string; poseId?: string }>();
     const navigate = useNavigate();
     const { user } = useAuth();
-    const { setMeasurementData, completeStep, currentProject: pose } = useWorkflowStore();
+    const { setMeasurementData, completeStep, currentProject: pose, workflowIdentity } = useWorkflowStore();
     const siblings = useProjectPositions(projectId);
     const upsertPose = useUpsertPose();
     const deletePose = useDeletePose();
@@ -127,14 +127,20 @@ export const MeasuringPage: React.FC = () => {
     }, [pose, layoutPoses.length]);
 
     const persistPose = useCallback(async (data: MeasurementData, targetPoseId: string, posNumber: string) => {
-        if (!projectId || !user?.id) throw new Error('Not authenticated');
+        if (!projectId || !user?.id || !workflowIdentity) throw new Error('Not authenticated');
         const unit = unitFromMeasurement(pose ?? null, data, projectId, targetPoseId, posNumber);
         return upsertPose.mutateAsync({
+            mode: 'update',
+            expected: {
+                positionId: workflowIdentity.positionId,
+                projectId: workflowIdentity.projectId,
+                revision: workflowIdentity.revision,
+            },
             windowUnit: unit,
             grid: data.grid as Record<string, unknown> | undefined,
             selectedPreset: data.presetId ?? unit.presetId,
         });
-    }, [pose, projectId, user?.id, upsertPose]);
+    }, [pose, projectId, user?.id, upsertPose, workflowIdentity]);
 
     const handleMeasurementComplete = async (data: MeasurementData, closeAfterSave = false) => {
         if (!projectId || !poseId) {
@@ -150,7 +156,7 @@ export const MeasuringPage: React.FC = () => {
             completeStep('measuring');
             toast.success(`Pose ${posNumber} saved: ${data.width} × ${data.height} mm`);
             if (closeAfterSave) { void publishActiveProject(null); void navigate(fabricatorRoutes.studioProjects()); }
-            else void navigate(fabricatorRoutes.poseDesign(result.projectId, result.poseId));
+            else void navigate(fabricatorRoutes.poseDesign(result.projectId ?? projectId, result.poseId));
         } catch (err) {
             toast.error(`Failed to save pose: ${persistenceErrorMessage(err)}`);
         }
@@ -173,12 +179,13 @@ export const MeasuringPage: React.FC = () => {
                 newPositionNumber,
             );
             const created = await upsertPose.mutateAsync({
+                mode: 'create',
                 windowUnit: draft,
                 grid: draft.grid as Record<string, unknown> | undefined,
                 selectedPreset: draft.presetId,
             });
             toast.success(`Pose ${posNumber} saved. Pose ${newPositionNumber} is ready to measure.`);
-            void navigate(fabricatorRoutes.poseMeasuring(created.projectId, created.poseId));
+            void navigate(fabricatorRoutes.poseMeasuring(created.projectId ?? projectId, created.poseId));
         } catch (err) {
             toast.error(`Failed to add next pose: ${persistenceErrorMessage(err)}`);
         }
@@ -192,6 +199,7 @@ export const MeasuringPage: React.FC = () => {
             const newId = crypto.randomUUID();
             const posNumber = nextPoseNumber(layoutPoses);
             const created = await upsertPose.mutateAsync({
+                mode: 'create',
                 windowUnit: {
                     ...source,
                     id: newId,
@@ -206,7 +214,7 @@ export const MeasuringPage: React.FC = () => {
                 selectedPreset: source.presetId,
             });
             toast.success(`Pose ${posNumber} duplicated`);
-            void navigate(fabricatorRoutes.poseMeasuring(created.projectId, created.poseId));
+            void navigate(fabricatorRoutes.poseMeasuring(created.projectId ?? projectId, created.poseId));
             setPoseLayoutOpen(false);
         } catch (err) {
             toast.error(`Duplicate failed: ${persistenceErrorMessage(err)}`);

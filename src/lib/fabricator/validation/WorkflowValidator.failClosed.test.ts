@@ -3,7 +3,7 @@ import type { OptimizationResult, Profile, WindowUnit } from '@/types/fabricator
 import type { CompleteBOM } from '@/lib/fabricator/PresetAwareBOMGenerator';
 import { validateOptimizationInputs, validateOptimizationReconciliation, validateOptimizationResult, validateStepTransition, WorkflowValidator } from './WorkflowValidator';
 
-const profile = { id: 'profile-1' } as Profile;
+const profile = { id: 'profile-1', cuttingAllowance: 0 } as Profile;
 const validResult: OptimizationResult = {
   materialUsage: 1000, wastePercentage: 5000 / 6000 * 100, estimatedProductionTime: 10, nestingEfficiency: 1000 / 6000 * 100,
   cuttingPlan: [{ profile, stockLength: 6000, totalWaste: 5000, utilization: 1000 / 6000 * 100, cuts: [{ length: 1000, angle: 45, componentId: 'component-1', waste: 0 }] }],
@@ -80,5 +80,33 @@ describe('workflow fail-closed validation', () => {
       bom,
       optimizationResult: null,
     }, 'optimization').errors.map(issue => issue.code)).toContain('BOM_NOT_QUALIFIED');
+  });
+
+  it('rejects unknown steps instead of returning valid (F07)', () => {
+    const result = validateStepTransition(
+      { measurementData: null, currentProject: project, bom: null, optimizationResult: null },
+      'not-a-real-step' as never,
+    );
+    expect(result.valid).toBe(false);
+    expect(result.errors.map((issue) => issue.code)).toContain('UNKNOWN_STEP');
+  });
+
+  it('includes commercial in the step model and blocks empty-state commercial (F07)', () => {
+    const empty = validateStepTransition(
+      { measurementData: null, currentProject: null, bom: null, optimizationResult: null },
+      'commercial',
+    );
+    expect(empty.valid).toBe(false);
+    expect(WorkflowValidator.validateOptimizationToCommercial(null).passed).toBe(false);
+  });
+
+  it('treats bom as a known step and blocks design without grid/preset (F07)', () => {
+    const result = validateStepTransition(
+      { measurementData: null, currentProject: project, bom: null, optimizationResult: null },
+      'bom',
+    );
+    expect(result.errors.map((issue) => issue.code)).not.toContain('UNKNOWN_STEP');
+    expect(result.valid).toBe(false);
+    expect(result.errors.map((issue) => issue.code)).toContain('D005');
   });
 });

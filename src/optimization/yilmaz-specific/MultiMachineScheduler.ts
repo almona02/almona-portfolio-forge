@@ -2,9 +2,17 @@
  * Multi-Machine Scheduler
  * Coordinating saws + CNC centers
  * Optimizes production across multiple Yilmaz machines
+ *
+ * FP-029 W2-B: production UI must call SchedulingService (advisory). This module
+ * remains a capability adapter — never feeds AdaptiveSolver / cut ledger.
  */
 
 import { CuttingPlan, Profile } from '@/types/fabricator';
+import {
+  schedule as authoritativeSchedule,
+  type ScheduleInput,
+  type ScheduleOutput,
+} from '@/lib/fabricator/scheduling/SchedulingService';
 
 export type MachineType = 'dc_saw' | 'cnc_center';
 export type MachineStatus = 'idle' | 'running' | 'maintenance' | 'error';
@@ -56,6 +64,14 @@ export class MultiMachineScheduler {
   private machines: Map<string, Machine> = new Map();
   private jobs: Map<string, Job> = new Map();
   private schedule: ScheduleResult | null = null;
+
+  /**
+   * W2-B production caller: map machines/jobs into SchedulingService input.
+   * Output is advisory — not cutting authority.
+   */
+  scheduleViaService(input: ScheduleInput): ScheduleOutput {
+    return authoritativeSchedule(input);
+  }
 
   /**
    * Register machine

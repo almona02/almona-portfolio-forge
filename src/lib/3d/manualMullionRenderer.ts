@@ -84,7 +84,8 @@ export function renderFrameLevelMullions(
       
       // Mullion spans full height minus frame bars
       const mullionHeight = height - frameProfile.width * 2;
-      const mullionW = (mullion.widthMm != null ? mullion.widthMm : mullionProfile.width) / 1000;
+      // ProfileCrossSection.width is already meters; widthMm is domain mm.
+      const mullionW = mullion.widthMm != null ? mullion.widthMm / 1000 : mullionProfile.width;
       
       const bar = new BoxGeometry(mullionW, mullionHeight, mullionDepth);
       bar.translate(x, 0, 0);
@@ -101,7 +102,7 @@ export function renderFrameLevelMullions(
       
       // Mullion spans full width minus frame bars
       const mullionWidth = width - frameProfile.width * 2;
-      const mullionH = (mullion.widthMm != null ? mullion.widthMm : mullionProfile.width) / 1000;
+      const mullionH = mullion.widthMm != null ? mullion.widthMm / 1000 : mullionProfile.width;
       
       const bar = new BoxGeometry(mullionWidth, mullionH, mullionDepth);
       bar.translate(0, y, 0);
@@ -164,7 +165,7 @@ export function renderSashLevelMullions(
       // Mullion spans sash height minus sash profile
       const sashProfileW = sashProfile.width;
       const mullionHeight = cellH - sashProfileW * 2;
-      const mullionW = mullionProfile.width / 1000;
+      const mullionW = mullion.widthMm != null ? mullion.widthMm / 1000 : mullionProfile.width;
       
       const bar = new BoxGeometry(mullionW, mullionHeight, mullionDepth);
       bar.translate(x, cellY, 0);
@@ -182,7 +183,7 @@ export function renderSashLevelMullions(
       // Mullion spans sash width minus sash profile
       const sashProfileW = sashProfile.width;
       const mullionWidth = cellW - sashProfileW * 2;
-      const mullionH = mullionProfile.width / 1000;
+      const mullionH = mullion.widthMm != null ? mullion.widthMm / 1000 : mullionProfile.width;
       
       const bar = new BoxGeometry(mullionWidth, mullionH, mullionDepth);
       bar.translate(cellX, y, 0);

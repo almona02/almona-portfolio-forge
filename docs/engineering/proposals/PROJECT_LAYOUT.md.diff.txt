@@ -1,0 +1,4 @@
+PROPOSED DIFF ONLY — not applied to docs/PROJECT_LAYOUT.md
+
+-- Keep editor and coding-assistant preferences local. Shared CI workflows in `.github/` and YDT service code in `ai_agents/` are functional project infrastructure and remain versioned.
++- Keep personal editor and coding-assistant preferences local. Shared CI workflows in `.github/`, YDT service code in `ai_agents/`, and institutional Agent Skills under `.agents/` are functional project engineering infrastructure and remain versioned (distinct from personal Cursor rules or `~/.cursor/skills`).

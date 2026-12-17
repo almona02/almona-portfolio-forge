@@ -126,7 +126,7 @@ const mockEnterpriseClient: EnterpriseClient = {
       'Compliance documentation system'
     ],
     timeline: '6-8 weeks implementation',
-    roi: '300% ROI within 12 months'
+    roi: 'ROI not published without workshop-measured evidence'
   },
   status: 'qualified',
   probability: 75,
@@ -437,7 +437,7 @@ export const EnterpriseClientActivation: React.FC = () => {
         <Alert>
           <TrendingUp className="h-4 w-4" />
           <AlertDescription>
-            <strong>Expected ROI:</strong> {client.proposal.roi} through operational efficiency and cost savings
+            <strong>Commercial outcome:</strong> {client.proposal.roi}
           </AlertDescription>
         </Alert>
 

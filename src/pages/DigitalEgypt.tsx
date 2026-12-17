@@ -7,7 +7,7 @@ const DigitalEgypt = () => {
   const ar = i18n.language.startsWith('ar');
   const label = (en: string, arabic: string) => ar ? arabic : en;
   return <>
-    <SEO title="ALMONA Smart Manufacturing Proposal" description="An ALMONA proposal for evaluating digital workflows in aluminium and UPVC workshops." />
+    <SEO title="ALMONA Digital Workflow Proposal" description="An ALMONA proposal for evaluating digital workflows in aluminium and UPVC workshops." />
     <main className="container mx-auto px-4 pt-28 pb-20 max-w-4xl text-foreground space-y-8" dir={ar ? 'rtl' : 'ltr'}>
       <p className="text-amber-400">{label('ALMONA proposal • Open for discussion', 'مقترح المُنى • مفتوح للمناقشة')}</p>
       <h1 className="typography-h1">{label('Exploring digital workflows for Egyptian workshops', 'استكشاف مسارات عمل رقمية للورش المصرية')}</h1>

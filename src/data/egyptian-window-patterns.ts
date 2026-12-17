@@ -95,6 +95,40 @@ export interface EgyptianPattern {
 
 export const EGYPTIAN_PATTERNS: EgyptianPattern[] = [
   {
+    id: 'sliding-1s',
+    name: 'Sliding Window – 1 Sash + Fixed',
+    type: 'sliding',
+    layout: '1 sliding leaf with fixed side panel',
+    typicalWidthMm: [900, 1800],
+    typicalHeightMm: [1200, 2000],
+    compatibleSystems: ['panda-50', 'rock60', 'jumbo100', 'katra_pro_red_series', 'wintech_6400_detailed', 'kompen_60_eco', 'emapen_ema60_complete', 'emapen_ema60s_sliding', 'foxywin_eco_smart_50', 'foxywin_foxy_shield_60', 'foxywin_eco_view_88', 'foxywin_foxy_prestige_114'],
+    accessories: ['anti-lift blocks', 'interlock kit'],
+    gridSpec: {
+      rows: 1,
+      cols: 2,
+      cells: [
+        { row: 0, col: 0, type: 'sliding', openingDirection: 'right' },
+        { row: 0, col: 1, type: 'fixed' }
+      ],
+      colWidths: [1, 1]
+    },
+    mullions: [
+      { position: 0, type: 'standard', width: 50 }
+    ],
+    constraints: {
+      minSashWidth: 600,
+      maxSashWidth: 1200,
+      maxSashArea: 2.5,
+      requiresReinforcement: false,
+      windLoadCategory: 'medium'
+    },
+    openingMechanism: {
+      type: 'sliding',
+      direction: 'right',
+      trackType: 'bottom'
+    }
+  },
+  {
     id: 'sliding-2s',
     name: 'Sliding Window – 2 Sash',
     type: 'sliding',
@@ -147,11 +181,8 @@ export const EGYPTIAN_PATTERNS: EgyptianPattern[] = [
       ],
       colWidths: [1, 1, 1, 1] // Equal width panels
     },
-    mullions: [
-      { position: 0, type: 'standard', width: 50 },
-      { position: 1, type: 'standard', width: 50 },
-      { position: 2, type: 'standard', width: 50 }
-    ],
+    // Meeting pairs use interlocks (0|1, 1|2, 2|3) — not structural mullions.
+    mullions: [],
     constraints: {
       minSashWidth: 550,
       maxSashWidth: 900,

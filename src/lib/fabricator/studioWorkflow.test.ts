@@ -4,7 +4,7 @@ import type { WindowUnit } from '@/types/fabricator';
 
 const identity = { ownerUserId: 'owner', projectId: 'project', positionId: 'pose', source: 'v2' as const, revision: 4 };
 const base: StudioWorkflowEvidence = {
-  currentProject: { id: 'pose', components: [{ id: 'part', profile: { id: 'profile' }, quantity: 1, cuttingLengths: [500], angles: [45] }] } as WindowUnit,
+  currentProject: { id: 'pose', components: [{ id: 'part', profile: { id: 'profile', cuttingAllowance: 0 }, quantity: 1, cuttingLengths: [500], angles: [45] }] } as WindowUnit,
   measurementData: { width: '1000', height: '1200' } as never,
   designData: null, bom: null, quote: null, optimizationResult: null, productionDocuments: null,
   completedSteps: new Set(), activeStep: 'measuring', workflowIdentity: identity, workflowDraftDirty: false,
@@ -91,7 +91,7 @@ describe('Studio readiness', () => {
         },
         cuttingPlan: [
           {
-            profile: { id: 'profile' },
+            profile: { id: 'profile', cuttingAllowance: 0 },
             stockLength: 6000,
             totalWaste: 5500,
             utilization: 500 / 6000 * 100,

@@ -24,7 +24,7 @@
  * ```
  */
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import * as z from 'zod';
@@ -121,6 +121,12 @@ const PaymentFormInner: React.FC<PaymentFormProps & { clientSecret: string }> = 
 
   const { handleSubmit, watch, setValue } = form;
   const paymentMethod = watch('paymentMethod');
+  // W2-C: stable per-attempt key — retries reuse; success rotates.
+  const manualPaymentKeyRef = useRef(
+    typeof crypto !== 'undefined' && 'randomUUID' in crypto
+      ? crypto.randomUUID()
+      : `00000000-0000-4000-8000-${String(Date.now()).padStart(12, '0').slice(-12)}`,
+  );
 
   const onSubmit = async (data: PaymentFormValues) => {
     if (!stripe || !elements) {
@@ -139,8 +145,13 @@ const PaymentFormInner: React.FC<PaymentFormProps & { clientSecret: string }> = 
           data.amount,
           data.currency,
           data.paymentMethod,
-          data.notes
+          data.notes,
+          manualPaymentKeyRef.current,
         );
+        manualPaymentKeyRef.current =
+          typeof crypto !== 'undefined' && 'randomUUID' in crypto
+            ? crypto.randomUUID()
+            : `00000000-0000-4000-8000-${String(Date.now()).padStart(12, '0').slice(-12)}`;
 
         setSuccess(true);
         toast.success('Payment recorded successfully');
@@ -545,6 +556,11 @@ const ManualPaymentForm: React.FC<{
   const [error, setError] = useState<string | null>(null);
   const [paymentMethod, setPaymentMethod] = useState<'cash' | 'check' | 'bank_transfer'>('cash');
   const [notes, setNotes] = useState('');
+  const manualPaymentKeyRef = useRef(
+    typeof crypto !== 'undefined' && 'randomUUID' in crypto
+      ? crypto.randomUUID()
+      : `00000000-0000-4000-8000-${String(Date.now()).padStart(12, '0').slice(-12)}`,
+  );
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -557,8 +573,13 @@ const ManualPaymentForm: React.FC<{
         amount,
         currency.toUpperCase(),
         paymentMethod,
-        notes || undefined
+        notes || undefined,
+        manualPaymentKeyRef.current,
       );
+      manualPaymentKeyRef.current =
+        typeof crypto !== 'undefined' && 'randomUUID' in crypto
+          ? crypto.randomUUID()
+          : `00000000-0000-4000-8000-${String(Date.now()).padStart(12, '0').slice(-12)}`;
 
       toast.success('Payment recorded successfully');
       onSuccess?.(paymentId);

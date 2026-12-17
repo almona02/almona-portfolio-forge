@@ -59,8 +59,9 @@ const APPROVED_STOCK_MM = 6500;
 const authority = {
   projectId: 'project-a', positionId: 'position-1', positionSource: 'v2', positionRevision: 1, authorityApprovalId: 'auth-1',
   system: { id: 'sys' }, systemPack: { id: pack.meta.id, revision: 3, evidenceStatus: 'approved', approvalId: 'a' },
-  profiles: [{ role: 'frame', profileId: profile.id, stockLengthMm: APPROVED_STOCK_MM, evidenceStatus: 'approved', approvalId: 'b' }],
+  profiles: [{ role: 'frame', profileId: profile.id, stockLengthMm: APPROVED_STOCK_MM, occurrenceAllowanceMm: profile.cuttingAllowance, evidenceStatus: 'approved', approvalId: 'b' }],
   cuttingRules: [], toleranceRule: {}, manufacturingSettings: { sawKerfMm: 4, trimCutMm: 10 },
+  ledgerTransform: { borderPolicy: 'excluded', calibrationPolicy: 'excluded', missingAngleDefaultDeg: 90, miterPolicy: 'profile_spec_45' },
 };
 const currentAck = () => ({
   identity, profileIds: ['owned-1'], metersByProfile: { 'owned-1': 1 }, reservedAt: new Date().toISOString(),
@@ -234,6 +235,19 @@ describe('OptimizationPage fail-closed execution', () => {
     expect(screen.queryByRole('button', { name: 'Continue to Quote' })).toBeNull();
     // Yilmaz export reads the store result only — a simulation can never become CNC input.
     expect(screen.queryByTestId('yilmaz-export-action-panel')).toBeNull();
+  });
+
+  it('QS-T08: blocks production when manufacturing authority is unavailable (Wave-1 style)', async () => {
+    mocks.resolveAuthority.mockRejectedValue(new Error('Approved manufacturing authority is unavailable.'));
+    renderPage();
+    await waitFor(() => expect(mocks.onComplete).toBeDefined());
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Run production optimization' })).toBeDisabled(),
+    );
+    await act(async () => { await mocks.onComplete!(); });
+    expect(mocks.solve).not.toHaveBeenCalled();
+    expect(mocks.recordEvidence).not.toHaveBeenCalled();
+    expect(useWorkflowStore.getState().completedSteps.has('optimization')).toBe(false);
   });
 
   it('prevents duplicate submissions and ignores a late result after the position changes', async () => {

@@ -106,7 +106,7 @@ describe('Calibration System Integration Tests', () => {
   });
 
   describe('Calibration in Adaptive Solver', () => {
-    it('should apply calibration when generating cutting plan', async () => {
+    it('excludes calibration from the design-ledger cutting plan (P1 interim: M-CAL pending)', async () => {
       // Add calibration to profile
       const profileWithCalibration: Profile = {
         ...mockProfile,
@@ -131,11 +131,11 @@ describe('Calibration System Integration Tests', () => {
       const allCuts = result.cuttingPlan.flatMap(plan => plan.cuts);
       expect(allCuts.length).toBeGreaterThan(0);
 
-      // Each cut should have the calibration applied
-      // Original length: 2000 + allowance (2mm) = 2002mm
-      // With calibration: 2002 + 2.0 (modifier) + 0.5 (blade) = 2004.5mm
+      // P1: the solver path emits physical ledger lengths without calibration.
+      // 2000 + allowance (2mm) = 2002mm; the +2.0/+0.5 calibration must not move
+      // the ledger until M-CAL documents the calibration layer.
       const firstCut = allCuts[0];
-      expect(firstCut.length).toBe(2004.5);
+      expect(firstCut.length).toBe(2002);
       // Components retain their original profile; the supplied profile is authoritative.
       expect(mockComponents[0].profile.calibrations).toEqual([]);
     });

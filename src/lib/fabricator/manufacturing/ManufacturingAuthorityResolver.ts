@@ -18,17 +18,26 @@ const profileSchema = approvedReferenceSchema.extend({
   role: z.string().min(1),
   profileId: z.string().min(1),
   stockLengthMm: z.number().positive().finite(),
+  /** Approved occurrence allowance (mm) stamped at authority approve — required for P1 derive. */
+  occurrenceAllowanceMm: z.number().finite().nonnegative(),
 });
 const ruleSchema = approvedReferenceSchema.extend({
   ruleId: z.string().min(1),
   revision: z.number().int().positive(),
-  deductions: z.record(z.unknown()).optional(),
-  allowances: z.record(z.unknown()).optional(),
-  applicability: z.record(z.unknown()).optional(),
+  deductions: z.record(z.string(), z.unknown()).optional(),
+  allowances: z.record(z.string(), z.unknown()).optional(),
+  applicability: z.record(z.string(), z.unknown()).optional(),
 });
 const manufacturingSettingsSchema = z.object({
   sawKerfMm: z.number().finite().nonnegative(),
   trimCutMm: z.number().finite().nonnegative(),
+});
+/** Explicit ledger transform policies — silent exclusion of border/calibration is forbidden. */
+const ledgerTransformSchema = z.object({
+  borderPolicy: z.enum(['excluded', 'included']),
+  calibrationPolicy: z.enum(['excluded', 'included']),
+  missingAngleDefaultDeg: z.number().finite(),
+  miterPolicy: z.enum(['none', 'profile_spec_45']),
 });
 const authorityPayloadSchema = z.object({
   schema: z.literal('almona.manufacturing-authority'),
@@ -39,6 +48,7 @@ const authorityPayloadSchema = z.object({
   cuttingRules: z.array(ruleSchema).min(1),
   toleranceRule: ruleSchema,
   manufacturingSettings: manufacturingSettingsSchema,
+  ledgerTransform: ledgerTransformSchema,
 }).strict();
 
 export interface ManufacturingAuthorityRpcRow {
@@ -57,6 +67,13 @@ export interface AuthorityManufacturingSettings {
   readonly trimCutMm: number;
 }
 
+export interface AuthorityLedgerTransform {
+  readonly borderPolicy: 'excluded' | 'included';
+  readonly calibrationPolicy: 'excluded' | 'included';
+  readonly missingAngleDefaultDeg: number;
+  readonly miterPolicy: 'none' | 'profile_spec_45';
+}
+
 export interface ResolvedManufacturingAuthority {
   readonly projectId: string;
   readonly positionId: string;
@@ -69,6 +86,7 @@ export interface ResolvedManufacturingAuthority {
   readonly cuttingRules: readonly Readonly<ApprovedRuleReference>[];
   readonly toleranceRule: Readonly<ApprovedRuleReference>;
   readonly manufacturingSettings: Readonly<AuthorityManufacturingSettings>;
+  readonly ledgerTransform: Readonly<AuthorityLedgerTransform>;
 }
 
 export class ManufacturingAuthorityResolutionError extends Error {
@@ -121,6 +139,7 @@ export function parseManufacturingAuthorityRpcRow(
     cuttingRules: Object.freeze(parsed.data.cuttingRules.map((rule) => Object.freeze(rule))),
     toleranceRule: Object.freeze(parsed.data.toleranceRule),
     manufacturingSettings: Object.freeze(parsed.data.manufacturingSettings),
+    ledgerTransform: Object.freeze(parsed.data.ledgerTransform),
   });
 }
 

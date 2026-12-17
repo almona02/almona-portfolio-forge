@@ -10,6 +10,7 @@ import { Button } from '@/shared/ui/ui/button';
 import { Badge } from '@/shared/ui/ui/badge';
 import { Alert, AlertDescription } from '@/shared/ui/ui/alert';
 import { Trash2, CheckCircle2, Package } from 'lucide-react';
+import { fabricatorRoutes } from '@/lib/fabricator/routes';
 import { cn } from '@/lib/utils';
 
 interface TurkishProfile {
@@ -142,7 +143,7 @@ export const TurkishProfileGallery: React.FC = () => {
             </div>
             
             <Button
-              onClick={() => window.location.href = '/fabricator/profile-studio'}
+              onClick={() => { window.location.href = fabricatorRoutes.studioDataProfileStudio(); }}
               className="h-11"
             >
               + Add Turkish Profile
@@ -160,7 +161,7 @@ export const TurkishProfileGallery: React.FC = () => {
                 Create your first Turkish profile to start using custom systems.
               </p>
               <Button
-                onClick={() => window.location.href = '/fabricator/profile-studio'}
+                onClick={() => { window.location.href = fabricatorRoutes.studioDataProfileStudio(); }}
                 size="lg"
               >
                 Create Your First Turkish Profile

@@ -35,6 +35,14 @@ export interface WorkflowQuote {
   projectTitle?: string;
   createdAt?: string;
   validUntil?: string;
+  /** FP-029 W1-B provenance */
+  sourceBomHash?: string;
+  sourceOptimizationHash?: string;
+  catalogueVersion?: string;
+  ruleVersion?: string;
+  priceRevision?: number;
+  priceAsOf?: string;
+  moneyRounding?: { policy: 'half-away-from-zero'; decimals: number };
 }
 
 export interface CutSheetItem {
@@ -162,6 +170,10 @@ export interface WorkflowState {
   qualityApproval: QualityApprovalAcknowledgement | null;
   workflowIdentity: WorkflowIdentity | null;
   workflowDraftDirty: boolean;
+  /** Monotonic counter bumped on every local dirtying edit (runtime-only, never persisted). */
+  editGeneration: number;
+  /** Editing-session token, bumped on each authoritative (re)hydration (runtime-only). */
+  editSessionId: number;
   /** UP-10: revision-bound stock acknowledgement (no double deduction). */
   stockReservation: StockReservationEvidence | null;
   /** UP-18: revision-bound release freeze. */
@@ -194,6 +206,8 @@ export interface WorkflowState {
   alignShellProject: (project: WindowUnit | null) => void;
   hydrateAuthoritativePosition: (identity: WorkflowIdentity, project: WindowUnit, review?: VerifiedReview) => void;
   markWorkflowDraftSaved: () => void;
+  /** Advance the acknowledged revision in place without clobbering content or newer dirty edits. */
+  acknowledgePoseRevision: (args: { positionId: string; ownerUserId: string; revision: number; submittedGeneration: number; submittedSessionId: number }) => void;
 }
 
 const WORKFLOW_STEPS = [
@@ -274,6 +288,8 @@ export const useWorkflowStore = create<WorkflowState>()(
       qualityApproval: null,
       workflowIdentity: null,
       workflowDraftDirty: false,
+      editGeneration: 0,
+      editSessionId: 0,
       stockReservation: null,
       positionRelease: null,
       deliveryAcknowledgement: null,
@@ -282,11 +298,11 @@ export const useWorkflowStore = create<WorkflowState>()(
       
       // Actions
       setMeasurementData: (data) => {
-        set(state => ({ measurementData: data, workflowDraftDirty: true, designData: null, bom: null, optimizationResult: null, quote: null, productionDocuments: null, stockReservation: null, positionRelease: null, deliveryAcknowledgement: null, completedSteps: downstreamFrom(state.completedSteps, 'measuring'), qualityApproval: null }));
+        set(state => ({ measurementData: data, workflowDraftDirty: true, editGeneration: state.editGeneration + 1, designData: null, bom: null, optimizationResult: null, quote: null, productionDocuments: null, stockReservation: null, positionRelease: null, deliveryAcknowledgement: null, completedSteps: downstreamFrom(state.completedSteps, 'measuring'), qualityApproval: null }));
       },
       
       setDesignData: (data) => {
-        set(state => ({ designData: data, currentProject: data, workflowDraftDirty: true, bom: null, optimizationResult: null, quote: null, productionDocuments: null, stockReservation: null, positionRelease: null, deliveryAcknowledgement: null, completedSteps: downstreamFrom(state.completedSteps, 'design'), qualityApproval: null }));
+        set(state => ({ designData: data, currentProject: data, workflowDraftDirty: true, editGeneration: state.editGeneration + 1, bom: null, optimizationResult: null, quote: null, productionDocuments: null, stockReservation: null, positionRelease: null, deliveryAcknowledgement: null, completedSteps: downstreamFrom(state.completedSteps, 'design'), qualityApproval: null }));
       },
       
       setOptimizationResult: (result) => {
@@ -358,6 +374,9 @@ export const useWorkflowStore = create<WorkflowState>()(
           qualityApproval: null,
           workflowIdentity: null,
           workflowDraftDirty: false,
+          // editGeneration / editSessionId are intentionally NOT reset here: they
+          // must stay monotonic so an outstanding save cannot match a token that is
+          // reused after clearWorkflow + reopen.
           stockReservation: null, positionRelease: null, deliveryAcknowledgement: null,
           completedSteps: new Set(),
           activeStep: 'measuring',
@@ -365,7 +384,7 @@ export const useWorkflowStore = create<WorkflowState>()(
       },
       
       setCurrentProject: (project) => {
-        set(state => ({ currentProject: project, workflowDraftDirty: project !== null, designData: null, bom: null, optimizationResult: null, quote: null, productionDocuments: null, stockReservation: null, positionRelease: null, deliveryAcknowledgement: null, completedSteps: downstreamFrom(state.completedSteps, 'design'), qualityApproval: null }));
+        set(state => ({ currentProject: project, workflowDraftDirty: project !== null, editGeneration: state.editGeneration + (project !== null ? 1 : 0), designData: null, bom: null, optimizationResult: null, quote: null, productionDocuments: null, stockReservation: null, positionRelease: null, deliveryAcknowledgement: null, completedSteps: downstreamFrom(state.completedSteps, 'design'), qualityApproval: null }));
       },
 
       alignShellProject: (project) => {
@@ -397,7 +416,7 @@ export const useWorkflowStore = create<WorkflowState>()(
                   : state.designData,
             };
           }
-          return { currentProject: project, workflowDraftDirty: true, designData: null, bom: null, optimizationResult: null, quote: null, productionDocuments: null, stockReservation: null, positionRelease: null, deliveryAcknowledgement: null, completedSteps: downstreamFrom(state.completedSteps, 'design'), qualityApproval: null };
+          return { currentProject: project, workflowDraftDirty: true, editGeneration: state.editGeneration + 1, editSessionId: state.editSessionId + 1, designData: null, bom: null, optimizationResult: null, quote: null, productionDocuments: null, stockReservation: null, positionRelease: null, deliveryAcknowledgement: null, completedSteps: downstreamFrom(state.completedSteps, 'design'), qualityApproval: null };
         });
       },
 
@@ -412,10 +431,20 @@ export const useWorkflowStore = create<WorkflowState>()(
         if (samePoseIdentity(state.workflowIdentity, identity) &&
             identity.revision < state.workflowIdentity!.revision) return {};
 
+        // Dirty draft on the same pose: a newer server revision (e.g. a save from an
+        // older editing session that committed after A→B→A reopen) must not replace
+        // local content or stamp that revision onto the unsaved draft. Server-list
+        // caches may advance independently; the next save uses the draft's known
+        // revision and conflict-detects if it is stale.
+        if (samePoseIdentity(state.workflowIdentity, identity) && state.workflowDraftDirty) {
+          return {};
+        }
+
         return {
           workflowIdentity: identity,
           currentProject: project,
           workflowDraftDirty: false,
+          editSessionId: state.editSessionId + 1,
           measurementData: {
             ...project.positionMeta,
             width: String(project.overallWidth),
@@ -445,6 +474,27 @@ export const useWorkflowStore = create<WorkflowState>()(
       },
 
       markWorkflowDraftSaved: () => set({ workflowDraftDirty: false }),
+
+      acknowledgePoseRevision: ({ positionId, ownerUserId, revision, submittedGeneration, submittedSessionId }) => {
+        set((state) => {
+          const next: Partial<WorkflowState> = {};
+          // A stale acknowledgement must not apply to a different editing session
+          // (e.g. A→B→A re-entry), even if the response carries a higher revision.
+          if (state.editSessionId !== submittedSessionId) return next;
+          const wi = state.workflowIdentity;
+          if (wi && wi.positionId === positionId && wi.ownerUserId === ownerUserId && wi.source === 'v2' && revision > wi.revision) {
+            next.workflowIdentity = { ...wi, revision };
+          }
+          const cp = state.currentProject;
+          if (cp && cp.id === positionId && revision > (cp.revision ?? 0)) {
+            next.currentProject = { ...cp, revision };
+          }
+          if (state.editGeneration === submittedGeneration) {
+            next.workflowDraftDirty = false;
+          }
+          return next;
+        });
+      },
     }),
     {
       name: 'fabricator-workflow-draft-v2',
@@ -486,3 +536,41 @@ export const useWorkflowStore = create<WorkflowState>()(
     }
   )
 );
+
+/**
+ * FP-STUDIO-001 — When Profile/System Studio persists a pack adjustment
+ * (customProfileAdded / systemPackTuned), invalidate open-pose engineering
+ * outputs so stale BOM/opt/quote cannot appear current. Pack catalog cache is
+ * already busted by useEngineeringSystemPacks; this bridges the workflow store gap.
+ */
+export function invalidateWorkflowEngineeringFromStudioEvent(): void {
+  useWorkflowStore.setState((state) => ({
+    bom: null,
+    optimizationResult: null,
+    quote: null,
+    productionDocuments: null,
+    stockReservation: null,
+    positionRelease: null,
+    deliveryAcknowledgement: null,
+    qualityApproval: null,
+    workflowDraftDirty: true,
+    editGeneration: state.editGeneration + 1,
+    completedSteps: downstreamFrom(state.completedSteps, 'design'),
+  }));
+}
+
+let studioInvalidationBound = false;
+
+export function bindStudioPackWorkflowInvalidation(): void {
+  if (studioInvalidationBound || typeof window === 'undefined') return;
+  studioInvalidationBound = true;
+  const onStudioPackChange = () => {
+    invalidateWorkflowEngineeringFromStudioEvent();
+  };
+  window.addEventListener('customProfileAdded', onStudioPackChange);
+  window.addEventListener('systemPackTuned', onStudioPackChange);
+}
+
+if (typeof window !== 'undefined') {
+  bindStudioPackWorkflowInvalidation();
+}

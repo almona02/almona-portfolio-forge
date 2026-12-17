@@ -66,6 +66,16 @@ export interface CuttingJob {
    * plan needs more bars than the owned inventory has.
    */
   stockByProfile?: Record<string, { stockLengthMm: number; availableBars?: number }>;
+  /**
+   * Pose revision identity (number) from the approved workflow/project.
+   * Stamped onto OptimizationResult for F04 export gate binding.
+   */
+  poseRevision?: number;
+  /**
+   * Approved manufacturing-settings snapshot from the authority layer.
+   * Never invent platform defaults — omit when no authority is approved.
+   */
+  manufacturingSettings?: { sawKerfMm: number; trimCutMm: number };
 }
 
 export class AdaptiveSolver {
@@ -114,7 +124,8 @@ export class AdaptiveSolver {
       const result = this.calculateOptimizationResult(
         cuttingPlan,
         profiles,
-        performance.now() - startTime
+        performance.now() - startTime,
+        job
       );
 
       this.assertPhysicalResult(result, job, profiles);
@@ -354,7 +365,8 @@ export class AdaptiveSolver {
   protected calculateOptimizationResult(
     cuttingPlan: CuttingPlan[],
     _profiles: Profile[],
-    _durationMs: number
+    _durationMs: number,
+    job?: Pick<CuttingJob, 'poseRevision' | 'manufacturingSettings'>
   ): OptimizationResult {
     let totalMaterialCost = 0;
     let totalWaste = 0;
@@ -395,6 +407,14 @@ export class AdaptiveSolver {
     const glazingCost = totalMaterialCost * 0.4;
     const hardwareCost = 0; // Hardware cost calculated by HardwareCalculator, not here
 
+    // F04 provenance: stamp pose revision + approved settings when the job
+    // carries them from the authority layer. Never invent defaults.
+    const revision =
+      typeof job?.poseRevision === 'number' && Number.isFinite(job.poseRevision)
+        ? job.poseRevision
+        : undefined;
+    const manufacturingSettings = job?.manufacturingSettings;
+
     return {
       materialUsage: totalMaterialCost,
       wastePercentage,
@@ -408,6 +428,15 @@ export class AdaptiveSolver {
         glazingCost,
         totalCost: totalMaterialCost + laborCost + hardwareCost + glazingCost,
       },
+      ...(revision !== undefined ? { revision } : {}),
+      ...(manufacturingSettings
+        ? {
+            manufacturingSettings: {
+              sawKerfMm: manufacturingSettings.sawKerfMm,
+              trimCutMm: manufacturingSettings.trimCutMm,
+            },
+          }
+        : {}),
     };
   }
 
@@ -420,7 +449,7 @@ export class AdaptiveSolver {
     durationMs: number
   ): Promise<OptimizationResult> {
     const allPlans = await this.executeOptimization(job, profiles, 'greedy', this.analyzeComplexity(job, profiles));
-    return this.calculateOptimizationResult(allPlans, profiles, durationMs);
+    return this.calculateOptimizationResult(allPlans, profiles, durationMs, job);
   }
 
   /**

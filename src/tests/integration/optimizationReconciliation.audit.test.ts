@@ -4,7 +4,7 @@ import { validateOptimizationReconciliation } from '@/lib/fabricator/validation/
 import type { OptimizationResult, Profile, WindowUnit } from '@/types/fabricator';
 import { AdaptiveSolver } from '@/algorithms/adaptiveSolver';
 
-const profile = { id: 'audit-profile' } as Profile;
+const profile = { id: 'audit-profile', cuttingAllowance: 0 } as Profile;
 const project = {
   id: 'audit-position', systemPackId: 'audit-pack',
   components: [{ id: 'audit-component', profile, quantity: 1, cuttingLengths: [1000] }],

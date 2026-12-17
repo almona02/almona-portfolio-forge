@@ -25,6 +25,7 @@ import {
 } from '@/lib/fabricator/customSystemStorage';
 import { parseProfileFromDXF } from '@/lib/imports/ProfileDXFImporter';
 import type { Profile } from '@/types/fabricator';
+import { getApiBase } from '@/lib/apiBase';
 import { LazyAnimatePresence, LazyMotionDiv } from '@/utils/lazyMotion';
 
 interface MachiningSlot {
@@ -161,10 +162,8 @@ export const ProfileStudioLite: React.FC = () => {
       formData.append('material_type', profile.material === 'upvc' ? 'upvc' : 'aluminium');
 
       try {
-        // Get API base URL - use env var if set, otherwise use localhost:8003 for dev
-        const API_BASE = (import.meta.env.VITE_API_URL as string | undefined) || 
-          (import.meta.env.DEV ? 'http://localhost:8003' : window.location.origin);
-        
+        const API_BASE = getApiBase();
+
         const response = await fetch(`${API_BASE}/api/v2/profile-import/ingest`, {
           method: 'POST',
           body: formData,

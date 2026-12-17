@@ -2,23 +2,18 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const terminal = vi.hoisted(() => ({
   maybeSingle: vi.fn(),
-  single: vi.fn(),
-  insertedRow: null as Record<string, unknown> | null,
+  rpc: vi.fn(),
 }));
 
 vi.mock('@/lib/supabase', () => {
   const builder: Record<string, unknown> = {};
   builder.select = vi.fn(() => builder);
-  builder.insert = vi.fn((row: Record<string, unknown>) => {
-    terminal.insertedRow = row;
-    return builder;
-  });
   builder.eq = vi.fn(() => builder);
+  builder.is = vi.fn(() => builder);
   builder.order = vi.fn(() => builder);
   builder.limit = vi.fn(() => builder);
   builder.maybeSingle = terminal.maybeSingle;
-  builder.single = terminal.single;
-  return { supabase: { from: vi.fn(() => builder), rpc: vi.fn() } };
+  return { supabase: { from: vi.fn(() => builder), rpc: terminal.rpc } };
 });
 
 import {
@@ -27,6 +22,7 @@ import {
   fingerprintOptimization,
   fingerprintStock,
   freezePositionRelease,
+  supersedePositionRelease,
 } from './positionRelease';
 
 const identity = {
@@ -51,7 +47,7 @@ const bom = {
   ],
   hardware: [],
   glazing: [],
-  qualification: null,
+  qualification: { catalogueVersion: 'caluminium-ps@1', ruleVersion: 'compat@1' },
 } as never;
 
 const optimizationResult = {
@@ -72,15 +68,15 @@ const releasedRow = {
   stock_fingerprint: fingerprintStock(stockReservation),
   optimization_fingerprint: fingerprintOptimization(optimizationResult),
   released_at: '2026-09-26T00:00:00Z',
+  superseded_at: null,
 };
 
 const input = { identity, bom, stockReservation, optimizationResult };
 
-describe('position release idempotency', () => {
+describe('position release idempotency (W2-E RPC)', () => {
   beforeEach(() => {
     terminal.maybeSingle.mockReset();
-    terminal.single.mockReset();
-    terminal.insertedRow = null;
+    terminal.rpc.mockReset();
   });
 
   it('builds a deterministic idempotency key for the same release', () => {
@@ -88,37 +84,36 @@ describe('position release idempotency', () => {
     expect(buildReleaseIdempotencyKey(identity)).toContain('position-1');
   });
 
-  it('returns the existing row on sequential replay without inserting', async () => {
+  it('returns the existing row on sequential replay without RPC write', async () => {
     terminal.maybeSingle.mockResolvedValueOnce({ data: releasedRow, error: null });
 
     await expect(freezePositionRelease(input)).resolves.toMatchObject({
       releaseId: 'rel-1',
       revision: 3,
     });
-    expect(terminal.single).not.toHaveBeenCalled();
+    expect(terminal.rpc).not.toHaveBeenCalled();
   });
 
-  it('returns the winning row when a concurrent duplicate insert is rejected', async () => {
+  it('writes via release_fabricator_position RPC', async () => {
     terminal.maybeSingle
-      .mockResolvedValueOnce({ data: null, error: null }) // initial check: no row yet
-      .mockResolvedValueOnce({ data: releasedRow, error: null }); // re-fetch after the race
-    terminal.single.mockResolvedValueOnce({
-      data: null,
-      error: { code: '23505', message: 'duplicate key value violates unique constraint' },
-    });
+      .mockResolvedValueOnce({ data: null, error: null })
+      .mockResolvedValueOnce({ data: releasedRow, error: null });
+    terminal.rpc.mockResolvedValueOnce({ data: 'rel-1', error: null });
 
     await expect(freezePositionRelease(input)).resolves.toMatchObject({
       releaseId: 'rel-1',
       revision: 3,
     });
-  });
-
-  it('writes the idempotency key on a fresh insert', async () => {
-    terminal.maybeSingle.mockResolvedValueOnce({ data: null, error: null });
-    terminal.single.mockResolvedValueOnce({ data: releasedRow, error: null });
-
-    await freezePositionRelease(input);
-    expect(terminal.insertedRow?.idempotency_key).toBe(buildReleaseIdempotencyKey(identity));
+    expect(terminal.rpc).toHaveBeenCalledWith(
+      'release_fabricator_position',
+      expect.objectContaining({
+        p_position_id: 'position-1',
+        p_revision: 3,
+        p_idempotency_key: buildReleaseIdempotencyKey(identity),
+        p_catalogue_version: 'caluminium-ps@1',
+        p_rule_version: 'compat@1',
+      }),
+    );
   });
 
   it('rejects an existing release with mismatched fingerprints', async () => {
@@ -128,5 +123,18 @@ describe('position release idempotency', () => {
     });
 
     await expect(freezePositionRelease(input)).rejects.toThrow(/different fingerprints/);
+  });
+
+  it('supersedes via server RPC when design/settings change', async () => {
+    terminal.rpc.mockResolvedValueOnce({ data: 1, error: null });
+    await expect(supersedePositionRelease(identity, 'design changed')).resolves.toBe(1);
+    expect(terminal.rpc).toHaveBeenCalledWith(
+      'supersede_fabricator_position_release',
+      expect.objectContaining({
+        p_position_id: 'position-1',
+        p_revision: 3,
+        p_reason: 'design changed',
+      }),
+    );
   });
 });

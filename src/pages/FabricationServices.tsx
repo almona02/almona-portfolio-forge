@@ -345,7 +345,7 @@ const FabricationServices = () => {
             {[
               { icon: Shield, title: "Quality Guarantee", description: "10-year warranty on all our fabrication work" },
               { icon: Clock, title: "Timely Delivery", description: "Precise project timelines with minimal disruption" },
-              { icon: CheckCircle, title: "Certified Excellence", description: "ISO-certified fabrication processes" }
+              { icon: CheckCircle, title: "Process Discipline", description: "Documented fabrication workflows with operator verification" }
             ].map((item, index) => (
               <Card key={index} className="bg-background/60 backdrop-blur-md border-border/20 text-center">
                 <CardContent className="p-6">

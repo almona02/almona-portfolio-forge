@@ -61,7 +61,10 @@ describe('PresetAwareBOMGenerator', () => {
       expect(bom.glazing.length).toBeGreaterThan(0);
       expect(bom.assemblySequence.length).toBeGreaterThan(0);
       expect(bom.cost.totalCost).toBeGreaterThan(0);
-      expect(bom.accuracy).toBe(0.998); // 99.8%
+      // W1-B: configured target is separate from measured evidence (never stamp 0.998 as measured).
+      expect(bom.validation.configuredTargetAccuracy).toBe(0.998);
+      expect(bom.validation.measuredAccuracy).toBeNull();
+      expect(bom.accuracy).toBeUndefined();
     });
 
     it('should include frame profile in BOM', async () => {
