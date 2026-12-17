@@ -150,6 +150,12 @@ class Settings(BaseSettings):
     SUPABASE_SERVICE_KEY: str = Field(
         default_factory=lambda: os.getenv("SUPABASE_SERVICE_KEY", "")
     )
+    # Publishable/anon key only — never a service-role key. Used for user-scoped
+    # clients so PostgREST RLS sees auth.uid() from the caller's JWT.
+    SUPABASE_ANON_KEY: str = Field(
+        default_factory=lambda: os.getenv("SUPABASE_ANON_KEY", "")
+        or os.getenv("SUPABASE_PUBLISHABLE_KEY", "")
+    )
     
     # Connection Pool Configuration
     SUPABASE_MAX_CONNECTIONS: int = Field(

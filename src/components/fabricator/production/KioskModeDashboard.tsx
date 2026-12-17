@@ -13,6 +13,7 @@
  */
 
 import { useBarcodeScanner } from '@/hooks/useBarcodeScanner';
+import { buildScanIdempotencyKey } from '@/lib/fabricator/production/scanIdempotency';
 import { Badge } from '@/shared/ui/ui/badge';
 import { Button } from '@/shared/ui/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/shared/ui/ui/card';
@@ -68,7 +69,7 @@ export function KioskModeDashboard({
   operatorName,
   onStateChange: _onStateChange
 }: KioskModeDashboardProps) {
-  const { i18n } = useTranslation();
+  const { t, i18n } = useTranslation('fabricator');
   const locale = i18n.language.startsWith('ar') ? 'ar' : 'en';
   
   const [workflowState, setWorkflowState] = useState<WorkflowState>('idle');
@@ -108,15 +109,21 @@ export function KioskModeDashboard({
   // Handle barcode scan
   const handleScan = useCallback(async (barcode: string) => {
     console.log('[SCAN]', barcode);
-    
-    // Auto-save scan event
-    await autoSave({ type: 'piece_scanned', data: { barcode } });
+
+    // W2-A: stable scan key for offline queue / duplicate collapse (stage bound to machine).
+    const scanKey = buildScanIdempotencyKey(machineId || 'kiosk-stage', barcode, 'completed');
+
+    // Auto-save scan event (reload/offline recovery consumes the same key once)
+    await autoSave({
+      type: 'piece_scanned',
+      data: { barcode, idempotencyKey: scanKey },
+    });
 
     // Fetch piece data (mock for now)
     const piece: ProductionPiece = {
       id: `piece_${Date.now()}`,
       barcode,
-      name: 'إطار يمين', // Frame Right
+      name: t('kiosk.operator.frame_right'),
       length: 180,
       profile: 'PANDA-50',
       angles: '45° / 45°',
@@ -125,19 +132,18 @@ export function KioskModeDashboard({
     setCurrentPiece(piece);
     setWorkflowState('confirming');
 
-    // Show toast
-    toast.success(locale === 'ar' ? '✅ تم المسح بنجاح' : '✅ Scan successful', {
+    toast.success(`✅ ${t('kiosk.operator.scan_success')}`, {
       duration: 2000,
     });
-  }, [autoSave, locale]);
+  }, [autoSave, machineId, t]);
 
   const handleScanError = useCallback((error: string) => {
     console.error('[SCAN ERROR]', error);
-    toast.error(locale === 'ar' ? '❌ خطأ في المسح' : '❌ Scan error', {
+    toast.error(`❌ ${t('kiosk.operator.scan_error')}`, {
       description: error,
       duration: 3000,
     });
-  }, [locale]);
+  }, [t]);
 
   // Barcode scanner hook
   const { isScanning, simulateScan, buffer } = useBarcodeScanner({
@@ -280,7 +286,7 @@ export function KioskModeDashboard({
       {lastPiece && (
         <div className="text-center p-6 bg-green-50 dark:bg-green-950 rounded-lg">
           <div className="text-green-700 dark:text-success" style={{ fontSize: KIOSK_TOKENS.FONT_BODY }}>
-            {locale === 'ar' ? 'آخر قطعة' : 'Last Piece'}: {lastPiece.barcode} - ✓ {locale === 'ar' ? 'نجحت' : 'Success'}
+            {t('kiosk.operator.last_piece')}: {lastPiece.barcode} - ✓ {locale === 'ar' ? 'نجحت' : 'Success'}
           </div>
         </div>
       )}

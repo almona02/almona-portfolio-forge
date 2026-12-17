@@ -44,11 +44,11 @@ import {
     Bounds,
     CameraControls,
     Environment, Html,
-    Lightformer,
     Line,
     MeshTransmissionMaterial,
     OrbitControls,
-    Text
+    Text,
+    useBounds,
 } from '@react-three/drei';
 import { Canvas, extend, useFrame, useThree } from '@react-three/fiber';
 import { useDrag } from '@use-gesture/react';
@@ -125,16 +125,31 @@ import {
     buildPreviewRequestKey,
     isPreviewCommitCurrent,
 } from '@/lib/fabricator/engineering/previewIdentity';
+import {
+    resolveEngineeringPackForGeometry,
+    resolveFrameDepthMmForTrackClearance,
+} from '@/lib/fabricator/studio/studioEngineeringBinding';
+import {
+    formatSlidingTrackClearanceError,
+    validateSlidingTrackClearanceMm,
+} from '@/lib/fabricator/studio/slidingTrackClearanceContract';
 import { getPatternById } from '@/lib/fabricator/presetUtils';
 import { calculateExplodedTransforms } from '@/lib/3d/explodedViewUtils';
 import { createExplodedTransformController } from '@/lib/3d/applyExplodedTransforms';
 import { geometryPartRef } from '@/lib/3d/visualPartRefs';
 import { orientExtrudedPart } from '@/lib/3d/profileExtrusion';
+import { extrudeContourCrossSection } from '@/lib/3d/profileContourGeometry';
 import { SYSTEM_PACKS } from '@/data/systemPacks';
 import { hardwareModelLibrary } from '@/lib/3d/hardware/HardwareModelLibrary';
 import { generateHardwarePlaceholders, getHardwareColor } from '@/lib/3d/hardwarePlaceholder';
 import { track } from '@/lib/analytics';
-import { ValidationResult, deriveSystemConstraintsFromProfiles, validateProjectWithConstraints } from '@/lib/fabricatorValidation';
+import {
+    ValidationResult,
+    deriveSystemConstraintsFromProfiles,
+    getConstraintsForSystemPack,
+    validateProjectWithConstraints,
+} from '@/lib/fabricatorValidation';
+import { resolveCellBounds, resolveGridAxisSizesM } from '@/lib/3d/layoutGeometryHelpers';
 import { FacadeMember, FacadePanel, Profile, WindowUnit } from '@/types/fabricator';
 import { useTranslation } from 'react-i18next';
 
@@ -160,6 +175,77 @@ const createSpacerMaterial = (clippingPlanes?: Plane[] | null): MeshStandardMate
     });
 };
 
+/** Darker metal for sliding tracks — finish only, no invented profile DXF. */
+const createTrackMaterial = (clippingPlanes?: Plane[] | null): MeshStandardMaterial => {
+    return new MeshStandardMaterial({
+        color: 0x3f3f46,
+        metalness: 0.95,
+        roughness: 0.35,
+        clippingPlanes: clippingPlanes ?? undefined,
+        clipShadows: true,
+    });
+};
+
+/** Threshold finish — slightly warmer / matte vs frame. */
+const createThresholdMaterial = (clippingPlanes?: Plane[] | null): MeshStandardMaterial => {
+    return new MeshStandardMaterial({
+        color: 0x52525b,
+        metalness: 0.7,
+        roughness: 0.45,
+        clippingPlanes: clippingPlanes ?? undefined,
+        clipShadows: true,
+    });
+};
+
+/**
+ * Sliding meeting interlock — darker than frame so the joint reads at 3/4 views
+ * (Muse Blender critic: R3F interlock ~0.02× jamb-edge energy vs french mullion ~3.8×).
+ * Finish only; no invented catalogue DXF.
+ */
+const createInterlockMaterial = (clippingPlanes?: Plane[] | null): MeshStandardMaterial => {
+    return new MeshStandardMaterial({
+        color: 0x18181b,
+        metalness: 0.92,
+        roughness: 0.4,
+        clippingPlanes: clippingPlanes ?? undefined,
+        clipShadows: true,
+    });
+};
+
+function spacerMaterialForPartRef(
+    partRef: string | undefined,
+    materials: { spacer: Material; track: Material; threshold: Material; frame: Material },
+): Material {
+    if (!partRef) return materials.spacer;
+    if (partRef.startsWith('threshold|')) return materials.threshold;
+    if (partRef.startsWith('track|') || partRef.startsWith('track_guide|')) return materials.track;
+    return materials.spacer;
+}
+
+function muntinMaterialForPartRef(
+    partRef: string | undefined,
+    materials: { frame: Material; interlock: Material },
+): Material {
+    if (partRef?.startsWith('interlock|')) return materials.interlock;
+    return materials.frame;
+}
+
+/** Fit Bounds from chrome Reset without fighting OrbitControls initial pose. */
+function BoundsFitApi({ apiRef }: { apiRef: React.MutableRefObject<{ fit: () => void } | null> }) {
+    const bounds = useBounds();
+    useEffect(() => {
+        apiRef.current = {
+            fit: () => {
+                bounds.refresh().clip().fit();
+            },
+        };
+        return () => {
+            apiRef.current = null;
+        };
+    }, [apiRef, bounds]);
+    return null;
+}
+
 /**
  * Renders a single, mitered part of a frame or sash.
  */
@@ -177,6 +263,17 @@ function MiteredFramePart({ part, material, enableShadows, userData }: { part: M
         // Original: ExtrudeGeometry for profile shapes
         // Use createChamberedProfileGeometry if chambers exist in metadata
         if (part.metadata?.chambers) {
+            // Contour-derived sections: bevel-off prismatic extrusion (accurate cavities / volume).
+            // Simplified gold-tier path may retain chambered bevel for preview aesthetics.
+            if (part.metadata.contourDerived || part.metadata.representation === 'contour_derived') {
+                const geom = extrudeContourCrossSection(
+                    { shape: part.shape as any, metadata: part.metadata as any },
+                    part.length,
+                );
+                orientExtrudedPart(geom, part);
+                geom.applyMatrix4(part.matrix);
+                return geom;
+            }
             // We need to reconstruct the full metadata structure expected by createChamberedProfileGeometry
             // Since createGoldTierMiteredFrame propagates the shape and metadata loosely, we adapt here.
             // But createChamberedProfileGeometry expects { shape, metadata: {...} }.
@@ -309,25 +406,10 @@ function Measurements({ width, height }: { width: number, height: number }) {
     );
 }
 
-/**
- * Visually highlights errors on the 3D model.
- */
-function ErrorHighlighter({ validation }: { validation: ValidationResult }) {
-    if (!validation.errors.length) return null;
-    return (
-        <Html center>
-            <div role="alert" className="p-4 bg-red-900/80 border-2 border-red-500 rounded-lg text-white text-center pointer-events-none backdrop-blur-sm">
-                <AlertTriangle className="h-8 w-8 text-destructive mx-auto mb-2" />
-                <h3 className="typography-h3">Design Error</h3>
-                <p className="text-xs">{validation.errors[0].message}</p>
-            </div>
-        </Html>
-    );
-}
-
 // ============================================================================
 // THE CORE 3D MODEL COMPONENT
 // ============================================================================
+
 
 // ✅ CRITICAL PERFORMANCE FIX: Wrap in React.memo to prevent re-renders when only camera moves
 // Custom comparison ensures re-render only on actual prop changes
@@ -362,7 +444,7 @@ const Window3DModelComponent = (props: {
         enableShadows = true,
         clippingPlanes,
         explodedView,
-        validationResult,
+        validationResult: _validationResult,
         quality,
         lightingPreset = 'cairoMidday',
         shadowQuality = 'medium',
@@ -608,7 +690,10 @@ const Window3DModelComponent = (props: {
             sash: factory.createMaterialForWindowUnit(windowUnit, 'sash', activeQuality),
             glass: factory.createMaterialForWindowUnit(windowUnit, 'glass', activeQuality),
             hardware: factory.createMaterialForWindowUnit(windowUnit, 'hardware', activeQuality),
-            spacer: createSpacerMaterial(clippingPlanes) // Keep existing helper
+            spacer: createSpacerMaterial(clippingPlanes),
+            track: createTrackMaterial(clippingPlanes),
+            threshold: createThresholdMaterial(clippingPlanes),
+            interlock: createInterlockMaterial(clippingPlanes),
         };
     }, [modelData, windowUnit, quality, clippingPlanes, factory]);
 
@@ -942,7 +1027,8 @@ const Window3DModelComponent = (props: {
                 );
 
                 const isSliding = mechanism === 'sliding';
-                const isCasement = mechanism === 'casement';
+                const isTiltTurn = mechanism === 'tilt-turn';
+                const isCasement = mechanism === 'casement' || isTiltTurn;
 
                 const openingDirection = cell?.openingDirection ||
                     pattern?.openingMechanism?.direction ||
@@ -959,8 +1045,9 @@ const Window3DModelComponent = (props: {
                         windowUnitType: windowUnit.type,
                         isSliding,
                         isCasement,
+                        isTiltTurn,
                         openingDirection,
-                        finalDecision: isCasement ? 'CASEMENT (rotate)' : isSliding ? 'SLIDING (translate)' : 'OTHER'
+                        finalDecision: isTiltTurn ? 'TILT-TURN (rotate)' : isCasement ? 'CASEMENT (rotate)' : isSliding ? 'SLIDING (translate)' : 'OTHER'
                     });
                 }
 
@@ -968,8 +1055,35 @@ const Window3DModelComponent = (props: {
                     // ✅ PERFORMANCE: Clamp progress to avoid over-animation
                     const clampedProgress = Math.max(0, Math.min(1, progress));
 
-                    // Sliding windows: translate horizontally
-                    const slideDistance = 0.3; // 30cm slide distance
+                    // Travel from proportional cell width (unequal cols), not overall/cols.
+                    let leafWidthM = 0.4;
+                    if (cell && windowUnit.grid) {
+                        const cols = windowUnit.grid.cols;
+                        const rows = windowUnit.grid.rows;
+                        const colSizes = resolveGridAxisSizesM(
+                            windowUnit.overallWidth,
+                            cols,
+                            windowUnit.grid.colWidths,
+                        );
+                        const rowSizes = resolveGridAxisSizesM(
+                            windowUnit.overallHeight,
+                            rows,
+                            windowUnit.grid.rowHeights,
+                        );
+                        const colStarts: number[] = [];
+                        colSizes.reduce((acc, w) => {
+                            colStarts.push(acc);
+                            return acc + w;
+                        }, -(windowUnit.overallWidth / 1000) / 2);
+                        const rowStarts: number[] = [];
+                        rowSizes.reduce((acc, h) => {
+                            rowStarts.push(acc);
+                            return acc - h;
+                        }, (windowUnit.overallHeight / 1000) / 2);
+                        const bounds = resolveCellBounds(cell, colStarts, rowStarts, colSizes, rowSizes);
+                        if (bounds) leafWidthM = bounds.width;
+                    }
+                    const slideDistance = Math.max(0.2, Math.min(leafWidthM * 0.85, 1.2));
                     const slideDirection = openingDirection === 'left' ? -1 : 1;
 
                     try {
@@ -1473,16 +1587,34 @@ const Window3DModelComponent = (props: {
               ),
             )}
 
-            {/* Render Fixed Spacers (if any) */}
-            {modelData.fixedSpacers.map((spacerGeom, i) => (
-                <mesh key={`fixed-spacer-${i}`} userData={{ componentKey: `fixed-spacer-${i}`, partRef: geometryPartRef(spacerGeom) }} geometry={spacerGeom} material={materials.spacer} castShadow={enableShadows} />
-            ))}
+            {/* Tracks / thresholds / IGU spacers — finish by partRef, no invented DXF */}
+            {modelData.fixedSpacers.map((spacerGeom, i) => {
+                const partRef = geometryPartRef(spacerGeom);
+                return (
+                    <mesh
+                        key={`fixed-spacer-${i}`}
+                        userData={{ componentKey: `fixed-spacer-${i}`, partRef }}
+                        geometry={spacerGeom}
+                        material={spacerMaterialForPartRef(partRef, materials)}
+                        castShadow={enableShadows}
+                    />
+                );
+            })}
 
-            {/* Render Muntins */}
+            {/* Render Muntins / sliding interlocks (interlock| uses darker finish for joint readability) */}
             {modelData.muntins && Array.isArray(modelData.muntins) ? (
-                modelData.muntins.map((muntinGeom, i) => (
-                    <mesh key={`muntin-${i}`} userData={{ componentKey: `muntin-${i}`, partRef: geometryPartRef(muntinGeom) }} geometry={muntinGeom} material={materials.frame} castShadow={enableShadows} />
-                ))
+                modelData.muntins.map((muntinGeom, i) => {
+                    const partRef = geometryPartRef(muntinGeom);
+                    return (
+                        <mesh
+                            key={`muntin-${i}`}
+                            userData={{ componentKey: `muntin-${i}`, partRef }}
+                            geometry={muntinGeom}
+                            material={muntinMaterialForPartRef(partRef, materials)}
+                            castShadow={enableShadows}
+                        />
+                    );
+                })
             ) : modelData.muntins && (
                 <mesh geometry={modelData.muntins} material={materials.frame} castShadow={enableShadows} />
             )}
@@ -1533,11 +1665,10 @@ const Window3DModelComponent = (props: {
                 }
             })}
 
-            {/* ERROR HIGHLIGHTING */}
-            {validationResult && validationResult.errors.length > 0 && <ErrorHighlighter validation={validationResult} />}
-
             {/* Detail Components (LOD Managed) */}
             <primitive object={detailGroup} />
+            {/* Design errors: never mount DOM nodes inside the R3F tree (crashes Canvas).
+                Live region + chrome banner live outside Canvas on Window3DGenerator. */}
         </group>
     );
 };
@@ -1576,7 +1707,6 @@ interface Window3DGeneratorProps {
     explodedView?: boolean;
     setExplodedView?: (value: boolean) => void;
     highlightDimension?: 'width' | 'height' | null;
-    mode?: 'standard' | 'pro';
     showDimensions?: boolean;
     /** Customer view hides cut/machine data and internal gates; manufacturing shows them. */
     viewMode?: PartViewMode;
@@ -1608,6 +1738,7 @@ function WindowControls({
     exportModel,
     toggleFullscreen,
     controlsRef,
+    onResetCamera,
     quality,
     setQuality,
     enableShadows,
@@ -1678,7 +1809,7 @@ function WindowControls({
                                             onClick={() => {
                                                 setAnimationProgress(0);
                                                 setIsAnimating(false);
-                                                controlsRef?.current?.reset();
+                                                onResetCamera?.();
                                             }}
                                         >
                                             <RotateCcw className="h-4 w-4" />
@@ -1957,7 +2088,7 @@ function WindowControls({
                         <div className="grid grid-cols-3 gap-2">
                             <Tooltip>
                                 <TooltipTrigger asChild>
-                                    <Button size="sm" variant="outline" onClick={() => controlsRef?.current?.reset()}>
+                                    <Button size="sm" variant="outline" onClick={() => onResetCamera?.()}>
                                         <Home className="h-4 w-4" />
                                     </Button>
                                 </TooltipTrigger>
@@ -1966,7 +2097,15 @@ function WindowControls({
 
                             <Tooltip>
                                 <TooltipTrigger asChild>
-                                    <Button size="sm" variant="outline" onClick={() => controlsRef?.current?.zoomTo?.(1.2)}>
+                                    <Button
+                                      size="sm"
+                                      variant="outline"
+                                      onClick={() => {
+                                        const cam = controlsRef?.current?.object;
+                                        if (cam?.position) cam.position.multiplyScalar(0.85);
+                                        controlsRef?.current?.update?.();
+                                      }}
+                                    >
                                         <ZoomIn className="h-4 w-4" />
                                     </Button>
                                 </TooltipTrigger>
@@ -1975,7 +2114,15 @@ function WindowControls({
 
                             <Tooltip>
                                 <TooltipTrigger asChild>
-                                    <Button size="sm" variant="outline" onClick={() => controlsRef?.current?.zoomTo?.(0.8)}>
+                                    <Button
+                                      size="sm"
+                                      variant="outline"
+                                      onClick={() => {
+                                        const cam = controlsRef?.current?.object;
+                                        if (cam?.position) cam.position.multiplyScalar(1.15);
+                                        controlsRef?.current?.update?.();
+                                      }}
+                                    >
                                         <ZoomOut className="h-4 w-4" />
                                     </Button>
                                 </TooltipTrigger>
@@ -2002,7 +2149,6 @@ export const Window3DGenerator = forwardRef<Window3DGeneratorRef, Window3DGenera
     enableShadows: initialShadows = true,
     explodedView: initialExplodedView = false,
     setExplodedView,
-    mode: _mode = 'pro',
     showDimensions = false,
     viewMode: initialViewMode = 'manufacturing',
     bom = null,
@@ -2025,7 +2171,7 @@ export const Window3DGenerator = forwardRef<Window3DGeneratorRef, Window3DGenera
             console.debug('[Animation] 🚀 Window3DGenerator MAIN COMPONENT MOUNTED');
         }
     }, []);
-    const [showMeasurements, setShowMeasurements] = useState(false);
+    const [showMeasurements, setShowMeasurements] = useState(showDimensions);
     const [quality, setQuality] = useState(initialQuality);
     const [enableShadows, setEnableShadows] = useState(initialShadows);
     const [sectionViewEnabled, setSectionViewEnabled] = useState(false);
@@ -2051,6 +2197,33 @@ export const Window3DGenerator = forwardRef<Window3DGeneratorRef, Window3DGenera
     );
     const partListAvailable = showPartList ?? showControls;
 
+    /** Aligns with FrameGeometry.previewAuthority without a second full geometry pass. */
+    const previewAuthority = useMemo(() => {
+        const res = resolveEngineeringPackForGeometry(windowUnit);
+        if (!res.ok) return 'unresolved_fallback' as const;
+        if (res.fingerprintMismatch) return 'fingerprint_mismatch_simplified' as const;
+        const mm = res.pack.studioAssemblyGeometry?.slidingTrackClearanceMm;
+        if (mm !== undefined && mm !== null) {
+            const depthMm = resolveFrameDepthMmForTrackClearance(res.pack);
+            const check = validateSlidingTrackClearanceMm(mm, depthMm);
+            if (!check.ok) return 'invalid_track_clearance_defaulted' as const;
+        }
+        return 'resolved_simplified' as const;
+    }, [windowUnit]);
+
+    const trackClearanceDiagnosticReason = useMemo(() => {
+        const res = resolveEngineeringPackForGeometry(windowUnit);
+        if (!res.ok) return null;
+        const mm = res.pack.studioAssemblyGeometry?.slidingTrackClearanceMm;
+        if (mm === undefined || mm === null) return null;
+        const check = validateSlidingTrackClearanceMm(mm, resolveFrameDepthMmForTrackClearance(res.pack));
+        if (check.ok) return null;
+        return {
+            storedMm: typeof mm === 'number' && Number.isFinite(mm) ? mm : null,
+            reason: formatSlidingTrackClearanceError(check),
+        };
+    }, [windowUnit]);
+
     // Gold Tier Lighting State
     const [lightingPreset, setLightingPreset] = useState('cairoMidday');
     const [shadowQuality, setShadowQuality] = useState<'low' | 'medium' | 'high'>('medium');
@@ -2064,8 +2237,14 @@ export const Window3DGenerator = forwardRef<Window3DGeneratorRef, Window3DGenera
 
     const modelRef = useRef<Group>(null!);
     const glRef = useRef<any>(null);
-    const controlsRef = useRef<any>(null); // For CameraControls
+    const controlsRef = useRef<any>(null); // OrbitControls
+    const boundsFitRef = useRef<{ fit: () => void } | null>(null);
     const controlsCardRef = useRef<HTMLDivElement | null>(null);
+
+    const fitCameraToModel = useCallback(() => {
+        boundsFitRef.current?.fit();
+        controlsRef.current?.update?.();
+    }, []);
 
     useEffect(() => {
         const handleClick = (e: MouseEvent) => {
@@ -2079,7 +2258,12 @@ export const Window3DGenerator = forwardRef<Window3DGeneratorRef, Window3DGenera
     }, [controlsVisible]);
 
     // --- Business Logic ---
-    const constraints = useMemo(() => deriveSystemConstraintsFromProfiles(profiles || []), [profiles]);
+    const constraints = useMemo(
+        () =>
+            getConstraintsForSystemPack(windowUnit.systemPackId) ??
+            deriveSystemConstraintsFromProfiles(profiles || [], windowUnit.systemPackId),
+        [profiles, windowUnit.systemPackId],
+    );
     const validation = useMemo(() => {
         const base = validateProjectWithConstraints(windowUnit, constraints);
         if (base.errors.length === 0) {
@@ -2258,11 +2442,53 @@ export const Window3DGenerator = forwardRef<Window3DGeneratorRef, Window3DGenera
 
     return (
         <div ref={hostRef} className={`relative w-full h-full ${className}`}>
-            {/* Accessibility Summary - Live Region for Screen Readers */}
+            {/* Accessibility — outside Canvas (DOM is legal here; inside R3F it crashes). */}
             <div className="sr-only" role="status" aria-live="polite">
                 {`3D Window Visualization: ${(width * 1000).toFixed(0)}mm wide by ${(height * 1000).toFixed(0)}mm high.`}
-                {validation.errors.length > 0 ? ` Warning: ${validation.errors.length} design errors detected. ${validation.errors[0].message}` : ' Design is valid.'}
+                {validation.errors.length === 0
+                    ? ' Design is valid.'
+                    : ` Warning: ${validation.errors.length} design errors detected. ${validation.errors.map((e) => e.message).join('. ')}`}
             </div>
+            {validation.errors.length > 0 ? (
+                <div className="sr-only" role="alert" aria-live="assertive">
+                    {validation.errors.map((error) => error.message).join('. ')}
+                </div>
+            ) : null}
+
+            {/* FP-STUDIO-001R/002 — Non-authoritative preview banner (chrome, outside Canvas). */}
+            {previewAuthority === 'unresolved_fallback' ? (
+                <div
+                  className="absolute top-2 left-2 z-10 max-w-sm rounded border border-amber-600/50 bg-amber-950/80 px-3 py-2 text-xs text-amber-100 shadow"
+                  role="status"
+                >
+                  Engineering pack unresolved — showing fallback preview geometry (not an exact resolved profile; not manufacturing authority).
+                </div>
+            ) : null}
+            {previewAuthority === 'fingerprint_mismatch_simplified' ? (
+                <div
+                  className="absolute top-2 left-2 z-10 max-w-sm rounded border border-amber-600/50 bg-amber-950/80 px-3 py-2 text-xs text-amber-100 shadow"
+                  role="status"
+                >
+                  Profile fingerprint mismatch — simplified preview may not match the bound revision (not manufacturing authority).
+                </div>
+            ) : null}
+            {previewAuthority === 'invalid_track_clearance_defaulted' ? (
+                <div
+                  className="absolute top-2 left-2 z-10 max-w-sm rounded border border-destructive/50 bg-destructive/20 px-3 py-2 text-xs text-destructive-foreground shadow"
+                  role="status"
+                  data-testid="track-clearance-invalid-diagnostic"
+                  dir="auto"
+                >
+                  Saved sliding track clearance is invalid
+                  {trackClearanceDiagnosticReason?.storedMm != null
+                    ? ` (stored ${trackClearanceDiagnosticReason.storedMm} mm)`
+                    : ''}
+                  — showing system-default track layout, not the saved configuration. Storage was not overwritten.
+                  {trackClearanceDiagnosticReason?.reason
+                    ? ` ${trackClearanceDiagnosticReason.reason}`
+                    : ''}
+                </div>
+            ) : null}
 
             {/* Export Progress Overlay (Simplified) */}
             {isExporting && (
@@ -2299,14 +2525,12 @@ export const Window3DGenerator = forwardRef<Window3DGeneratorRef, Window3DGenera
                 >
                     <Suspense fallback={<Html center><div className="text-foreground">{t('engineering_bay.loading_3d', 'Loading 3D Preview...')}</div></Html>}>
                         {/* --- SCENE SETUP --- */}
-                        <Environment preset="apartment">
-                          <Lightformer form="rect" intensity={2} position={[0, 5, -2]} scale={[12, 2, 1]} />
-                          <Lightformer form="ring" intensity={1.2} position={[-4, 1, -1]} scale={4} />
-                        </Environment>
-                        <ambientLight intensity={0.6} />
+                        {/* Coherent workshop lighting: Environment + one key light (GoldTier adds fill inside model). */}
+                        <Environment preset="apartment" />
+                        <ambientLight intensity={0.35} />
                         <directionalLight
-                            position={[10, 15, 10]}
-                            intensity={1.5}
+                            position={[8, 12, 8]}
+                            intensity={1.05}
                             castShadow={enableShadows}
                             shadow-mapSize-width={2048}
                             shadow-mapSize-height={2048}
@@ -2318,8 +2542,15 @@ export const Window3DGenerator = forwardRef<Window3DGeneratorRef, Window3DGenera
                         />
 
                         {/* --- MAIN MODEL --- */}
-                        <Bounds fit clip observe margin={1.2}>
-                          <group onClick={event => { if (showControls) { event.stopPropagation(); setSelectedKey(selectionKeyOf(findInspectablePart(event.object))); } }}>
+                        <Bounds
+                            key={`${windowUnit.overallWidth}x${windowUnit.overallHeight}:${windowUnit.presetId ?? ''}:${windowUnit.systemPackId ?? ''}`}
+                            fit
+                            clip
+                            observe
+                            margin={1.2}
+                        >
+                          <BoundsFitApi apiRef={boundsFitRef} />
+                          <group onClick={(event) => { if (showControls) { event.stopPropagation(); setSelectedKey(selectionKeyOf(findInspectablePart(event.object))); } }}>
                             <Window3DModel
                                 windowUnit={windowUnit}
                                 isAnimating={isAnimating}
@@ -2345,7 +2576,7 @@ export const Window3DGenerator = forwardRef<Window3DGeneratorRef, Window3DGenera
                                     // For now, let's just handle downgrade to avoid flapping.
                                 }}
                                 detailConfig={detailConfig}
-                                showDimensions={showDimensions}
+                                showDimensions={showDimensions || showMeasurements}
                                 onVisualPartsChange={setVisualPartKeys}
                             />
                           </group>
@@ -2412,7 +2643,7 @@ export const Window3DGenerator = forwardRef<Window3DGeneratorRef, Window3DGenera
                             type="button"
                             className="h-9 shrink-0 rounded border border-border bg-background/80 px-2.5 text-xs text-foreground hover:border-amber-500 sm:px-3"
                             onClick={() => {
-                                controlsRef.current?.reset?.();
+                                fitCameraToModel();
                                 setSelectedKey(null);
                                 setExplodedView?.(false);
                             }}
@@ -2455,19 +2686,15 @@ export const Window3DGenerator = forwardRef<Window3DGeneratorRef, Window3DGenera
                         )}
                     </div>
                 ) : (
-                    <div className="rounded border border-amber-500/50 bg-background/80 px-3 py-2 text-xs shadow-xl backdrop-blur-sm">
-                        <div className="mb-1 flex items-center gap-2">
-                            <AlertTriangle className="h-3 w-3 text-warning" />
-                            <span className="font-bold text-warning">CONSTITUTIONAL DISCLAIMER</span>
-                        </div>
-                        <p className="mb-1 leading-tight text-foreground">
-                            Visualization for manufacturability check only. Not a substitute for engineering structural analysis.
+                    <details className="rounded border border-amber-500/40 bg-background/80 px-3 py-1.5 text-[11px] text-foreground shadow-xl backdrop-blur-sm">
+                        <summary className="cursor-pointer list-none flex items-center gap-1.5 font-medium text-warning">
+                            <AlertTriangle className="h-3 w-3 shrink-0" />
+                            {t('window_3d_generator.workshop_note_short', 'Visual check only · Requires human validation')}
+                        </summary>
+                        <p className="mt-1.5 leading-snug text-muted-foreground">
+                            Visualization for manufacturability check only. Not a substitute for engineering structural analysis. Accuracy: 99.8% (Tier 3 Protected).
                         </p>
-                        <div className="mt-1 flex items-center justify-between border-t border-border pt-1 text-[10px] text-muted-foreground">
-                            <span>Accuracy: 99.8% (Tier 3 Protected)</span>
-                            <span>Requires Human Validation</span>
-                        </div>
-                    </div>
+                    </details>
                 )}
                 partList={partListAvailable && partListOpen ? (
                     <div id="window-3d-part-list" className="h-full min-h-0">
@@ -2484,9 +2711,26 @@ export const Window3DGenerator = forwardRef<Window3DGeneratorRef, Window3DGenera
                         variant="embedded"
                     />
                 ) : undefined}
-                status={(chromeStatus || (showControls && viewMode === 'manufacturing' && !partListOpen)) ? (
+                status={(chromeStatus || validation.errors.length > 0 || (showControls && viewMode === 'manufacturing' && !partListOpen)) ? (
                     <div className="space-y-2">
                         {chromeStatus}
+                        {validation.errors.length > 0 ? (
+                            <div
+                              role="status"
+                              className="max-w-md rounded border border-destructive/50 bg-destructive/10 px-3 py-2 text-[11px] text-destructive"
+                            >
+                                <div className="mb-0.5 flex items-center gap-1 font-semibold">
+                                    <AlertTriangle className="h-3 w-3" />
+                                    {t('window_3d_generator.design_issues', 'Design issues')}
+                                </div>
+                                <p className="leading-snug text-foreground/90">{validation.errors[0].message}</p>
+                                {validation.errors.length > 1 && (
+                                    <p className="mt-0.5 text-muted-foreground">
+                                        {t('window_3d_generator.more_issues', '+{count} more', { count: validation.errors.length - 1 })}
+                                    </p>
+                                )}
+                            </div>
+                        ) : null}
                         {showControls && viewMode === 'manufacturing' && !partListOpen ? (
                             <Card className="border-border bg-background/90 card-dark">
                                 <CardContent className="p-3">
@@ -2503,12 +2747,6 @@ export const Window3DGenerator = forwardRef<Window3DGeneratorRef, Window3DGenera
                                             <div className="flex items-center gap-1 text-warning">
                                                 <Scissors className="h-3 w-3" />
                                                 <span>{t('window_3d_generator.section_view', 'Section View')}</span>
-                                            </div>
-                                        )}
-                                        {validation.errors.length > 0 && (
-                                            <div className="flex items-center gap-1 text-destructive">
-                                                <AlertTriangle className="h-3 w-3" />
-                                                <span>{t('window_3d_generator.issues', '{count} Issues', { count: validation.errors.length })}</span>
                                             </div>
                                         )}
                                     </div>
@@ -2534,6 +2772,7 @@ export const Window3DGenerator = forwardRef<Window3DGeneratorRef, Window3DGenera
                         toggleFullscreen={toggleFullscreen}
                         windowUnit={windowUnit}
                         controlsRef={controlsRef}
+                        onResetCamera={fitCameraToModel}
                         quality={quality}
                         setQuality={setQuality}
                         enableShadows={enableShadows}

@@ -1,8 +1,16 @@
 /**
  * Just-in-Time (JIT) Production Scheduler
  * Optimizes production scheduling for lean manufacturing
+ *
+ * FP-029 W2-B: production UI must call SchedulingService (advisory). This module
+ * remains a lean heuristic adapter — never feeds AdaptiveSolver / cut ledger.
  */
 
+import {
+  schedule as authoritativeSchedule,
+  type ScheduleInput,
+  type ScheduleOutput,
+} from '@/lib/fabricator/scheduling/SchedulingService';
 
 export interface ProductionOrder {
   id: string;
@@ -36,6 +44,13 @@ export class LeanScheduler {
   private orders: Map<string, ProductionOrder> = new Map();
   private schedules: Map<string, Schedule[]> = new Map(); // machineId -> schedules
   private machines: string[] = ['machine_1', 'machine_2', 'machine_3'];
+
+  /**
+   * W2-B production caller: delegate to SchedulingService (advisory).
+   */
+  scheduleViaService(input: ScheduleInput): ScheduleOutput {
+    return authoritativeSchedule(input);
+  }
 
   /**
    * Add production order

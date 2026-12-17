@@ -18,7 +18,20 @@ export async function loadSavedOptimizationEvidence(identity: WorkflowIdentity, 
         };
         if (!payload?.displayResult?.costBreakdown || !validateOptimizationEvidencePayload(payload, data.cut_count).ok)
             return null;
-        const result = { materialUsage: payload.materialUsage, wastePercentage: payload.wastePercentage, nestingEfficiency: payload.nestingEfficiency, cuttingPlan: payload.cuttingPlan, ...payload.displayResult };
+        // F04 provenance: bind loaded evidence to pose revision identity + approved
+        // authority settings. Never invent defaults — authority was already required above.
+        const result = {
+            materialUsage: payload.materialUsage,
+            wastePercentage: payload.wastePercentage,
+            nestingEfficiency: payload.nestingEfficiency,
+            cuttingPlan: payload.cuttingPlan,
+            ...payload.displayResult,
+            revision: identity.revision,
+            manufacturingSettings: {
+                sawKerfMm: authority.manufacturingSettings.sawKerfMm,
+                trimCutMm: authority.manufacturingSettings.trimCutMm,
+            },
+        };
         return result as OptimizationResult;
     }
     catch {

@@ -87,13 +87,24 @@ export const QuoteBuilder: React.FC = () => {
         return;
       }
 
+      // W1-B: quote already carries source BOM/optimization hashes, currency,
+      // dated price inputs, and money-rounding from generateFabricatorQuote.
       const result = await upsertPoseQuote({
         ownerUserId: user.id,
         projectId: projId,
         positionId: posId,
         revision,
         status: 'priced',
-        quote,
+        quote: {
+          ...quote,
+          sourceBomHash: quote.sourceBomHash ?? bom?.metadata?.checksum,
+          sourceOptimizationHash: quote.sourceOptimizationHash,
+          catalogueVersion: quote.catalogueVersion ?? bom?.qualification?.catalogueVersion ?? undefined,
+          ruleVersion: quote.ruleVersion ?? bom?.qualification?.ruleVersion ?? undefined,
+          priceRevision: quote.priceRevision ?? bom?.cost?.priceRevision ?? undefined,
+          priceAsOf: quote.priceAsOf ?? bom?.cost?.priceAsOf ?? new Date().toISOString(),
+          moneyRounding: quote.moneyRounding ?? { policy: 'half-away-from-zero', decimals: 2 },
+        },
         taxRate: taxRate / 100,
         markupPercent,
       });
@@ -107,7 +118,7 @@ export const QuoteBuilder: React.FC = () => {
     } finally {
       setIsSaving(false);
     }
-  }, [quote, setQuote, resolveIdentity, user?.id, taxRate, markupPercent]);
+  }, [quote, bom, setQuote, resolveIdentity, user?.id, taxRate, markupPercent]);
 
   const optimizationApproved = useMemo(
     () => validateOptimizationReconciliation(optimizationResult, currentProject).valid,

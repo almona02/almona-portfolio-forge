@@ -9,6 +9,10 @@
  */
 
 import { OptimizationResult, WindowUnit } from '@/types/fabricator';
+import {
+  assertProductionExportAllowed,
+  type MachineExportFormat,
+} from '@/lib/fabricator/production/machineExportPreflight';
 import { CSVExportGenerator } from './CSVExportGenerator';
 import { DXFExportGenerator } from './DXFExportGenerator';
 import { PDFExportGenerator } from './PDFExportGenerator';
@@ -28,6 +32,12 @@ import {
     ExportResult,
     ResourceAllocation
 } from './types';
+
+function toGateFormat(format: ExportFormat): MachineExportFormat {
+  if (format === 'mdb') return 'mdb';
+  if (format === 'pdf' || format === 'csv' || format === 'dxf') return format;
+  return format as MachineExportFormat;
+}
 
 /**
  * Main export service class
@@ -71,6 +81,9 @@ export class ExportService {
     const exportId = `export_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
     
     try {
+      // F04: every ExportService path consumes the shared production export gate.
+      assertProductionExportAllowed(project, optimization, toGateFormat(format));
+
       this.reportProgress(exportId, {
         stage: 'initializing',
         percentage: 0,

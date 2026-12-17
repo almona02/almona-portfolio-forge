@@ -285,8 +285,22 @@ export function validateProject(
  * Try to derive system constraints from a list of profiles by looking for
  * a `constraints` object on `profile.specifications`.
  */
-export function deriveSystemConstraintsFromProfiles(profiles: Profile[]): SystemConstraints | null {
-  // 1) Prefer explicit constraints from profile.specifications (existing behaviour)
+export function deriveSystemConstraintsFromProfiles(
+  profiles: Profile[],
+  systemPackId?: string | null,
+): SystemConstraints | null {
+  // When a pack id is known: only that pack's catalog constraints. Custom packs
+  // (not in SYSTEM_PACKS) and constraint-less catalog packs return null —
+  // never attribute the first unrelated catalog pack's max width (FP-028).
+  if (systemPackId) {
+    const catalogPack = SYSTEM_PACKS.find((p) => p.meta.id === systemPackId);
+    if (!catalogPack) {
+      return null;
+    }
+    return getConstraintsForSystemPack(systemPackId);
+  }
+
+  // Legacy callers with no pack id: profile specs, then any catalog pack.
   for (const profile of profiles) {
     const specs = profile.specifications;
     if (specs && typeof specs.constraints === 'object') {
@@ -301,19 +315,9 @@ export function deriveSystemConstraintsFromProfiles(profiles: Profile[]): System
     }
   }
 
-  // 2) Fall back to constraints bundled in known system packs (ROCK 60, JUMBO 100, etc.)
   for (const pack of SYSTEM_PACKS) {
-    const spec: any = pack.windowSystemSpec;
-    if (spec && typeof spec.constraints === 'object') {
-      const c = spec.constraints;
-      return {
-        minWidthMm: typeof c.minWidthMm === 'number' ? c.minWidthMm : undefined,
-        maxWidthMm: typeof c.maxWidthMm === 'number' ? c.maxWidthMm : undefined,
-        minHeightMm: typeof c.minHeightMm === 'number' ? c.minHeightMm : undefined,
-        maxHeightMm: typeof c.maxHeightMm === 'number' ? c.maxHeightMm : undefined,
-        maxAreaM2: typeof c.maxAreaM2 === 'number' ? c.maxAreaM2 : undefined,
-      };
-    }
+    const fromPack = getConstraintsForSystemPack(pack.meta.id);
+    if (fromPack) return fromPack;
   }
 
   return null;

@@ -1,6 +1,9 @@
 /**
- * Supplier Profile Database
- * Contains 400+ supplier profiles with specifications, pricing, and availability
+ * Supplier Profile Database (SYNTHETIC)
+ *
+ * Generates 400+ supplier profiles via Math.random() for UI demos only.
+ * FP-029 W4-D / G15: NOT acceptance evidence. Authoritative supplier rows live in
+ * `src/lib/fabricator/supplier/SupplierEvidenceRegistry.ts`.
  */
 
 import { Profile } from '@/types/fabricator';

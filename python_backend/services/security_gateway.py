@@ -33,7 +33,7 @@ class SecurityError(BaseModel):
     code: str
     message: str
     message_ar: str  # Arabic translation
-    severity: SecurityErrorSeverity = SecurityEventType.ERROR
+    severity: SecurityErrorSeverity = SecurityErrorSeverity.ERROR
     field: Optional[str] = None
     details: Optional[Dict[str, Any]] = None
 

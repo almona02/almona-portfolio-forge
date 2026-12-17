@@ -1,4 +1,4 @@
-﻿import { useState } from 'react';
+import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '@/context/AuthContext';
 import { useWorkflowStore } from '@/store/workflowStore';
@@ -22,7 +22,11 @@ export function SavePoseActions() {
         setSaving(true);
         try {
             if (state.workflowDraftDirty) {
-                await fabricatorClientV2.savePose(pose, user.id, { grid: pose.grid as unknown as Record<string, unknown> });
+                await fabricatorClientV2.savePose(pose, user.id, {
+                    mode: 'update',
+                    expected: { positionId: identity.positionId, projectId: identity.projectId, revision: identity.revision },
+                    grid: pose.grid as unknown as Record<string, unknown>,
+                });
                 const receipt = await fabricatorClientV2.getAuthoritativePosition(identity.projectId, identity.positionId, user.id);
                 const active = useWorkflowStore.getState();
                 if (active.currentProject?.id !== pose.id || active.workflowIdentity?.ownerUserId !== identity.ownerUserId || active.workflowIdentity?.projectId !== identity.projectId || active.workflowIdentity?.positionId !== identity.positionId)

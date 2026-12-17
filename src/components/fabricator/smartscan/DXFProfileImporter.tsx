@@ -9,6 +9,7 @@ import { toast } from 'sonner';
 import { autoConfigureFromDXF, mergeAutoConfigIntoProfile, type DXFImportData, type AutoConfigOptions } from '@/lib/fabricator/autoConfigFromDXF';
 import { extractMultipleProfilesFromDXF } from '@/lib/fabricator/multiProfileDXFExtractor';
 import type { Profile } from '@/types/fabricator';
+import { getApiBase } from '@/lib/apiBase';
 
 export interface ImportedProfile {
   id: string;
@@ -34,6 +35,15 @@ export interface ImportedProfile {
     profileIndex?: number;
     center?: unknown;
     boundingBox?: unknown;
+    /** FP-DXF-001 contour extract payload (operator confirmation required). */
+    contourExtract?: Record<string, unknown>;
+    contourCandidateCount?: number;
+    contourSelectionPolicy?: string;
+    manufacturingAuthorityStatus?: string;
+    /** Explicit human confirmation — distinct from automatic discovery. */
+    contourOperatorConfirmed?: boolean;
+    contourBlockingDiagnostics?: string[];
+    contourPendingOperatorReview?: boolean;
   };
 }
 
@@ -51,25 +61,29 @@ interface DXFProfileImporterProps {
   extractMultipleProfiles?: boolean; // Extract multiple profiles from single DXF (for system packs)
 }
 
-// Get API base URL - use env var if set, otherwise use relative path for same-origin
-const getApiBase = (): string => {
-  const envUrl = import.meta.env.VITE_API_URL as string | undefined;
-  if (envUrl) {
-    // Remove trailing slash if present
-    return envUrl.replace(/\/$/, '');
-  }
-  if (import.meta.env.DEV) {
-    return "http://localhost:8003";
-  }
-  // Production fallback - but this should not happen if VITE_API_URL is set
-  console.error(
-    "⚠️ VITE_API_URL not set in production! DXF import will fail. " +
-    "Please set VITE_API_URL in your deployment environment variables."
-  );
-  return typeof window !== 'undefined' ? window.location.origin : '';
-};
-
 const API_BASE = getApiBase();
+
+/** FP-DXF-001 — contour candidates (operator must confirm; not manufacturing truth). */
+async function extractContoursViaApi(
+  file: File,
+  unitOverrideMmFactor?: number,
+): Promise<Record<string, unknown> | null> {
+  try {
+    const formData = new FormData();
+    formData.append('file', file);
+    if (unitOverrideMmFactor != null && Number.isFinite(unitOverrideMmFactor)) {
+      formData.append('unit_override_mm_factor', String(unitOverrideMmFactor));
+    }
+    const res = await fetch(`${API_BASE}/api/v2/profile-import/extract-contours`, {
+      method: 'POST',
+      body: formData,
+    });
+    if (!res.ok) return null;
+    return (await res.json()) as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+}
 
 async function ingestProfileViaApi(file: File): Promise<ImportedProfile> {
   const formData = new FormData();
@@ -209,6 +223,40 @@ export const DXFProfileImporter: React.FC<DXFProfileImporterProps> = ({
       try {
         if (API_BASE) {
           const prof = await ingestProfileViaApi(file);
+          // Contour extraction runs alongside legacy metrics ingest (best-effort).
+          const contourExtract = await extractContoursViaApi(file);
+          if (contourExtract) {
+            const blocking = Array.isArray(contourExtract.blocking_diagnostics)
+              ? (contourExtract.blocking_diagnostics as Array<{ category?: string; count?: number }>).map(
+                  (b) => `${b.category ?? 'warn'}×${b.count ?? 1}`,
+                )
+              : [];
+            prof.metadata = {
+              ...(prof.metadata ?? {}),
+              contourExtract,
+              contourCandidateCount: Number(contourExtract.candidate_count ?? 0),
+              contourSelectionPolicy: String(contourExtract.selection_policy ?? ''),
+              manufacturingAuthorityStatus: 'unavailable',
+              contourOperatorConfirmed: false,
+              contourPendingOperatorReview: true,
+              contourBlockingDiagnostics: blocking,
+            };
+            if (contourExtract.status === 'needs_unit_confirmation') {
+              toast.message('DXF units unknown — confirm millimetre scale before applying contours.');
+            } else if (blocking.length > 0) {
+              toast.message(
+                `DXF transform/OCS warnings require review before contour acceptance: ${blocking.slice(0, 3).join(', ')}`,
+              );
+            } else if (Number(contourExtract.candidate_count ?? 0) > 1) {
+              toast.message(
+                `${contourExtract.candidate_count} contour candidates found — select intended profile (largest is not manufacturing truth). Pending operator review.`,
+              );
+            } else if (Number(contourExtract.candidate_count ?? 0) === 1) {
+              toast.message(
+                'One contour candidate discovered — pending operator confirmation (not commercial approval).',
+              );
+            }
+          }
           
           // Check if we should extract multiple profiles
           // Auto-detect if backend returned multiple profiles OR if filename suggests system pack

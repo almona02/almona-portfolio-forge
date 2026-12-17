@@ -10,6 +10,9 @@ export function resourceBoundary(root: string, development = false): Connect.Nex
     catch { res.statusCode = 400; res.end('Bad request'); return; }
     if (/^\/api(?:\/|$)/.test(pathname)) return next();
     if (development && /^\/(?:src\/|node_modules\/|@)/.test(pathname)) return next();
+    // Dev: Vite serves project-root locale JSON (and other source modules) via `?import`.
+    // Those are module transforms, not publicDir probes — do not 404 them against public/.
+    if (development && /[?&]import(?:&|$|=)/.test(req.url || '')) return next();
     if (!/^\/\.well-known(?:\/|$)/.test(pathname) && !/\.(?:txt|xml|json|webmanifest)$/i.test(pathname)) return next();
     const file = path.resolve(root, '.' + pathname);
     const relative = path.relative(root, file);

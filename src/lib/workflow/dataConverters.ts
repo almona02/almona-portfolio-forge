@@ -84,21 +84,69 @@ export function wizardToCanonical(unit: WindowUnit): CanonicalEngineeringModel {
 }
 
 /**
- * Convert CAD (DraftingWorkbench) output to Canonical Model
- * 
- * This is the complex conversion - must infer semantic structure from shapes
+ * Parse a dimension for canonical geometry.
+ * Returns null when the value is missing, non-finite, or not strictly positive.
+ * Does not invent replacement dimensions.
+ *
+ * Rejects: null, undefined, '', whitespace-only strings, booleans, NaN,
+ * ±Infinity, zero, and negatives. Numeric strings are accepted only when
+ * they trim to a strictly positive finite number.
+ */
+export function parseCanonicalDimension(value: unknown): number | null {
+  if (value === null || value === undefined || value === '') return null;
+  // Booleans coerce via Number(true)===1 — reject before coercion.
+  if (typeof value === 'boolean') return null;
+  if (typeof value === 'string' && value.trim() === '') return null;
+  const n = typeof value === 'number' ? value : Number(String(value).trim());
+  if (!Number.isFinite(n) || n <= 0) return null;
+  return n;
+}
+
+/**
+ * CAD→canonical conversion eligibility predicate (scoped, not a global
+ * manufacturing authority).
+ *
+ * Scope: positive finite overallWidth/overallHeight plus constitutional
+ * validated===true with empty validationErrors after cadToCanonical.
+ * Does not evaluate Wave-1 manufacturingAuthority, catalogue approval,
+ * CNC readiness, or quotation binding — those remain separate gates.
+ */
+export function isManufacturingEligibleCanonical(model: CanonicalEngineeringModel): boolean {
+  const w = model.geometry?.overallWidth;
+  const h = model.geometry?.overallHeight;
+  const errors = model.constitutional?.validationErrors ?? [];
+  return (
+    model.constitutional?.validated === true &&
+    errors.length === 0 &&
+    typeof w === 'number' &&
+    typeof h === 'number' &&
+    Number.isFinite(w) &&
+    Number.isFinite(h) &&
+    w > 0 &&
+    h > 0
+  );
+}
+
+/**
+ * Convert CAD (DraftingWorkbench) output to Canonical Model.
+ *
+ * Incomplete drafts remain explicit invalid-state models (validated:false).
+ * They must not silently become manufacturing-eligible geometry.
+ *
+ * Grid passthrough: `geometry.grid` is copied from windowUnit.grid when
+ * present (same contract as wizardToCanonical). This preserves design-grid
+ * fidelity for drafting workflows; grid shape is not revalidated here.
  */
 export function cadToCanonical(drafting: DraftingOutput): CanonicalEngineeringModel {
   // DraftingOutput has: template, windowUnit, validationResult, timestamp
   // Note: windowUnit is not in the official DraftingOutput type but may be present at runtime
-  // This is a temporary workaround until we update the DraftingOutput interface
-  const windowUnit = (drafting as any).windowUnit;
-  
+  const windowUnit = (drafting as { windowUnit?: WindowUnit }).windowUnit;
+  const nowIso = new Date().toISOString();
+
   if (!windowUnit) {
-    // Fallback: create minimal canonical model
     return {
-      id: `POSE-${Date.now()}`,
-      orderNumber: `ORD-${Date.now()}`,
+      id: 'POSE-INCOMPLETE',
+      orderNumber: 'ORD-INCOMPLETE',
       geometry: {
         overallWidth: 0,
         overallHeight: 0,
@@ -112,47 +160,54 @@ export function cadToCanonical(drafting: DraftingOutput): CanonicalEngineeringMo
       },
       metadata: {
         entryMode: 'drafting',
-        createdAt: new Date().toISOString(),
-        modifiedAt: new Date().toISOString(),
+        createdAt: nowIso,
+        modifiedAt: nowIso,
         version: '1.0.0',
       },
       constitutional: {
         tier: 'Tier 3 Protected Determinism',
         deterministic: true,
         disclaimer: 'Manufacturable instructions only. No AI in execution path.',
+        validated: false,
+        validationErrors: ['missing_window_unit'],
         auditTrail: [{
-          timestamp: new Date().toISOString(),
+          timestamp: nowIso,
           action: 'cad_to_canonical_conversion',
-          data: { note: 'No windowUnit available' },
+          data: { note: 'Incomplete draft — windowUnit unavailable; not manufacturing-eligible' },
         }],
       },
     };
   }
-  
+
+  const width = parseCanonicalDimension(windowUnit.overallWidth);
+  const height = parseCanonicalDimension(windowUnit.overallHeight);
+  const validationErrors: string[] = [];
+  if (width === null) validationErrors.push('invalid_overall_width');
+  if (height === null) validationErrors.push('invalid_overall_height');
+  const geometryValid = validationErrors.length === 0;
+
   return {
     id: windowUnit.id,
-    orderNumber: windowUnit.orderNumber || `ORD-${Date.now()}`,
+    orderNumber: windowUnit.orderNumber || `ORD-${windowUnit.id}`,
     
     geometry: {
-      overallWidth: typeof windowUnit.overallWidth === 'number'
-        ? windowUnit.overallWidth
-        : parseFloat(String(windowUnit.overallWidth)),
-      overallHeight: typeof windowUnit.overallHeight === 'number'
-        ? windowUnit.overallHeight
-        : parseFloat(String(windowUnit.overallHeight)),
+      // Preserve parsed positives; keep 0 only as explicit invalid placeholder (validated:false).
+      overallWidth: width ?? 0,
+      overallHeight: height ?? 0,
       components: windowUnit.components || [],
+      grid: windowUnit.grid,
     },
     
     materials: {
       systemPack: windowUnit.systemPackId || 'default',
       profiles: [],
-      glass: windowUnit.glazing ? [windowUnit.glazing].map((g: any) => ({
+      glass: windowUnit.glazing ? [windowUnit.glazing].map((g: { componentId?: string; type?: string; thickness?: number }) => ({
         componentId: g.componentId || '',
         type: g.type || 'standard',
         thickness: g.thickness || 4,
         area: 0,
       })) : [],
-      hardware: (windowUnit.hardware || []).map((h: any) => ({
+      hardware: (windowUnit.hardware || []).map((h: { componentId?: string; id?: string; name?: string; quantity?: number }) => ({
         componentId: h.componentId || '',
         hardwareId: h.id || '',
         hardwareName: h.name || '',
@@ -162,8 +217,8 @@ export function cadToCanonical(drafting: DraftingOutput): CanonicalEngineeringMo
     
     metadata: {
       entryMode: 'drafting',
-      createdAt: new Date().toISOString(),
-      modifiedAt: new Date().toISOString(),
+      createdAt: nowIso,
+      modifiedAt: nowIso,
       version: '1.0.0',
       originSnapshot: {
         draftingData: {
@@ -178,10 +233,16 @@ export function cadToCanonical(drafting: DraftingOutput): CanonicalEngineeringMo
       tier: 'Tier 3 Protected Determinism',
       deterministic: true,
       disclaimer: 'Manufacturable instructions only. No AI in execution path.',
+      validated: geometryValid,
+      validationErrors: geometryValid ? undefined : validationErrors,
       auditTrail: [{
-        timestamp: new Date().toISOString(),
+        timestamp: nowIso,
         action: 'cad_to_canonical_conversion',
-        data: { sourceId: windowUnit.id },
+        data: {
+          sourceId: windowUnit.id,
+          geometryValid,
+          validationErrors: geometryValid ? [] : validationErrors,
+        },
       }],
     },
   };

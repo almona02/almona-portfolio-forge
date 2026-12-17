@@ -18,7 +18,7 @@ const hardenerConfigSchema = z.object({
   enableLogging: z.boolean().default(true),
   enableMetrics: z.boolean().default(true),
   throwOnValidationError: z.boolean().default(false),
-  fallbackValues: z.record(z.any()).default({}),
+  fallbackValues: z.record(z.string(), z.any()).default({}),
   errorBoundaries: z.boolean().default(true),
 });
 

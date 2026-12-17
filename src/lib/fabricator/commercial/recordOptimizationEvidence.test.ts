@@ -70,9 +70,15 @@ function mockAuthority(overrides: Record<string, unknown> = {}) {
     cuttingRules: authorityRules,
     authorityApprovalId: 'auth-1',
     manufacturingSettings: { sawKerfMm: 4, trimCutMm: 0 },
+    ledgerTransform: {
+      borderPolicy: 'excluded',
+      calibrationPolicy: 'excluded',
+      missingAngleDefaultDeg: 90,
+      miterPolicy: 'profile_spec_45',
+    },
     profiles: [
-      { profileId: 'PS-FRAME', stockLengthMm: 6000, role: 'frame', evidenceStatus: 'approved', approvalId: 'b2000000-0000-4000-8000-000000000010' },
-      { profileId: 'PS-SASH', stockLengthMm: 6000, role: 'sash', evidenceStatus: 'approved', approvalId: 'b2000000-0000-4000-8000-000000000011' },
+      { profileId: 'PS-FRAME', stockLengthMm: 6000, occurrenceAllowanceMm: 3, role: 'frame', evidenceStatus: 'approved', approvalId: 'b2000000-0000-4000-8000-000000000010' },
+      { profileId: 'PS-SASH', stockLengthMm: 6000, occurrenceAllowanceMm: 2, role: 'sash', evidenceStatus: 'approved', approvalId: 'b2000000-0000-4000-8000-000000000011' },
     ],
     ...overrides,
   };

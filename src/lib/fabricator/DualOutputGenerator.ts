@@ -1,15 +1,15 @@
 /**
  * DualOutputGenerator - The Bridge Between Vision and Production
- * 
- * This is the core engine that generates both:
- * - Visual DNA (85-90% accuracy) for customer experience
- * - Production DNA (99.8% accuracy) for manufacturing truth
- * 
+ *
+ * Generates visual geometry plus fabrication data. Historical comments that
+ * claimed fixed accuracy percentages are retired (FP-029 W5-C): accuracy is
+ * operator-measured / evidence-gated, not a published constant.
+ *
  * CRITICAL ARCHITECTURE: Two-Tier System
- * - Existing 99.8% pipeline (CuttingListGenerator) remains UNTOUCHED and is source of truth
+ * - Existing CuttingListGenerator pipeline remains UNTOUCHED as source of truth
  * - DualOutputGenerator is an ENHANCEMENT LAYER that enriches without replacing
  * - Cross-validation ensures harmony between dual output and existing system
- * 
+ *
  * @since Phase 2B: Dual-Output Engine (Week 1-2 Battle Map)
  * @see FabricationData for output structure
  */
@@ -310,7 +310,7 @@ export class DualOutputGenerator {
       metadata: {
         generationTimestamp: new Date().toISOString(),
         patternUsed: pattern.id,
-        accuracyScore: DUAL_OUTPUT_ACCURACY.FABRICATION_ACCURACY,
+        configuredTargetAccuracy: DUAL_OUTPUT_ACCURACY.CONFIGURED_TARGET_ACCURACY,
         crossCheckStatus: 'passed',
         checksum,
         version: 'dual-output-v1.0',
@@ -398,7 +398,7 @@ export class DualOutputGenerator {
       metadata: {
         generationTimestamp: new Date().toISOString(),
         patternUsed: 'none',
-        accuracyScore: 0.998,
+        configuredTargetAccuracy: DUAL_OUTPUT_ACCURACY.CONFIGURED_TARGET_ACCURACY,
         crossCheckStatus: 'passed',
         checksum,
         version: 'dual-output-v1.0',

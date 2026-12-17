@@ -228,6 +228,30 @@ describe('validateOptimizationEvidencePayload', () => {
     expect(missingStatus).toBe('');
   });
 
+  it('reconciles halfway-boundary lengths via half-away canonicalize (not raw toFixed)', () => {
+    // required 1400.0145 and placed 1400.015 must match under occurrenceKey.
+    const payload = {
+      ...validPayload,
+      requiredCuts: [
+        { cutId: 'c1', profileId: 'PS-FRAME', length: 1200, angle: 45 },
+        { cutId: 'c2', profileId: 'PS-FRAME', length: 1400.0145, angle: 45 },
+      ],
+      cuttingPlan: [
+        {
+          stockLength: 6000,
+          profile: { id: 'PS-FRAME' },
+          cuts: [
+            { cutId: 'c1', length: 1200, angle: 45 },
+            { cutId: 'c2', length: 1400.015, angle: 45 },
+          ],
+        },
+      ],
+    };
+    expect(Number(1400.0145).toFixed(3)).not.toBe('1400.015');
+    const result = validateOptimizationEvidencePayload(payload, 2);
+    expect(result.ok).toBe(true);
+  });
+
   it('rejects plan-level kerf/trim overrides (zero-kerf tampering path)', () => {
     const result = validateOptimizationEvidencePayload(
       {

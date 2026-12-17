@@ -1,0 +1,73 @@
+name: Desloppify
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  scan:
+    name: Scan ${{ matrix.project }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - project: web
+            language: typescript
+            directory: .
+            scan_path: src
+          - project: backend
+            language: python
+            directory: .
+            scan_path: python_backend
+          - project: mobile
+            language: typescript
+            directory: fabricator-mobile
+            scan_path: .
+    defaults:
+      run:
+        working-directory: ${{ matrix.directory }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - uses: actions/setup-node@v4
+        if: matrix.language == 'typescript'
+        with:
+          node-version: '22.22.2'
+          cache: npm
+          cache-dependency-path: ${{ matrix.directory }}/package-lock.json
+
+      - name: Install TypeScript project dependencies
+        if: matrix.language == 'typescript'
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Install Desloppify
+        run: python -m pip install 'desloppify[full]==1.0'
+
+      - name: Scan source
+        run: desloppify --lang "${{ matrix.language }}" scan --path "${{ matrix.scan_path }}" --profile ci --no-badge
+
+      - name: Export health scores
+        run: |
+          desloppify --lang "${{ matrix.language }}" status --json > "$RUNNER_TEMP/desloppify-status.json"
+          python -m json.tool "$RUNNER_TEMP/desloppify-status.json"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desloppify-${{ matrix.project }}
+          path: ${{ runner.temp }}/desloppify-status.json
+          if-no-files-found: error
+          retention-days: 14

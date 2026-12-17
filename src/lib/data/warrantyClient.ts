@@ -9,7 +9,7 @@ export const warrantyRegistrationSchema = z.object({
   product_id: z.string().uuid().optional().nullable(),
   order_id: z.string().uuid().optional().nullable(),
   duration_months: z.number().int().positive().max(120).optional().nullable(),
-  meta: z.record(z.unknown()).optional(),
+  meta: z.record(z.string(), z.unknown()).optional(),
   notes: z.string().max(500).optional().nullable(),
 });
 

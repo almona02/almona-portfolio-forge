@@ -9,13 +9,20 @@ import type { WindowComponent, WindowGrid } from '@/types/fabricator';
 
 export interface DesignCompletionPayload {
   readonly closeAfterSave?: boolean;
+  /**
+   * Persist the pose without advancing the workflow to BOM.
+   * Used by save-then-navigate / swipe between positions.
+   */
+  readonly persistOnly?: boolean;
   readonly components: WindowComponent[];
   readonly grid: WindowGrid;
   readonly systemPackId: string | null;
   readonly presetId: string | null;
 }
 
-export type DesignCompleteHandler = (payload: DesignCompletionPayload) => void;
+export type DesignCompleteHandler = (
+  payload: DesignCompletionPayload,
+) => void | Promise<void>;
 
 /** Apply completion identity fields onto a WindowUnit-shaped object. */
 export function applyDesignCompletion<T extends {

@@ -3,7 +3,22 @@
  * Confirms remnant matching works with ML scoring and location priority
  */
 
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
+
+// RemnantPredictor queries Supabase; keep these unit/integration assertions offline.
+vi.mock('@/lib/supabase', () => ({
+  supabase: {
+    from: vi.fn(() => ({
+      select: vi.fn().mockReturnThis(),
+      eq: vi.fn().mockReturnThis(),
+      gte: vi.fn().mockReturnThis(),
+      lte: vi.fn().mockReturnThis(),
+      order: vi.fn().mockReturnThis(),
+      limit: vi.fn().mockResolvedValue({ data: [], error: null }),
+    })),
+  },
+}));
+
 import { RemnantManager } from '@/lib/inventory/RemnantManager';
 import { remnantPredictor } from '@/lib/inventory/RemnantPredictor';
 import type {
