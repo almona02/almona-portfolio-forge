@@ -27,6 +27,31 @@ def _parse(name: str):
     )
 
 
+def _collect_paths(routes) -> set[str]:
+    """Collect leaf route paths from a routes list, descending into nesting.
+
+    Newer FastAPI/Starlette keeps included routers as nested ``_IncludedRouter``
+    entries (no ``.path``); handle both ``.routes`` and ``.router.routes`` shapes.
+    """
+    paths: set[str] = set()
+    for route in routes:
+        path = getattr(route, "path", None)
+        if isinstance(path, str):
+            paths.add(path)
+            continue
+        nested = getattr(route, "routes", None)
+        if nested is None:
+            wrapped = getattr(route, "router", None)
+            nested = getattr(wrapped, "routes", None) if wrapped is not None else None
+        if nested is not None:
+            paths |= _collect_paths(nested)
+    return paths
+
+
+def _router_paths(router) -> set[str]:
+    return _collect_paths(getattr(router, "routes", []))
+
+
 def test_security_error_default_severity_is_valid():
     error = SecurityError(code="x", message="x", message_ar="x")
     assert error.severity is SecurityErrorSeverity.ERROR
@@ -35,14 +60,14 @@ def test_security_error_default_severity_is_valid():
 def test_dxf_router_imports_with_parse_route():
     from apis.v2.dxf_parser import router
 
-    assert "/dxf/parse" in {route.path for route in router.routes}
+    assert "/dxf/parse" in _router_paths(router)
 
 
 def test_unified_v2_router_mounts_dxf_for_deployed_app():
     # apis.main (the deployed entry) mounts apis.v2.routers under /api/v2.
     from apis.v2.routers import router
 
-    assert "/dxf/parse" in {route.path for route in router.routes}
+    assert "/dxf/parse" in _router_paths(router)
 
 
 def test_square_dxf_parses_with_exact_metrics():
