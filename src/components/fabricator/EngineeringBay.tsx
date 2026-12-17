@@ -33,7 +33,7 @@ import { getEngineeringBayLayoutPolicy } from '@/lib/fabricator/engineering/engi
 import { assessPreviewSurfaceAuthority } from '@/lib/fabricator/engineering/previewIdentity';
 import { Profile, WindowUnit } from '@/types/fabricator';
 import { AlertCircle, Box, CheckCircle2, ChevronDown, ChevronRight, Command, Cpu, Grid3x3, Keyboard, Layers, Menu, Ruler, Settings, ShieldCheck, Wand2 } from 'lucide-react';
-import React, { useCallback, useDeferredValue, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
 
@@ -51,8 +51,9 @@ import {
     assessPhysicsAuthority,
     engineeringBayAssumptionInputs,
 } from '@/lib/fabricator/engineering/physicsAuthorityStatus';
+import { buildEngineeringDepthReport } from '@/lib/fabricator/engineering/engineeringDepthChecks';
 import { StructuralValidator } from '@/lib/physics/StructuralValidator';
-import { ThermalEngine } from '@/lib/physics/ThermalEngine';
+import { useWorkflowStore } from '@/store/workflowStore';
 import { PoseQuickEditModal } from './PoseQuickEditModal';
 import { SmartDrawCanvas } from './SmartDrawCanvas';
 const DraftingWorkbench = React.lazy(() =>
@@ -62,11 +63,18 @@ import { ArchitecturalPresetSelector, SIMPLE_PRESETS } from './drafting/prestige
 import { applyPresetIntelligence, getPresetById } from './drafting/prestige/presetApplication';
 import type { DraftingOutput } from './drafting/types/drafting';
 import { convertDraftingToWindowGrid } from './drafting/utils/draftingToWindowGrid';
+import type { DraftingSaveSnapshot } from './drafting/utils/extractDraftingSaveSnapshot';
 import { CrossSectionGenerator } from './physics/CrossSectionGenerator';
 
 import { useEngineeringEngine } from '@/hooks/fabricator/useEngineeringEngine';
 import { useModeSwitch } from '@/hooks/fabricator/usePoseSync';
+import {
+    persistDraftAwareDesign,
+    resolveCtrlSPersistMode,
+} from '@/lib/fabricator/draftAwarePersist';
+import { saveThenNavigate, type SaveThenNavigateTarget } from '@/lib/fabricator/saveThenNavigate';
 import { macroRecorder } from '@/lib/keyboard/macro-manager';
+import { PositionSwipeControls } from './shell/PositionSwipeControls';
 import { MacroRecorderPanel } from './MacroRecorderPanel';
 import { EngineeringBayWorkbenchLayout } from './layout/EngineeringBayWorkbenchLayout';
 import { BOMSidebar } from './bom/BOMSidebar';
@@ -98,6 +106,8 @@ interface EngineeringBayProps {
     CanvasComponent?: DesignCanvasComponent;
     /** Swappable preview panel (default: Window3DGenerator via React.lazy) */
     PreviewComponent?: PreviewPanelComponent;
+    /** Lets the shell/navigator reuse the same persist-only save path. */
+    onRegisterPersist?: (persist: () => Promise<boolean>) => void;
 }
 
 export const EngineeringBay: React.FC<EngineeringBayProps> = ({
@@ -111,6 +121,7 @@ export const EngineeringBay: React.FC<EngineeringBayProps> = ({
     mode = 'expert',
     CanvasComponent,
     PreviewComponent,
+    onRegisterPersist,
 }) => {
     const { t } = useTranslation('fabricator');
     const systemPacks = useEngineeringSystemPacks();
@@ -139,6 +150,21 @@ export const EngineeringBay: React.FC<EngineeringBayProps> = ({
 
     // --- UI State Management (move designMode first for hooks) ---
     const [designMode, setDesignMode] = useState<'smartdraw' | 'drafting'>('smartdraw');
+    const draftingSnapshotRef = useRef<(() => Promise<DraftingSaveSnapshot | null>) | null>(null);
+    const projectIdRef = useRef<string | null>(project?.id ?? null);
+    useEffect(() => {
+        projectIdRef.current = project?.id ?? null;
+    }, [project?.id]);
+    useEffect(() => {
+        if (designMode !== 'drafting') {
+            draftingSnapshotRef.current = null;
+        }
+    }, [designMode]);
+    const handleRegisterDraftingSnapshot = useCallback((
+        provider: (() => Promise<DraftingSaveSnapshot | null>) | null,
+    ) => {
+        draftingSnapshotRef.current = provider;
+    }, []);
 
     // Constitutional mode switching (must be called at top level before any returns)
     const { switchMode, isSwitching } = useModeSwitch({
@@ -151,7 +177,6 @@ export const EngineeringBay: React.FC<EngineeringBayProps> = ({
     });
 
     // --- Rest of UI State ---
-    const [isPro3D, setIsPro3D] = useState<boolean>(true);
     const [selectedPreset, setSelectedPreset] = useState<string | null>(activeTemplateId);
     useEffect(() => setSelectedPreset(activeTemplateId), [activeTemplateId]);
     const [showPresetSelector, setShowPresetSelector] = useState(false);
@@ -192,7 +217,7 @@ export const EngineeringBay: React.FC<EngineeringBayProps> = ({
         }
 
         const physics = representativeProfile?.physics;
-        const authority = assessPhysicsAuthority(
+        const baseAuthority = assessPhysicsAuthority(
             engineeringBayAssumptionInputs({
                 activeSystemPackId,
                 hasProfilePhysics: Boolean(physics?.ix),
@@ -201,42 +226,60 @@ export const EngineeringBay: React.FC<EngineeringBayProps> = ({
         );
 
         if (!physics) {
-            return { structResult: null, uw: null, physics: null, authority };
+            return { structResult: null, uw: null, physics: null, authority: baseAuthority, depth: null };
         }
 
-        // 1. Structural estimate (Wind Load) — hardcoded defaults are not approved authority
+        // W1-D: require finite positive project dimensions — no silent 1000/2000 fallbacks.
+        const widthMm = Number(project?.overallWidth);
+        const heightMm = Number(project?.overallHeight);
+        if (!Number.isFinite(widthMm) || widthMm <= 0 || !Number.isFinite(heightMm) || heightMm <= 0) {
+            return { structResult: null, uw: null, physics, authority: baseAuthority, depth: null };
+        }
+
+        // 1. Structural estimate (Wind Load) — loads are still assumptions until approved
         const windParams = {
             windPressure: 1200, // Pa (assumption — not project-approved)
-            mullionSpacing: project?.overallWidth ? project.overallWidth / 2 : 1000,
-            mullionHeight: project?.overallHeight || 2000,
+            mullionSpacing: widthMm / 2,
+            mullionHeight: heightMm,
             maxDeflectionRatio: 200, // L/200 (assumption)
             elasticModulus: 70000, // Aluminum (assumption)
         };
 
         const structResult = StructuralValidator.validateProfile(physics.ix, windParams);
 
-        // 2. Thermal estimate (Uw) — areas/Ug/Psi are assumptions until approved inputs exist
-        const thermalParams = {
-            Ag: 2.5,
-            Af: 0.8,
-            Ug: 1.1,
-            Uf: physics.uf || 2.4,
-            Lg: 6.0,
-            Psi: 0.04,
-        };
-        const uw = ThermalEngine.calculateUw(thermalParams);
+        // 2. W4-A thermal + plausibility + acoustic (evidence-backed gates)
+        const faceWidthMm =
+            typeof physics.faceWidth === 'number' && Number.isFinite(physics.faceWidth) && physics.faceWidth > 0
+                ? physics.faceWidth
+                : 50;
+        const uf =
+            typeof physics.uf === 'number' && Number.isFinite(physics.uf) && physics.uf > 0
+                ? physics.uf
+                : 2.4;
+        const depth = buildEngineeringDepthReport({
+            widthMm,
+            heightMm,
+            frameFaceWidthMm: faceWidthMm,
+            activeSystemPackId,
+            hasProfilePhysics: true,
+            profileUf: uf,
+            // No assumed acoustic fixture — unavailable until supplier test evidence
+            approvedAcoustic: null,
+        });
+        const authority = assessPhysicsAuthority(
+            engineeringBayAssumptionInputs({
+                activeSystemPackId,
+                hasProfilePhysics: true,
+            }),
+            { isSafe: structResult.isSafe },
+        );
 
         return {
             structResult,
-            uw,
+            uw: depth.thermal.uw,
             physics,
-            authority: assessPhysicsAuthority(
-                engineeringBayAssumptionInputs({
-                    activeSystemPackId,
-                    hasProfilePhysics: true,
-                }),
-                { isSafe: structResult.isSafe }
-            ),
+            authority,
+            depth,
         };
     }, [activeSystemPackId, project, systemPacks]);
 
@@ -260,8 +303,12 @@ export const EngineeringBay: React.FC<EngineeringBayProps> = ({
             draftingOutput.template
         );
 
-        // Update grid and system pack via actions
-        actions.updateFromDrafting(windowGrid, draftingOutput.suggestedSystemPack || undefined);
+        // Update grid, system pack, and template identity via actions
+        actions.updateFromDrafting(
+            windowGrid,
+            draftingOutput.suggestedSystemPack || null,
+            draftingOutput.template?.id ?? null,
+        );
 
         // Switch back to smartdraw mode
         setDesignMode('smartdraw');
@@ -337,41 +384,85 @@ export const EngineeringBay: React.FC<EngineeringBayProps> = ({
         actions.requestLayoutSuggestion();
     }, [actions]);
 
+    const resolvePoseTarget = useCallback((target: SaveThenNavigateTarget): string | null => {
+        if (!project || !relatedPositions?.length) return null;
+        const idx = relatedPositions.findIndex((u) => u.id === project.id);
+        if (target.kind === 'pose') return target.poseId;
+        if (target.kind === 'next') {
+            return idx >= 0 ? relatedPositions[idx + 1]?.id ?? null : null;
+        }
+        if (target.kind === 'prev') {
+            return idx > 0 ? relatedPositions[idx - 1]?.id ?? null : null;
+        }
+        return null;
+    }, [project, relatedPositions]);
+
+    const persistCurrentDesign = useCallback(async () => {
+        return persistDraftAwareDesign({
+            designMode,
+            expectedPoseId: projectIdRef.current,
+            getCurrentPoseId: () => projectIdRef.current,
+            getSnapshot: draftingSnapshotRef.current,
+            persistDraftAsync: actions.persistDraftAsync,
+            validateAsync: actions.validateAsync,
+        });
+    }, [actions, designMode]);
+
+    useEffect(() => {
+        onRegisterPersist?.(persistCurrentDesign);
+    }, [onRegisterPersist, persistCurrentDesign]);
+
+    const persistThenGo = useCallback(async (target: SaveThenNavigateTarget) => {
+        if (!onSelectPosition && target.kind !== 'add') return false;
+        const ok = await saveThenNavigate(target, {
+            save: persistCurrentDesign,
+            resolveTarget: resolvePoseTarget,
+            navigate: (poseId) => { onSelectPosition?.(poseId); },
+            addPose: onAddNewPose ? () => Promise.resolve(onAddNewPose()) : undefined,
+        });
+        if (!ok) {
+            toast.error(t('engineering_bay.save_before_nav_failed', 'Save failed — stayed on current position.'));
+        }
+        return ok;
+    }, [persistCurrentDesign, onSelectPosition, onAddNewPose, resolvePoseTarget, t]);
+
     const handleSaveAndNext = useCallback(() => {
-        const ok = actions.validate();
-        if (!ok) return;
-
-        // If a dedicated add‑pose handler is provided (measuring tab workflow), use it.
-        if (onAddNewPose) {
-            void Promise.resolve(onAddNewPose());
-            return;
-        }
-
-        if (!project || !relatedPositions || !onSelectPosition) return;
-
-        const currentIndex = relatedPositions.findIndex((u) => u.id === project.id);
-        if (currentIndex === -1) return;
-        const next = relatedPositions[currentIndex + 1];
-        if (next) {
-            onSelectPosition(next.id);
-        }
-    }, [actions, onAddNewPose, project, relatedPositions, onSelectPosition]);
+        void (async () => {
+            if (onAddNewPose) {
+                const ok = await persistThenGo({ kind: 'add' });
+                if (ok) toast.success(t('engineering_bay.save_and_next', 'Save & Next Pose'));
+                return;
+            }
+            const ok = await persistThenGo({ kind: 'next' });
+            if (ok) toast.success(t('engineering_bay.save_and_next', 'Save & Next Pose'));
+        })();
+    }, [onAddNewPose, persistThenGo, t]);
 
     /** Stable callback for Drafting Workbench "Save & Move to Next" (context menu / quick entry). */
     const handleMoveToNextForDrafting = useCallback(() => {
-        if (onAddNewPose) {
-            void onAddNewPose();
-            toast.success(t('engineering_bay.save_and_next', 'Save & Next Pose'));
-            return;
-        }
-        if (!project || !relatedPositions?.length || !onSelectPosition) return;
-        const idx = relatedPositions.findIndex((u) => u.id === project.id);
-        const next = idx >= 0 ? relatedPositions[idx + 1] : null;
-        if (next) {
-            onSelectPosition(next.id);
-            toast.success(t('engineering_bay.save_and_next', 'Save & Next Pose'));
-        }
-    }, [onAddNewPose, project, relatedPositions, onSelectPosition, t]);
+        void (async () => {
+            if (onAddNewPose) {
+                const ok = await persistThenGo({ kind: 'add' });
+                if (ok) toast.success(t('engineering_bay.save_and_next', 'Save & Next Pose'));
+                return;
+            }
+            const ok = await persistThenGo({ kind: 'next' });
+            if (ok) toast.success(t('engineering_bay.save_and_next', 'Save & Next Pose'));
+        })();
+    }, [onAddNewPose, persistThenGo, t]);
+
+    const handleSelectPositionGuarded = useCallback((poseId: string) => {
+        if (project?.id === poseId) return;
+        void persistThenGo({ kind: 'pose', poseId });
+    }, [persistThenGo, project?.id]);
+
+    const poseNavIndex = useMemo(() => {
+        if (!project || !relatedPositions?.length) return { index: -1, total: 0 };
+        return {
+            index: relatedPositions.findIndex((u) => u.id === project.id),
+            total: relatedPositions.length,
+        };
+    }, [project, relatedPositions]);
 
     /** Only expose Move to Next when actionable (add new pose or select next). */
     const moveToNextForDrafting = useMemo(() => {
@@ -393,9 +484,22 @@ export const EngineeringBay: React.FC<EngineeringBayProps> = ({
             const isCtrl = e.ctrlKey || e.metaKey;
             const isAlt = e.altKey;
 
-            if (isCtrl && e.key === 's') { // Save & Next
+            if (isCtrl && e.key === 's') {
                 e.preventDefault();
-                handleSaveAndNext();
+                // Drafting: persist current draft only (no pose advance).
+                // SmartDraw: keep Save & Next behaviour.
+                if (resolveCtrlSPersistMode(designMode) === 'persist-only') {
+                    void (async () => {
+                        const ok = await persistCurrentDesign();
+                        if (ok) {
+                            toast.success(t('engineering_bay.draft_saved', 'Draft saved'));
+                        } else {
+                            toast.error(t('engineering_bay.save_before_nav_failed', 'Save failed — stayed on current position.'));
+                        }
+                    })();
+                } else {
+                    handleSaveAndNext();
+                }
             } else if (isCtrl && e.key === 'Enter') { // Confirm Design
                 e.preventDefault();
                 actions.validate();
@@ -416,7 +520,7 @@ export const EngineeringBay: React.FC<EngineeringBayProps> = ({
 
         window.addEventListener('keydown', handleKeyDown);
         return () => window.removeEventListener('keydown', handleKeyDown);
-    }, [handleSaveAndNext, actions, handleSuggestLayout]);
+    }, [handleSaveAndNext, actions, handleSuggestLayout, designMode, persistCurrentDesign, t]);
 
 
     // --- Render Logic ---
@@ -466,12 +570,25 @@ export const EngineeringBay: React.FC<EngineeringBayProps> = ({
                   <DraftingWorkbench
                       onDesignValidated={handleDraftingValidated}
                       onExit={() => {
+                          draftingSnapshotRef.current = null;
                           setDesignMode('smartdraw');
                           void switchMode('smartdraw');
                       }}
                       project={project}
+                      profiles={profiles}
+                      onSystemPackChange={handleSystemPackSelect}
+                      onOptimizeRequest={(windowUnit) => {
+                          if (windowUnit.grid) {
+                              actions.updateFromDrafting(
+                                  windowUnit.grid,
+                                  windowUnit.systemPackId,
+                                  windowUnit.presetId ?? null,
+                              );
+                          }
+                      }}
                       onMoveToNext={moveToNextForDrafting}
                       onOpenPoseQuickEdit={project ? () => setShowQuickEditModal(true) : undefined}
+                      onRegisterSnapshot={handleRegisterDraftingSnapshot}
                   />
                 </React.Suspense>
                 {project && (
@@ -479,6 +596,9 @@ export const EngineeringBay: React.FC<EngineeringBayProps> = ({
                         pose={project}
                         open={showQuickEditModal}
                         onOpenChange={setShowQuickEditModal}
+                        onSaved={(saved) => {
+                          useWorkflowStore.getState().alignShellProject(saved);
+                        }}
                     />
                 )}
             </div>
@@ -519,7 +639,7 @@ export const EngineeringBay: React.FC<EngineeringBayProps> = ({
                                         {relatedPositions.map((pos) => (
                                             <DropdownMenuItem
                                                 key={pos.id}
-                                                onClick={() => onSelectPosition?.(pos.id)}
+                                                onClick={() => handleSelectPositionGuarded(pos.id)}
                                                 className="focus:bg-card cursor-pointer"
                                             >
                                                 <div className="flex justify-between w-full">
@@ -530,6 +650,15 @@ export const EngineeringBay: React.FC<EngineeringBayProps> = ({
                                         ))}
                                     </DropdownMenuContent>
                                 </DropdownMenu>
+                            )}
+                            {relatedPositions && relatedPositions.length > 1 && onSelectPosition && (
+                                <PositionSwipeControls
+                                    canPrev={poseNavIndex.index > 0}
+                                    canNext={poseNavIndex.index >= 0 && poseNavIndex.index < poseNavIndex.total - 1}
+                                    label={poseNavIndex.index >= 0 ? `${poseNavIndex.index + 1} / ${poseNavIndex.total}` : undefined}
+                                    onPrev={() => { void persistThenGo({ kind: 'prev' }); }}
+                                    onNext={() => { void persistThenGo({ kind: 'next' }); }}
+                                />
                             )}
                             <Button
                                 variant="ghost"
@@ -624,36 +753,6 @@ export const EngineeringBay: React.FC<EngineeringBayProps> = ({
                     </div>
                 </CardHeader>
                 <CardContent>
-                    {/* 3D Mode Toggle */}
-                    <div className="flex items-center justify-between mb-4 gap-2">
-                        <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                            <Cpu className="h-4 w-4 text-orange-400" />
-                            <span>{t('engineering_bay.3d_engine_mode', '3D Engine Mode')}</span>
-                        </div>
-                        <div className="inline-flex rounded-md border border-border bg-background/60 p-1 text-xs">
-                            <button
-                                type="button"
-                                onClick={() => setIsPro3D(false)}
-                                className={`px-2 py-1 rounded-sm transition-colors ${!isPro3D
-                                    ? 'bg-muted text-foreground'
-                                    : 'text-muted-foreground hover:text-foreground'
-                                    }`}
-                            >
-                                {t('engineering_bay.standard_3d', 'Standard 3D')}
-                            </button>
-                            <button
-                                type="button"
-                                onClick={() => setIsPro3D(true)}
-                                className={`px-2 py-1 rounded-sm transition-colors ${isPro3D
-                                    ? 'bg-orange-500 text-white'
-                                    : 'text-muted-foreground hover:text-foreground'
-                                    }`}
-                            >
-                                {t('engineering_bay.pro_3d', 'Pro 3D')}
-                            </button>
-                        </div>
-                    </div>
-
                     <Alert className="bg-blue-900/30 border-blue-500/50 mb-6">
                         <AlertCircle className="h-4 w-4" />
                         <AlertDescription className="text-sm">
@@ -994,7 +1093,6 @@ export const EngineeringBay: React.FC<EngineeringBayProps> = ({
                                                         showControls={true}
                                                         presentationMode={false}
                                                         showErrorDetection={true}
-                                                        mode={isPro3D ? 'pro' : 'standard'}
                                                     />
                                                 </React.Suspense>
                                             )
@@ -1082,8 +1180,8 @@ export const EngineeringBay: React.FC<EngineeringBayProps> = ({
                                             </div>
                                         </div>
 
-                                        {/* 2. Thermal Physics */}
-                                        <div className="space-y-3 bg-background/40 p-3 rounded-lg border border-border">
+                                        {/* 2. Thermal Physics (W4-A G8 summary) */}
+                                        <div className="space-y-3 bg-background/40 p-3 rounded-lg border border-border" data-testid="thermal-summary">
                                             <div className="flex justify-between items-center text-sm">
                                                 <div className="flex items-center gap-2">
                                                     <Box className="h-4 w-4 text-info" />
@@ -1102,17 +1200,49 @@ export const EngineeringBay: React.FC<EngineeringBayProps> = ({
                                             <div className="grid grid-cols-3 gap-2">
                                                 <div className="bg-background/80 p-1.5 rounded border border-border text-center">
                                                     <span className="text-[9px] text-muted-foreground block">Uf (Frame)</span>
-                                                    <span className="text-[11px] text-foreground font-mono">{physicsResults?.physics?.uf || '---'}</span>
+                                                    <span className="text-[11px] text-foreground font-mono">
+                                                        {physicsResults?.depth?.thermal.params?.Uf ?? physicsResults?.physics?.uf ?? '---'}
+                                                    </span>
                                                 </div>
                                                 <div className="bg-background/80 p-1.5 rounded border border-border text-center">
-                                                    <span className="text-[9px] text-muted-foreground block">Ug (Glass, assumed)</span>
-                                                    <span className="text-[11px] text-foreground font-mono">1.10</span>
+                                                    <span className="text-[9px] text-muted-foreground block">
+                                                        Ug (Glass, {physicsResults?.depth?.thermal.ugSource ?? 'assumed'})
+                                                    </span>
+                                                    <span className="text-[11px] text-foreground font-mono">
+                                                        {physicsResults?.depth?.thermal.params?.Ug?.toFixed(2) ?? '1.10'}
+                                                    </span>
                                                 </div>
                                                 <div className="bg-background/80 p-1.5 rounded border border-border text-center">
-                                                    <span className="text-[9px] text-muted-foreground block">Ψ (Edge, assumed)</span>
-                                                    <span className="text-[11px] text-foreground font-mono">0.04</span>
+                                                    <span className="text-[9px] text-muted-foreground block">
+                                                        Ψ (Edge, {physicsResults?.depth?.thermal.psiSource ?? 'assumed'})
+                                                    </span>
+                                                    <span className="text-[11px] text-foreground font-mono">
+                                                        {physicsResults?.depth?.thermal.params?.Psi?.toFixed(2) ?? '0.04'}
+                                                    </span>
                                                 </div>
                                             </div>
+                                            <div className="text-[10px] text-muted-foreground" data-testid="acoustic-summary">
+                                                Acoustic Rw:{' '}
+                                                {physicsResults?.depth?.acoustic.status === 'evidence_backed'
+                                                    ? `${physicsResults.depth.acoustic.rwDb} dB`
+                                                    : 'unavailable (no dated fixture)'}
+                                            </div>
+                                            {(physicsResults?.depth?.plausibility?.length ?? 0) > 0 && (
+                                                <ul className="text-[10px] space-y-0.5" data-testid="plausibility-findings">
+                                                    {physicsResults?.depth?.plausibility.map((f) => (
+                                                        <li
+                                                            key={f.code}
+                                                            className={
+                                                                f.severity === 'error'
+                                                                    ? 'text-destructive'
+                                                                    : 'text-amber-600'
+                                                            }
+                                                        >
+                                                            [{f.severity}] {f.message}
+                                                        </li>
+                                                    ))}
+                                                </ul>
+                                            )}
                                         </div>
 
                                         {/* 3. Cross Sections */}

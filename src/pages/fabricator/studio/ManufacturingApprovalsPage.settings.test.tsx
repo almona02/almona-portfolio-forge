@@ -34,8 +34,8 @@ vi.mock('@/hooks/fabricator/useEngineeringSystemPacks', () => ({
     {
       meta: { id: 'my-pack', name: 'My Pack' },
       profiles: [
-        { id: 'MY-FRAME', type: 'frame', barLength: 6000, specifications: { profileRole: 'frame' } },
-        { id: 'MY-SASH', type: 'sash', barLength: 6000, specifications: { profileRole: 'sash' } },
+        { id: 'MY-FRAME', type: 'frame', barLength: 6000, cuttingAllowance: 3, specifications: { profileRole: 'frame' } },
+        { id: 'MY-SASH', type: 'sash', barLength: 6000, cuttingAllowance: 3, specifications: { profileRole: 'sash' } },
       ],
     },
   ],
@@ -121,10 +121,11 @@ describe('ManufacturingApprovalsPage approval settings', () => {
     const call = mocks.rpc.mock.calls.find((c) => c[0] === 'admin_approve_fabricator_manufacturing_approval')!;
     const payload = call[1].p_authority_payload as {
       manufacturingSettings: { sawKerfMm: number; trimCutMm: number };
-      profiles: Array<{ stockLengthMm: number }>;
+      profiles: Array<{ stockLengthMm: number; occurrenceAllowanceMm: number }>;
     };
     expect(payload.manufacturingSettings).toEqual({ sawKerfMm: 3.2, trimCutMm: 12 });
     for (const p of payload.profiles) expect(p.stockLengthMm).toBe(6500);
+    for (const p of payload.profiles) expect(p.occurrenceAllowanceMm).toBe(3);
     await waitFor(() => expect(screen.getByTestId('approvals-status')).toHaveTextContent(/kerf 3.2 mm · trim 12 mm · stock 6500 mm/));
   });
 });

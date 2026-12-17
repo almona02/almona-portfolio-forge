@@ -33,17 +33,18 @@ INSERT INTO convert_opt_evidence(payload, cut_count) VALUES (
     'kerfMm', 4,
     'trimMm', 0,
     -- Client requiredCuts are ignored on record_*; cutIds must match derive (componentId:index).
+    -- Placement lengths are physical (raw 1200/1400 + authority occurrenceAllowanceMm 3).
     'requiredCuts', jsonb_build_array(
-      jsonb_build_object('cutId', 'c1:0', 'profileId', 'PS-FRAME', 'length', 1200, 'angle', 45),
-      jsonb_build_object('cutId', 'c1:1', 'profileId', 'PS-FRAME', 'length', 1400, 'angle', 45)
+      jsonb_build_object('cutId', 'c1:0', 'profileId', 'PS-FRAME', 'length', 1203, 'angle', 45),
+      jsonb_build_object('cutId', 'c1:1', 'profileId', 'PS-FRAME', 'length', 1403, 'angle', 45)
     ),
     'cuttingPlan', jsonb_build_array(
       jsonb_build_object(
         'stockLength', 6000,
         'profile', jsonb_build_object('id', 'PS-FRAME'),
         'cuts', jsonb_build_array(
-          jsonb_build_object('cutId', 'c1:0', 'length', 1200, 'angle', 45),
-          jsonb_build_object('cutId', 'c1:1', 'length', 1400, 'angle', 45)
+          jsonb_build_object('cutId', 'c1:0', 'length', 1203, 'angle', 45),
+          jsonb_build_object('cutId', 'c1:1', 'length', 1403, 'angle', 45)
         )
       )
     )
@@ -126,10 +127,10 @@ SELECT
       'approvalId', 'b2000000-0000-4000-8000-000000000067'
     ),
     'profiles', jsonb_build_array(
-      jsonb_build_object('role', 'frame', 'profileId', 'PS-FRAME', 'stockLengthMm', 6000, 'evidenceStatus', 'approved', 'approvalId', 'b2000000-0000-4000-8000-000000000010'),
+      jsonb_build_object('role', 'frame', 'profileId', 'PS-FRAME', 'stockLengthMm', 6000, 'occurrenceAllowanceMm', 3, 'evidenceStatus', 'approved', 'approvalId', 'b2000000-0000-4000-8000-000000000010'),
       -- Permitted short bar: raw 1200+1400 fits; with kerf 4×2 overrun (integration path).
-      jsonb_build_object('role', 'frame-short', 'profileId', 'PS-FRAME', 'stockLengthMm', 2600, 'evidenceStatus', 'approved', 'approvalId', 'b2000000-0000-4000-8000-000000000012'),
-      jsonb_build_object('role', 'sash', 'profileId', 'PS-SASH', 'stockLengthMm', 6000, 'evidenceStatus', 'approved', 'approvalId', 'b2000000-0000-4000-8000-000000000011')
+      jsonb_build_object('role', 'frame-short', 'profileId', 'PS-FRAME', 'stockLengthMm', 2600, 'occurrenceAllowanceMm', 3, 'evidenceStatus', 'approved', 'approvalId', 'b2000000-0000-4000-8000-000000000012'),
+      jsonb_build_object('role', 'sash', 'profileId', 'PS-SASH', 'stockLengthMm', 6000, 'occurrenceAllowanceMm', 2, 'evidenceStatus', 'approved', 'approvalId', 'b2000000-0000-4000-8000-000000000011')
     ),
     'cuttingRules', jsonb_build_array(
       jsonb_build_object(
@@ -142,7 +143,13 @@ SELECT
       )
     ),
     'toleranceRule', jsonb_build_object('evidenceStatus', 'approved', 'approvalId', 'b2000000-0000-4000-8000-000000000030'),
-    'manufacturingSettings', jsonb_build_object('sawKerfMm', 4, 'trimCutMm', 0)
+    'manufacturingSettings', jsonb_build_object('sawKerfMm', 4, 'trimCutMm', 0),
+    'ledgerTransform', jsonb_build_object(
+      'borderPolicy', 'excluded',
+      'calibrationPolicy', 'excluded',
+      'missingAngleDefaultDeg', 90,
+      'miterPolicy', 'profile_spec_45'
+    )
   ),
   '13000000-0000-0000-0000-000000000099'
 WHERE NOT EXISTS (SELECT 1 FROM convert_auth_rev);
@@ -150,8 +157,36 @@ WHERE NOT EXISTS (SELECT 1 FROM convert_auth_rev);
 INSERT INTO convert_auth_rev(system_pack_revision)
 SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM convert_auth_rev);
 
--- Ensure active caluminium-ps authority permits the short bar used by kerf-overrun record tests.
+-- Ensure active caluminium-ps authority is P1-shaped (occurrenceAllowance + ledgerTransform)
+-- and permits the short bar used by kerf-overrun record tests.
 -- Transaction-local; rolled back with the suite. Does not mutate production outside this test txn.
+UPDATE public.fabricator_manufacturing_authority_revisions a
+SET authority_payload = jsonb_set(
+  jsonb_set(
+    a.authority_payload,
+    '{ledgerTransform}',
+    jsonb_build_object(
+      'borderPolicy', 'excluded',
+      'calibrationPolicy', 'excluded',
+      'missingAngleDefaultDeg', 90,
+      'miterPolicy', 'profile_spec_45'
+    ),
+    true
+  ),
+  '{profiles}',
+  COALESCE((
+    SELECT jsonb_agg(
+      CASE
+        WHEN p ? 'occurrenceAllowanceMm' THEN p
+        ELSE p || jsonb_build_object('occurrenceAllowanceMm', 3)
+      END
+    )
+    FROM jsonb_array_elements(a.authority_payload->'profiles') AS p
+  ), '[]'::jsonb)
+)
+WHERE a.system_pack_id = 'caluminium-ps'
+  AND a.revoked_at IS NULL;
+
 UPDATE public.fabricator_manufacturing_authority_revisions a
 SET authority_payload = jsonb_set(
   a.authority_payload,
@@ -161,6 +196,7 @@ SET authority_payload = jsonb_set(
       'role', 'frame-short',
       'profileId', 'PS-FRAME',
       'stockLengthMm', 2600,
+      'occurrenceAllowanceMm', 3,
       'evidenceStatus', 'approved',
       'approvalId', 'b2000000-0000-4000-8000-000000000012'
     )
@@ -278,10 +314,10 @@ SELECT lives_ok(
 INSERT INTO convert_order_test_output(result)
 SELECT throws_ok(
   $fmt$SELECT * FROM public.validate_optimization_evidence_payload(
-    '{"schema":"almona.optimization-result","schemaVersion":2,"kerfMm":4,"trimMm":0,"requiredCuts":[{"cutId":"c1:0","profileId":"PS-FRAME","length":1200,"angle":45},{"cutId":"c1:1","profileId":"PS-FRAME","length":1400,"angle":45}],"cuttingPlan":[{"stockLength":2600,"profile":{"id":"PS-FRAME"},"cuts":[{"cutId":"c1:0","length":1200,"angle":45},{"cutId":"c1:1","length":1400,"angle":45}]}]}'::jsonb,
+    '{"schema":"almona.optimization-result","schemaVersion":2,"kerfMm":4,"trimMm":0,"requiredCuts":[{"cutId":"c1:0","profileId":"PS-FRAME","length":1203,"angle":45},{"cutId":"c1:1","profileId":"PS-FRAME","length":1403,"angle":45}],"cuttingPlan":[{"stockLength":2600,"profile":{"id":"PS-FRAME"},"cuts":[{"cutId":"c1:0","length":1203,"angle":45},{"cutId":"c1:1","length":1403,"angle":45}]}]}'::jsonb,
     2
   )$fmt$,
-  'cuttingPlan[0] stock overrun (consumed 2608 mm > stock 2600 mm including kerf/trim)',
+  'cuttingPlan[0] stock overrun (consumed 2614 mm > stock 2600 mm including kerf/trim)',
   'stock overrun rejected when validating evidence'
 );
 
@@ -292,7 +328,7 @@ SELECT throws_ok(
     $fmt$SELECT public.record_fabricator_optimization_evidence(
       '33000000-0000-0000-0000-000000000001',
       %s, %s, 'deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef', %s, %L, 2,
-      '{"schema":"almona.optimization-result","schemaVersion":2,"kerfMm":4,"trimMm":0,"requiredCuts":[{"cutId":"c1:0","profileId":"PS-FRAME","length":1200,"angle":45},{"cutId":"c1:1","profileId":"PS-FRAME","length":1400,"angle":45}],"cuttingPlan":[{"stockLength":2600,"profile":{"id":"PS-FRAME"},"cuts":[{"cutId":"c1:0","length":1200,"angle":45},{"cutId":"c1:1","length":1400,"angle":45}]}]}'::jsonb
+      '{"schema":"almona.optimization-result","schemaVersion":2,"kerfMm":4,"trimMm":0,"requiredCuts":[{"cutId":"c1:0","profileId":"PS-FRAME","length":1203,"angle":45},{"cutId":"c1:1","profileId":"PS-FRAME","length":1403,"angle":45}],"cuttingPlan":[{"stockLength":2600,"profile":{"id":"PS-FRAME"},"cuts":[{"cutId":"c1:0","length":1203,"angle":45},{"cutId":"c1:1","length":1403,"angle":45}]}]}'::jsonb
     )$fmt$,
     (SELECT qc_revision FROM convert_pos_rev LIMIT 1),
     (SELECT qc_revision FROM convert_pos_rev LIMIT 1),
@@ -303,7 +339,7 @@ SELECT throws_ok(
      WHERE a.system_pack_id = 'caluminium-ps' AND a.revoked_at IS NULL
      ORDER BY a.system_pack_revision DESC LIMIT 1)
   ),
-  'cuttingPlan[0] stock overrun (consumed 2608 mm > stock 2600 mm including kerf/trim)',
+  'cuttingPlan[0] stock overrun (consumed 2614 mm > stock 2600 mm including kerf/trim)',
   'stock overrun rejected when recording evidence on permitted short stock'
 );
 

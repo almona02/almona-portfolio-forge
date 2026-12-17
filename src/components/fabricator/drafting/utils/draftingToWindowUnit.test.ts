@@ -1,7 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import type { WindowComponent, WindowGrid, WindowUnit } from '@/types/fabricator';
 import { authoritativeGridToDraftingState } from './authoritativeDraftingHydration';
-import { draftingToWindowUnit, gridLedgerSignature } from './draftingToWindowUnit';
+import {
+  draftingToWindowUnit,
+  gridLedgerSignature,
+  resolvePreviewGlazingThicknessMm,
+  resolvePreviewOverallSize,
+} from './draftingToWindowUnit';
 import type { DraftingStateSnapshot } from './draftingToWindowUnit';
 
 /** Saved CALUMINIUM PS 2-sash sliding pose (FP-Y0RIPV pos 1, R9) as hydrated from positions_v2. */
@@ -191,5 +196,98 @@ describe('draftingToWindowUnit opening-type round-trip', () => {
       }),
     };
     expect(draftingToWindowUnit(drafting)?.type).toBe('casement');
+  });
+});
+
+describe('draftingToWindowUnit hardware / glazing / connectors bridge', () => {
+  it('carries drafting hardware and structural connectors into the preview unit', () => {
+    const drafting: DraftingStateSnapshot = {
+      getGeometry: () => ({ rectangles: [] }),
+      getMaterialAwareWindows: () => [
+        { id: 'frame-hw', width: 1400, height: 1500, systemPackId: 'caluminium-ps' } as never,
+      ],
+      getMaterialWindowGrids: () => ({
+        'frame-hw': {
+          rows: 1,
+          cols: 2,
+          cells: [
+            { id: '0-0', row: 0, col: 0, type: 'sliding' },
+            { id: '0-1', row: 0, col: 1, type: 'sliding' },
+          ],
+        },
+      }),
+      getMaterialWindowGlazing: () => ({
+        'frame-hw': {
+          '0-0': { type: 'double', color: 'bronze' },
+          '0-1': { type: 'double' },
+        },
+      }),
+      getHardware: () => [
+        {
+          id: 'h1',
+          type: 'handle',
+          position: { x: 100, y: 1100 },
+          orientation: 'vertical',
+          specifications: { model: 'H-1100', egyptianStandard: true },
+        },
+      ],
+      getStructuralElements: () => [
+        {
+          id: 'm1',
+          type: 'mullion',
+          material: 'aluminum',
+          position: 700,
+          dimensions: { width: 50, depth: 60, height: 1500 },
+        },
+      ],
+    };
+    const unit = draftingToWindowUnit(drafting);
+    expect(unit).not.toBeNull();
+    expect(unit!.hardware).toEqual([
+      expect.objectContaining({ id: 'h1', type: 'handle', name: 'H-1100' }),
+    ]);
+    // caluminium-ps declares nested max_glazing_thickness_mm (~20.8) — use pack, not 24.
+    expect(unit!.glazing).toMatchObject({
+      type: 'double',
+      thickness: resolvePreviewGlazingThicknessMm('double', 'caluminium-ps'),
+      tinted: true,
+    });
+    expect(unit!.grid?.manualMullions).toEqual([
+      expect.objectContaining({ id: 'm1', type: 'vertical', position: 700, widthMm: 50 }),
+    ]);
+  });
+
+  it('resolvePreviewGlazingThicknessMm prefers pack max over generic 24/36/6', () => {
+    expect(resolvePreviewGlazingThicknessMm('double')).toBe(24);
+    expect(resolvePreviewGlazingThicknessMm('double', 'caluminium-ps')).toBe(21);
+    expect(resolvePreviewGlazingThicknessMm('single', 'caluminium-ps')).toBe(6);
+  });
+
+  it('authority overall size wins over oversized canvas frame for 3D scale', () => {
+    const authority = savedR9(); // 1500×1800
+    const drafting: DraftingStateSnapshot = {
+      getGeometry: () => ({ rectangles: [] }),
+      getMaterialAwareWindows: () => [
+        { id: 'frame-big', width: 5280, height: 3170, systemPackId: 'caluminium-ps' } as never,
+      ],
+      getMaterialWindowGrids: () => ({
+        'frame-big': {
+          rows: 1,
+          cols: 2,
+          cells: [
+            { id: '0-0', row: 0, col: 0, type: 'sliding' },
+            { id: '0-1', row: 0, col: 1, type: 'sliding' },
+          ],
+        },
+      }),
+    };
+    expect(resolvePreviewOverallSize({ width: 5280, height: 3170 }, authority)).toEqual({
+      overallWidth: 1500,
+      overallHeight: 1800,
+      source: 'authority',
+    });
+    const unit = draftingToWindowUnit(drafting, authority);
+    expect(unit!.overallWidth).toBe(1500);
+    expect(unit!.overallHeight).toBe(1800);
   });
 });

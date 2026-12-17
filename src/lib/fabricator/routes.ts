@@ -69,8 +69,8 @@ export const fabricatorRoutes = {
   studioDataIntegrations: () => `${STUDIO_BASE}/data/integrations`,
   /** Data: bent profile designer */
   studioDataBentProfiles: () => `${STUDIO_BASE}/data/bent-profiles`,
-  /** Fabricator wizard (standalone) */
-  fabricatorWizard: () => '/fabricator/wizard',
+  /** Legacy wizard entry — redirects to Studio new-project (W5-A) */
+  fabricatorWizard: () => '/fabricator/studio/projects?new=true',
   /** Admin: validation dashboard */
   adminValidation: () => '/admin/validation',
   /** New project wizard (legacy entry: redirect target) */

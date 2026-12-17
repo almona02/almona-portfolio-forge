@@ -11,7 +11,7 @@ import { TicketPriority, TicketType } from '@/types/tickets';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { useMutation } from '@tanstack/react-query';
 import React, { Suspense, useCallback, useEffect, useRef, useState } from 'react';
-import { Controller, useForm } from 'react-hook-form';
+import { Controller, useForm, type Resolver } from 'react-hook-form';
 // Removed Select components after converting machine serial to pill selection
 import { Label } from '@/components/ui/label';
 import { useLanguage } from '@/context/LanguageContext';
@@ -136,8 +136,13 @@ export const TicketWizardDialog: React.FC<TicketWizardDialogProps> = ({ open, on
   // Prevent late hydration or initialValues effects from overwriting user selections after first interaction
   const userInteractedRef = useRef(false);
 
-  const form = useForm<UnifiedTicketFormData>({
-    resolver: zodResolver(createTicketZodSchema),
+  const form = useForm<UnifiedTicketFormInput, unknown, UnifiedTicketFormData>({
+    // RHF Resolver generics vs zodResolver inference mismatch (input vs output schema).
+    resolver: zodResolver(createTicketZodSchema) as Resolver<
+      UnifiedTicketFormInput,
+      unknown,
+      UnifiedTicketFormData
+    >,
     defaultValues: {
       // Default to maintenance preventive for requested behavior
       type: 'maintenance',

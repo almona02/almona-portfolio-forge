@@ -8,12 +8,16 @@
  */
 
 /**
- * Accuracy targets
+ * Accuracy targets — configured goals, NOT measured evidence (FP-029 W1-B).
  */
 export const DUAL_OUTPUT_ACCURACY = {
   /**
-   * Target accuracy for fabrication data (99.8%)
-   * Matches existing cutting list accuracy
+   * Configured fabrication target (99.8%). Never present as measured accuracy.
+   */
+  CONFIGURED_TARGET_ACCURACY: 0.998,
+
+  /**
+   * @deprecated Use CONFIGURED_TARGET_ACCURACY — this was never a measurement.
    */
   FABRICATION_ACCURACY: 0.998,
 

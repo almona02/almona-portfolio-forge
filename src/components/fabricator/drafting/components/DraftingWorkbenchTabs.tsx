@@ -158,7 +158,12 @@ export const DraftingWorkbenchTabs: React.FC<DraftingWorkbenchTabsProps> = ({
                 return undefined;
               }
 
-              const grid = convertDraftingToWindowGrid(geometry, template);
+              let grid;
+              try {
+                grid = convertDraftingToWindowGrid(geometry, template);
+              } catch {
+                return undefined;
+              }
               const rects = geometry.rectangles;
               const totalWidth = Math.max(...rects.map(r => r.x + r.width)) - Math.min(...rects.map(r => r.x));
               const totalHeight = Math.max(...rects.map(r => r.y + r.height)) - Math.min(...rects.map(r => r.y));

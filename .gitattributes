@@ -1,0 +1,4 @@
+# Keep the DXF bytes used by the FP-ALU-001 source inventory on every checkout.
+/public/PROFILES/*.dxf text eol=crlf
+/python_backend/tests/*.dxf text eol=crlf
+/python_backend/tests/fixtures/*.dxf text eol=crlf

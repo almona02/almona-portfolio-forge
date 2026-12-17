@@ -1,15 +1,10 @@
 import { ThemeToggle } from '@/components/theme/ThemeToggle';
 /**
- * Master Layout Component - ALMONA Dark Gold Prestige Ultra
- * 
- * Workspace layout for fabrication operations:
- * - 80px Luxury Top Bar (ALMONA branding, project info, actions)
- * - 80px Elite Progress Stepper (5 phases with visual indicators)
- * - 3-Column Main Workspace (280px | flex | 400px)
- * - 40px Prestige Status Bar (Constitutional badge, live metrics)
- * 
- * Constitutional: Deterministic layout, no advisory inference
- * Tier: 3 Protected Determinism
+ * @deprecated FP-029 W5-A — Orphan shell. Not mounted in App.tsx.
+ * Canonical shell is `src/layouts/studio/StudioLayout.tsx` under `/fabricator/studio/*`.
+ * Do not re-wire this layout; remove in a follow-up once callers are confirmed gone.
+ *
+ * Historical: ALMONA Dark Gold Prestige Ultra workspace layout.
  */
 
 import { PrestigeCrownLogo } from '@/components/ui/PrestigeCrownLogo';
@@ -154,7 +149,6 @@ export const MasterLayout: React.FC<MasterLayoutProps> = ({
   const location = useLocation();
   const hideTimeoutRef = useRef<NodeJS.Timeout | null>(null);
   const { state: workspaceState } = useFabricatorWorkspace();
-  const [isPro3D] = useState<boolean>(true);
 
   // Get phases based on unified mode
   const phases = React.useMemo(() => getPhases(), []);
@@ -535,7 +529,6 @@ export const MasterLayout: React.FC<MasterLayoutProps> = ({
                       showControls={false}
                       presentationMode={false}
                       showErrorDetection={false}
-                      mode={isPro3D ? 'pro' : 'standard'}
                     />
                   </React.Suspense>
                 ) : (

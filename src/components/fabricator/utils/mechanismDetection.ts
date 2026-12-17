@@ -9,20 +9,14 @@ import { SYSTEM_PACKS } from '@/data/systemPacks';
 import type { EgyptianPattern } from '@/lib/fabricator/presetUtils';
 import type { GridCell, WindowUnit } from '@/types/fabricator';
 
-export type OpeningMechanism = 'casement' | 'sliding' | 'fixed';
+export type OpeningMechanism = 'casement' | 'sliding' | 'fixed' | 'tilt-turn';
 
 /**
  * Detect opening mechanism with clear priority order:
  * 1. Pattern (most reliable for preset patterns)
- * 2. System Pack (from profile definitions)
- * 3. Cell type (user canvas selection)
- * 4. WindowUnit type (fallback)
- * 
- * @param windowUnit - The window unit
- * @param cell - The grid cell (optional)
- * @param pattern - The Egyptian pattern (optional)
- * @param systemPackId - System pack ID (optional)
- * @returns Detected opening mechanism type
+ * 2. WindowUnit / cell type (explicit operator intent)
+ * 3. System Pack (from profile definitions) — never overrides tilt-turn/door cell intent
+ * 4. Fallback
  */
 export function detectOpeningMechanism(
   windowUnit: WindowUnit,
@@ -33,12 +27,32 @@ export function detectOpeningMechanism(
   // Priority 1: Pattern (most reliable for preset patterns)
   if (pattern?.openingMechanism?.type) {
     const patternType = pattern.openingMechanism.type;
-    if (patternType === 'sliding' || patternType === 'casement' || patternType === 'fixed') {
+    if (patternType === 'sliding' || patternType === 'casement' || patternType === 'fixed' || patternType === 'tilt-turn') {
       return patternType;
     }
   }
+  // EgyptianPattern.type uses underscore form (`tilt_turn`); openingMechanism uses hyphen.
+  if (pattern?.type === 'tilt_turn') {
+    return 'tilt-turn';
+  }
+
+  // Priority 2: Explicit unit / cell intent before pack fallback
+  const windowType = (windowUnit.type || '').toLowerCase();
+  if (windowType.includes('tilt') || windowType.includes('turn')) return 'tilt-turn';
+  if (windowType.includes('sliding')) return 'sliding';
+  if (windowType.includes('casement')) return 'casement';
+  if (windowType.includes('fixed')) return 'fixed';
+
+  if (cell) {
+    if (cell.type === 'sliding') return 'sliding';
+    if (cell.type === 'fixed' || cell.type === 'panel') return 'fixed';
+    if (cell.type === 'sash') {
+      // Bare sash stays casement unless pattern/unit already said tilt-turn above.
+      return 'casement';
+    }
+  }
   
-  // Priority 2: System Pack (from profile definitions)
+  // Priority 3: System Pack (from profile definitions)
   if (systemPackId || windowUnit.systemPackId) {
     const packId = systemPackId || windowUnit.systemPackId;
     const systemPack = SYSTEM_PACKS.find(p => p.meta.id === packId);
@@ -49,25 +63,12 @@ export function detectOpeningMechanism(
       );
       if (frameProfile?.system_type) {
         const systemType = frameProfile.system_type.toLowerCase();
-        if (systemType === 'sliding' || systemType === 'casement') {
-          return systemType;
+        if (systemType === 'sliding' || systemType === 'casement' || systemType.includes('tilt')) {
+          return systemType.includes('tilt') ? 'tilt-turn' : systemType;
         }
       }
     }
   }
-  
-  // Priority 3: Cell type (user canvas selection)
-  if (cell) {
-    if (cell.type === 'sliding') return 'sliding';
-    if (cell.type === 'sash') return 'casement';
-    if (cell.type === 'fixed' || cell.type === 'panel') return 'fixed';
-  }
-  
-  // Priority 4: WindowUnit type (fallback)
-  const windowType = (windowUnit.type || '').toLowerCase();
-  if (windowType.includes('sliding')) return 'sliding';
-  if (windowType.includes('casement')) return 'casement';
-  if (windowType.includes('fixed')) return 'fixed';
   
   // Default: casement (safest assumption for most windows)
   return 'casement';

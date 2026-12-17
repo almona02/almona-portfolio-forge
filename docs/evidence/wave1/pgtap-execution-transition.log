@@ -1,0 +1,16 @@
+FP-029 W1-C pgTAP — fabricator_execution_transition_test.sql
+Staging project: apnmoevmvihfzcnttctx (almona02-staging)
+RanAt: 2026-12-12T21:50:00Z (approx; re-run via Supabase MCP execute_sql)
+Result: 1..9 all ok
+
+ok 1 - transition_execution_stage locks the stage row FOR UPDATE
+ok 2 - cross-owner transition is denied
+ok 3 - owner can transition pending → in_progress
+ok 4 - owner completes stage with consumption
+ok 5 - same idempotency_key returns the same receipt
+ok 6 - idempotent replay does not insert a second consumption row
+ok 7 - consumption failure aborts the RPC
+ok 8 - failed transition rolls back the stage status update
+ok 9 - failed transition leaves no consumption rows
+
+Note: idempotent replay assertion uses an identical payload (payload mismatch remains fail-closed by the RPC).

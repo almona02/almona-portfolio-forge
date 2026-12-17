@@ -11,7 +11,7 @@ const orderItemSchema = z.object({
   quantity: z.number().int().positive(),
   unit_price: z.number().nonnegative(),
   total_price: z.number().nonnegative(),
-  configurations: z.record(z.unknown()).optional().default({}),
+  configurations: z.record(z.string(), z.unknown()).optional().default({}),
 });
 
 export const orderCreateSchema = z.object({
@@ -32,8 +32,8 @@ export const orderCreateSchema = z.object({
   estimated_delivery: z.string().optional().nullable(),
   customer_notes: z.string().optional().nullable(),
   admin_notes: z.string().optional().nullable(),
-  billing_address: z.record(z.unknown()),
-  shipping_address: z.record(z.unknown()),
+  billing_address: z.record(z.string(), z.unknown()),
+  shipping_address: z.record(z.string(), z.unknown()),
   items: z.array(orderItemSchema).min(1),
 });
 

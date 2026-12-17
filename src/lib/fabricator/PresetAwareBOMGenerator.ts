@@ -1,17 +1,18 @@
 import { applyWorkshopBOMRules } from './bom/workshopBOMRules';
 /**
  * PresetAwareBOMGenerator - Complete BOM Generator with Preset Awareness
- * 
- * Generates complete BOM from preset + customizations with 99.8% accuracy:
+ *
+ * Generates complete BOM from preset + customizations:
  * - Profile BOM (from system pack + pattern)
  * - Hardware BOM (from pattern specifications)
  * - Glass BOM (from pattern + user selections)
  * - Accessories BOM (from pattern requirements)
  * - Assembly sequence (from pattern)
  * - Cost calculation (Egyptian market prices)
- * 
- * Leverages existing 99.8% accurate DualOutputGenerator as foundation
- * 
+ *
+ * Accuracy: configured targets stay separate from measured validation evidence
+ * (FP-029 W1-B). Never stamp a hardcoded 0.998 as if it were measured.
+ *
  * @since Phase 2: Preset-Aware BOM System (Weeks 11-14)
  */
 
@@ -25,17 +26,32 @@ import { CostCalculator } from './bom/CostCalculator';
 import { GlassBOMCalculator } from './bom/GlassBOMCalculator';
 import { HardwareBOMCalculator } from './bom/HardwareBOMCalculator';
 import { ProfileBOMCalculator } from './bom/ProfileBOMCalculator';
-import { ledgerCutMultiset, semanticRevisionDigest } from './bom/preserveCutLedger';
 import {
     assessBOMQualification,
     type BOMQualification,
     type BOMQualificationContext,
 } from './bom/bomQualification';
 import {
+    buildBomCacheIdentity,
+    type BomPriceContext,
+} from './bom/bomCacheIdentity';
+import {
     BOM_ACCURACY_TARGETS,
     CHECKSUM_CONSTANTS,
     CONFIDENCE_WEIGHTS,
 } from './bom/bomGeneratorConstants';
+import { sha256HexSync } from './bom/preserveCutLedger';
+
+/** Measured validation evidence — null until a golden fixture supplies it. */
+export type BomValidationEvidence = {
+  /** Configured target from BOM_ACCURACY_TARGETS (not a measurement). */
+  configuredTargetAccuracy: number;
+  /** Measured accuracy from a golden fixture, or null when unmeasured. */
+  measuredAccuracy: number | null;
+  fixtureId?: string | null;
+  fixtureHash?: string | null;
+  measuredAt?: string | null;
+};
 
 export interface CompleteBOM {
   profiles: FabricationData['profiles'];
@@ -59,9 +75,17 @@ export interface CompleteBOM {
     glazingCost: number; // EGP
     accessoriesCost: number; // EGP
     totalCost: number; // EGP
+    currency?: string;
+    priceRevision?: number | null;
+    priceAsOf?: string | null;
   };
-  accuracy: number; // 0.998 (99.8%)
-  confidence: number; // 0.95+ (95%+)
+  /**
+   * @deprecated Prefer `validation.measuredAccuracy`. Kept optional for
+   * callers that still read `.accuracy` — never stamped with the configured target.
+   */
+  accuracy?: number;
+  validation: BomValidationEvidence;
+  confidence: number; // completeness score, not measured accuracy
   qualification?: BOMQualification;
   metadata: {
     generationTimestamp: string;
@@ -90,6 +114,14 @@ export interface CompleteBOM {
     replayVerificationUrl?: string;
     aics001Compliance: 'Section 7.5';
   };
+  /**
+   * FP-STUDIO-002R/003 — When true, Studio engineering binding could not be resolved
+   * to a coherent pack (e.g. missing custom overlay or historical revision).
+   * Do not use this estimate or quotation as verified engineering or manufacturing
+   * output. Non-authoritative estimate generation may still be permitted by existing
+   * quotation workflows; confidence is forced to 0 and manufacturing qualification fails.
+   */
+  studioEngineeringUnresolved?: boolean;
 }
 
 /**
@@ -144,37 +176,31 @@ export class PresetAwareBOMGenerator {
     systemPack: SystemPack,
     useCache: boolean = true,
     qualificationContext: BOMQualificationContext = {},
+    priceContext: BomPriceContext = {},
   ): Promise<CompleteBOM> {
-    // Prepare inputs for replay tracking
+    // FP-STUDIO-002: prefer binding-aware pack (catalog-bound stays catalog) over a live overlay.
+    const { resolvePackForBomEstimate } = await import('@/lib/fabricator/studio/studioEngineeringBinding');
+    const bomPackResolution = resolvePackForBomEstimate(windowUnit, systemPack);
+    const effectivePack = bomPackResolution.pack;
+
+    // Prepare inputs for replay tracking (effective pack, not a silent newer overlay).
     const bomInputs = {
       windowUnit,
       pattern,
-      systemPack,
+      systemPack: effectivePack,
       qualificationContext,
+      priceContext,
+      studioBomUnresolved: bomPackResolution.unresolved,
     };
 
-    // Cache key binds semantic revision (glazing/hardware/leaf ops/rule versions), not counts alone.
-    const cacheKey = JSON.stringify({
-      windowUnitId: windowUnit.id,
-      patternId: pattern.id,
-      systemPackId: systemPack.id,
-      components: windowUnit.components?.length || 0,
-      cutLedger: ledgerCutMultiset(windowUnit.components),
-      identity: qualificationContext.identity,
-      semanticRevision: semanticRevisionDigest({
-        overallWidth: windowUnit.overallWidth,
-        overallHeight: windowUnit.overallHeight,
-        type: windowUnit.type,
-        systemPackId: windowUnit.systemPackId ?? systemPack.id,
-        presetId: windowUnit.presetId ?? pattern.id,
-        grid: windowUnit.grid,
-        glazing: windowUnit.glazing,
-        hardware: windowUnit.hardware,
-        systemProfileSelections: windowUnit.systemProfileSelections ?? null,
-        ruleVersion: qualificationContext.ruleVersion,
-        catalogueVersion: qualificationContext.catalogueVersion,
-      }),
-    });
+    // W1-B: hash ALL BOM-affecting inputs (components, hardware, glazing, price/catalogue).
+    const cacheKey = buildBomCacheIdentity(
+      windowUnit,
+      pattern,
+      effectivePack,
+      qualificationContext,
+      priceContext,
+    );
 
     // Check cache (5 second expiration)
     if (useCache) {
@@ -193,13 +219,15 @@ export class PresetAwareBOMGenerator {
           pattern: pat,
           systemPack: sp,
           qualificationContext: qualification,
+          priceContext: prices,
         } = inputs as {
           windowUnit: WindowUnit;
           pattern: EgyptianPattern;
           systemPack: SystemPack;
           qualificationContext: BOMQualificationContext;
+          priceContext: BomPriceContext;
         };
-        
+
         // Generate all BOM components in parallel for performance
         const [profiles, defaultHardware, glazing] = await Promise.all([
           this.profileCalculator.calculateProfileBOM(wu, pat, sp),
@@ -217,17 +245,18 @@ export class PresetAwareBOMGenerator {
           { profiles, hardware, glazing }
         );
 
-        // Calculate costs
+        // Calculate costs (explicit money rounding + price provenance)
         const cost = this.costCalculator.calculateAccurateCost(
           profiles,
           hardware,
           glazing,
           accessories,
-          wu
+          wu,
+          prices,
         );
 
-        // Calculate checksum for data integrity
-        const bomData = JSON.stringify({ profiles, hardware, glazing, accessories });
+        // Checksum over BOM content including cost (exclude wall-clock timestamp).
+        const bomData = JSON.stringify({ profiles, hardware, glazing, accessories, cost, assemblySequence });
         const checksum = await this.generateSHA256(bomData);
 
         const bom: CompleteBOM = {
@@ -237,7 +266,14 @@ export class PresetAwareBOMGenerator {
           accessories,
           assemblySequence,
           cost,
-          accuracy: BOM_ACCURACY_TARGETS.TARGET_ACCURACY,
+          // Never stamp configured target as measured accuracy (W1-B).
+          validation: {
+            configuredTargetAccuracy: BOM_ACCURACY_TARGETS.TARGET_ACCURACY,
+            measuredAccuracy: null,
+            fixtureId: null,
+            fixtureHash: null,
+            measuredAt: null,
+          },
           confidence: this.calculateConfidence(profiles, hardware, glazing),
           qualification: assessBOMQualification(wu, pat, profiles, qualification),
           metadata: {
@@ -253,8 +289,28 @@ export class PresetAwareBOMGenerator {
     );
 
     // Add replay metadata to BOM result
+    const unresolved = bomPackResolution.unresolved === true;
+    const baseBom = replayResult.result;
     const bomWithReplay: CompleteBOM = {
-      ...replayResult.result,
+      ...baseBom,
+      studioEngineeringUnresolved: unresolved,
+      // Unresolved Studio binding must not present as a current valid estimate for quotation.
+      confidence: unresolved ? 0 : baseBom.confidence,
+      qualification: unresolved
+        ? {
+            status: 'estimate',
+            identity: baseBom.qualification?.identity ?? null,
+            catalogueVersion: baseBom.qualification?.catalogueVersion ?? null,
+            ruleVersion: baseBom.qualification?.ruleVersion ?? null,
+            requiredPieceCount: baseBom.qualification?.requiredPieceCount ?? 0,
+            generatedPieceCount: baseBom.qualification?.generatedPieceCount ?? 0,
+            unplacedPieceCount: baseBom.qualification?.unplacedPieceCount ?? 0,
+            reasons: [
+              ...(baseBom.qualification?.reasons ?? []),
+              'STUDIO_ENGINEERING_UNRESOLVED',
+            ],
+          }
+        : baseBom.qualification,
       replayMetadata: {
         inputHash: replayResult.inputHash,
         truthVersions: replayResult.truthVersions,
@@ -289,30 +345,21 @@ export class PresetAwareBOMGenerator {
     windowUnit: WindowUnit,
     pattern: EgyptianPattern,
     systemPack: SystemPack,
-    useCache: boolean = true
+    useCache: boolean = true,
+    qualificationContext: BOMQualificationContext = {},
+    priceContext: BomPriceContext = {},
   ): Promise<BOMGenerationResult> {
     const startTime = performance.now();
-    
-    // Check cache first — same semantic digest as generateCompleteBOM
-    const cacheKey = JSON.stringify({
-      windowUnitId: windowUnit.id,
-      patternId: pattern.id,
-      systemPackId: systemPack.id,
-      components: windowUnit.components?.length || 0,
-      cutLedger: ledgerCutMultiset(windowUnit.components),
-      semanticRevision: semanticRevisionDigest({
-        overallWidth: windowUnit.overallWidth,
-        overallHeight: windowUnit.overallHeight,
-        type: windowUnit.type,
-        systemPackId: windowUnit.systemPackId ?? systemPack.id,
-        presetId: windowUnit.presetId ?? pattern.id,
-        grid: windowUnit.grid,
-        glazing: windowUnit.glazing,
-        hardware: windowUnit.hardware,
-        systemProfileSelections: windowUnit.systemProfileSelections ?? null,
-      }),
-    });
-    
+
+    // Same canonical identity as generateCompleteBOM (W1-B).
+    const cacheKey = buildBomCacheIdentity(
+      windowUnit,
+      pattern,
+      systemPack,
+      qualificationContext,
+      priceContext,
+    );
+
     const cached = useCache ? this.bomCache.get(cacheKey) : null;
     if (cached && (Date.now() - cached.timestamp) < 5000) {
       const performanceMs = performance.now() - startTime;
@@ -322,9 +369,16 @@ export class PresetAwareBOMGenerator {
         cached: true,
       };
     }
-    
-    // Generate BOM
-    const bom = await this.generateCompleteBOM(windowUnit, pattern, systemPack, useCache);
+
+    // Generate BOM with qualification + price provenance so cache keys align.
+    const bom = await this.generateCompleteBOM(
+      windowUnit,
+      pattern,
+      systemPack,
+      useCache,
+      qualificationContext,
+      priceContext,
+    );
     const performanceMs = performance.now() - startTime;
     
     // Log performance if exceeds target (only in dev)
@@ -355,7 +409,9 @@ export class PresetAwareBOMGenerator {
       const hashArray = Array.from(new Uint8Array(hashBuffer));
       return hashArray.map(b => b.toString(16).padStart(2, '0')).join('');
     }
-    return btoa(data).substring(0, CHECKSUM_CONSTANTS.FALLBACK_CHECKSUM_LENGTH);
+    // Deterministic sync SHA-256 — never use base64 prefix as a "hash".
+    void CHECKSUM_CONSTANTS;
+    return sha256HexSync(data);
   }
 
   /**

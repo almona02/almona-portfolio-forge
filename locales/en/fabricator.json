@@ -1465,5 +1465,15 @@
     "low_stock": "Low Stock",
     "out_of_stock": "Out of Stock",
     "total_value": "Total Value"
+  },
+  "kiosk": {
+    "operator": {
+      "scan_success": "Scan successful",
+      "scan_error": "Scan error",
+      "last_piece": "Last Piece",
+      "offline_banner": "Offline — scans queue locally until reconnect",
+      "passport_link": "Machine passport",
+      "frame_right": "Frame Right"
+    }
   }
 }

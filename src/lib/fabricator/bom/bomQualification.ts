@@ -121,8 +121,13 @@ export function assessBOMQualification(
 }
 
 export function isQualifiedBOM(
-  bom: { qualification?: BOMQualification } | null,
+  bom: {
+    qualification?: BOMQualification;
+    /** FP-STUDIO-002R — unresolved Studio engineering must never pass as manufacturing-qualified. */
+    studioEngineeringUnresolved?: boolean;
+  } | null,
 ): boolean {
+  if (bom?.studioEngineeringUnresolved === true) return false;
   return bom?.qualification?.status === 'qualified'
     && Boolean(bom.qualification.identity?.ownerUserId)
     && Boolean(bom.qualification.catalogueVersion)

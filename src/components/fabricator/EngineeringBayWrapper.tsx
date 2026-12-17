@@ -1,4 +1,4 @@
-﻿import { publishActiveProject } from '@/lib/fabricator/activeProjectBridge';
+import { publishActiveProject } from '@/lib/fabricator/activeProjectBridge';
 /**
  * EngineeringBayWrapper - Connects EngineeringBay to FabricatorWorkspaceContext
  * 
@@ -14,6 +14,7 @@ import { useProjectPositions, useUpsertPose } from '@/hooks/useFabricatorQueries
 import { catalogProfilesOrEmpty } from '@/lib/fabricator/catalog/CatalogResolver';
 import type { DesignCompletionPayload } from '@/lib/fabricator/engineering/designCompletion';
 import { fabricatorRoutes } from '@/lib/fabricator/routes';
+import { saveThenNavigate } from '@/lib/fabricator/saveThenNavigate';
 import { FeatureFlags } from '@/lib/featureFlags';
 import { isFabricatorUuid, persistenceErrorMessage } from '@/lib/supabase/fabricatorClientV2';
 import { useJobsStore } from '@/store/jobsStore';
@@ -37,12 +38,13 @@ export const EngineeringBayWrapper: React.FC<EngineeringBayWrapperProps> = () =>
   const navigate = useNavigate();
   const upsertPose = useUpsertPose();
   const savingDesign = useRef(false);
+  const persistDesignRef = useRef<() => Promise<boolean>>(async () => true);
   // Owner/project/position routes are authoritative by contract. The rollout
   // flag applies only to legacy routes that do not carry the full identity.
   const useV2 = Boolean(projectId && poseId) || FeatureFlags.FABRICATOR_READ_V2;
   const { state, dispatch } = useFabricatorWorkspace();
   const { jobs, setSelectedJob } = useJobsStore();
-  const { currentProject: authoritativeProject, setCurrentProject, setDesignData, completeStep } = useWorkflowStore();
+  const { currentProject: authoritativeProject, setCurrentProject, setDesignData, completeStep, workflowIdentity } = useWorkflowStore();
   const effectivePoseId = useV2 ? poseId : (poseId ?? projectId);
 
   // Pose-centric: when v2 and route has poseId, load from usePose(poseId); else jobs + context
@@ -97,7 +99,16 @@ export const EngineeringBayWrapper: React.FC<EngineeringBayWrapperProps> = () =>
   }, [currentProject, allSiblingPositions]);
 
   const handleDesignComplete = async (payload: DesignCompletionPayload) => {
-    if (!currentProject || savingDesign.current) return;
+    // Fail closed for awaiters (validateAsync / saveThenNavigate): never resolve as
+    // success when persistence did not complete.
+    if (!currentProject) {
+      const message = 'Cannot save design: project data is missing.';
+      toast.error(message);
+      throw new Error(message);
+    }
+    if (savingDesign.current) {
+      throw new Error('Cannot save design: a save is already in progress.');
+    }
 
     const updatedProject: WindowUnit = {
       ...currentProject,
@@ -113,21 +124,34 @@ export const EngineeringBayWrapper: React.FC<EngineeringBayWrapperProps> = () =>
     setCurrentProject(updatedProject);
     setDesignData(updatedProject);
     if (useV2) {
+      if (!workflowIdentity) {
+        const message = 'Cannot save design: authoritative position identity is unavailable.';
+        toast.error(message);
+        throw new Error(message);
+      }
       savingDesign.current = true;
       try {
         await upsertPose.mutateAsync({
+          mode: 'update',
+          expected: {
+            positionId: workflowIdentity.positionId,
+            projectId: workflowIdentity.projectId,
+            revision: workflowIdentity.revision,
+          },
           windowUnit: updatedProject,
           grid: payload.grid as unknown as Record<string, unknown>,
           selectedPreset: payload.presetId ?? undefined,
         });
       } catch (error) {
         toast.error(`Failed to save design: ${persistenceErrorMessage(error)}`);
-        return;
+        throw error instanceof Error ? error : new Error(persistenceErrorMessage(error));
       } finally {
         savingDesign.current = false;
       }
     }
     if (payload.closeAfterSave) { void publishActiveProject(null); void navigate(fabricatorRoutes.studioProjects()); return; }
+    // Pose swipe / save-then-navigate: persist only, stay on design step.
+    if (payload.persistOnly) return;
     completeStep('design');
 
     const projKey = resolvedProjectId ?? projectId ?? 'default';
@@ -143,7 +167,7 @@ export const EngineeringBayWrapper: React.FC<EngineeringBayWrapperProps> = () =>
     }
   };
 
-  const handleSelectPosition = useCallback((id: string) => {
+  const navigateToPosition = useCallback((id: string) => {
     if (useV2) {
       // V2: navigate directly; usePoseV2 will load it from Supabase
       const projKey = resolvedProjectId ?? 'default';
@@ -158,6 +182,27 @@ export const EngineeringBayWrapper: React.FC<EngineeringBayWrapperProps> = () =>
       }
     }
   }, [useV2, resolvedProjectId, jobs, navigate, dispatch, setSelectedJob]);
+
+  const handleSelectPosition = useCallback((id: string) => {
+    navigateToPosition(id);
+  }, [navigateToPosition]);
+
+  const handleSelectPositionGuarded = useCallback((id: string) => {
+    if (currentProject?.id === id) return;
+    void (async () => {
+      const ok = await saveThenNavigate(
+        { kind: 'pose', poseId: id },
+        {
+          save: () => persistDesignRef.current(),
+          resolveTarget: () => id,
+          navigate: navigateToPosition,
+        },
+      );
+      if (!ok) {
+        toast.error('Save failed — stayed on current position.');
+      }
+    })();
+  }, [currentProject?.id, navigateToPosition]);
 
   // Bare /studio/design (no ids) → project/pose picker, not a dead-end alert
   if (!projectId || !poseId) {
@@ -214,16 +259,20 @@ export const EngineeringBayWrapper: React.FC<EngineeringBayWrapperProps> = () =>
         positions={relatedPositions}
         project={currentProject}
         onSelectPosition={handleSelectPosition}
+        onSelectPositionGuarded={handleSelectPositionGuarded}
         onAddPosition={undefined}
       >
         <EngineeringBay
           project={currentProject}
-          onDesignComplete={(e) => void handleDesignComplete(e)}
+          onDesignComplete={handleDesignComplete}
           profiles={profiles}
           relatedPositions={relatedPositions}
           onSelectPosition={handleSelectPosition}
           onBackToMeasuring={handleBackToMeasuring}
           onAddNewPose={undefined}
+          onRegisterPersist={(persist) => {
+            persistDesignRef.current = persist;
+          }}
         />
       </DesignWorkspaceShell>
     </div>

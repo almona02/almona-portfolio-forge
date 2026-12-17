@@ -172,7 +172,15 @@ export async function listPackVersionsFromSupabase(
       .eq('pack_id', packId)
       .order('version', { ascending: false })
       .limit(50);
-    if (userId) query = query.eq('owner_user_id', userId);
+    // Match loadCustomSystemsFromSupabase: authenticated → tenant rows for that owner;
+    // signed-out → globally permitted history only (owner_user_id IS NULL AND scope = global).
+    // Client-supplied owner metadata is not trusted; the query filter is the app-layer boundary.
+    // Deployed RLS enforcement remains UNVERIFIED until an authorized test DB run.
+    if (userId) {
+      query = query.eq('owner_user_id', userId);
+    } else {
+      query = query.is('owner_user_id', null).eq('scope', 'global');
+    }
     const { data, error } = await query;
     if (error) throw error;
     return (data || []).map(mapHistoryRow);
@@ -338,7 +346,11 @@ export async function rollbackSystemPackInSupabase(
       .eq('pack_id', packId)
       .eq('version', version)
       .limit(1);
-    if (userId) query = query.eq('owner_user_id', userId);
+    if (userId) {
+      query = query.eq('owner_user_id', userId);
+    } else {
+      query = query.is('owner_user_id', null).eq('scope', 'global');
+    }
     const { data, error } = await query.maybeSingle();
     if (error) throw error;
     if (!data) {

@@ -1,0 +1,150 @@
+{
+  "contract_version": "fp-dxf-001-close",
+  "source_filename": "fp_dxf_001_synthetic.dxf",
+  "source_sha256": "e9d2d7386d512ae1aa875be626aca5657c3bdf66648b288d7967d75e20b62423",
+  "status": "success",
+  "unit_declaration": "millimetres",
+  "unit_to_mm_factor": 1.0,
+  "provenance": {
+    "kind": "source_file_geometry",
+    "label": "DXF contour extraction \u2014 design/simulation only; not manufacturing approval",
+    "ezdxf_version": "1.4.3",
+    "extractor": "dxf_contour_extract.extract_profile_contours",
+    "qualified_ezdxf_runtime": "1.4.3"
+  },
+  "tolerances": {
+    "gap_tol_mm": 0.05,
+    "chord_dev_mm": 0.05,
+    "dup_vertex_mm": 0.0001,
+    "close_loop_mm": 0.001,
+    "min_area_mm2": 1.0,
+    "notes": {
+      "chord_dev_mm": "ARC/CIRCLE/bulge polyline approximation bound \u2014 not fabrication tolerance",
+      "gap_tol_mm": "EdgeMiner endpoint joining tolerance",
+      "dup_vertex_mm": "Consecutive duplicate collapse in DXF preprocessing only"
+    }
+  },
+  "candidate_count": 3,
+  "selection_policy": "operator_must_confirm_candidate \u2014 largest is NOT manufacturing truth",
+  "manufacturingAuthorityStatus": "unavailable",
+  "warning_summary": [
+    {
+      "category": "unsupported_in_insert_or_msp",
+      "count": 1,
+      "representative_handles": [
+        "33"
+      ],
+      "blocking": false,
+      "samples": [
+        "unsupported_in_insert_or_msp:TEXT:33"
+      ]
+    }
+  ],
+  "blocking_diagnostics": [],
+  "acceptance": {
+    "contour_pending_operator_review": true,
+    "auto_commercial_approval": false,
+    "human_confirmation_distinct_from_discovery": true
+  },
+  "primary_candidate": {
+    "candidate_id": "cand_0_3600",
+    "outer": {
+      "points_mm": [
+        {
+          "x": 0.0,
+          "y": 0.0
+        },
+        {
+          "x": 60.0,
+          "y": 0.0
+        },
+        {
+          "x": 60.0,
+          "y": 60.0
+        },
+        {
+          "x": 0.0,
+          "y": 60.0
+        }
+      ],
+      "area_mm2": 3600.0,
+      "source_entity_handles": [
+        "2F"
+      ],
+      "source_kinds": [
+        "LWPOLYLINE"
+      ],
+      "normalizations": [
+        "stripped_closing_duplicate_vertex",
+        "collapsed_consecutive_duplicates:1"
+      ]
+    },
+    "cavities": [
+      {
+        "points_mm": [
+          {
+            "x": 20.0,
+            "y": 20.0
+          },
+          {
+            "x": 30.0,
+            "y": 20.0
+          },
+          {
+            "x": 30.0,
+            "y": 30.0
+          },
+          {
+            "x": 20.0,
+            "y": 30.0
+          }
+        ],
+        "area_mm2": 100.0,
+        "source_entity_handles": [
+          "30"
+        ],
+        "source_kinds": [
+          "LWPOLYLINE"
+        ],
+        "normalizations": [
+          "stripped_closing_duplicate_vertex",
+          "collapsed_consecutive_duplicates:1"
+        ]
+      }
+    ],
+    "net_area_mm2": 3500.0,
+    "derived_width_mm": 60.0,
+    "derived_depth_mm": 60.0,
+    "bbox_mm": [
+      0.0,
+      0.0,
+      60.0,
+      60.0
+    ],
+    "containment_ok": true,
+    "warnings": []
+  },
+  "canonical": {
+    "net_area_mm2": 3500.0,
+    "outer_area_mm2": 3600.0,
+    "cavity_area_mm2": 100.0,
+    "width_mm": 60.0,
+    "depth_mm": 60.0
+  },
+  "arc_measure": {
+    "radius_mm": 10,
+    "chord_dev_mm": 0.05,
+    "segment_count": 10,
+    "max_radial_error_at_vertices_mm": 0.0025869238258824367,
+    "max_radial_error_mm": 0.0025869238258824367,
+    "max_sagitta_midsegment_mm": 0.04611019686544807,
+    "polyline_length_mm": 15.690070824142563,
+    "true_arc_length_mm": 15.707963267948966,
+    "arc_length_abs_error_mm": 0.01789244380640298,
+    "within_chord_budget": true,
+    "notes": {
+      "chord_dev_mm": "Bound on mid-segment sagitta \u2014 not fabrication tolerance",
+      "exact_arc": false
+    }
+  }
+}

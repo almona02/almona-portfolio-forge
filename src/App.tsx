@@ -7,7 +7,7 @@ import { SpeedInsights } from '@vercel/speed-insights/react';
 import { AppThemeProvider } from "@/components/theme/AppThemeProvider";
 import React, { Suspense, lazy, memo, useEffect } from "react";
 import { BrowserRouter, Navigate, Route, Routes, useLocation, useParams } from "react-router-dom";
-import SEO from "./components/SEO";
+import RouteAwareSEO from "./components/RouteAwareSEO";
 import { ABTestProvider } from "./components/analytics/ABTestProvider";
 import { WelcomeToast } from "./components/auth/WelcomeToast";
 import { FabricatorCutoverListener } from "./components/fabricator/FabricatorCutoverListener";
@@ -97,7 +97,6 @@ const DeliveryTrackingPage = lazy(() => import("./pages/DeliveryTrackingPage.tsx
 const AdminOrdersGate = lazy(() => import("./pages/fabricator/studio/AdminOrdersGate.tsx"));
 const ManufacturingApprovalsPage = lazy(() => import("./pages/fabricator/studio/ManufacturingApprovalsPage.tsx"));
 // BentProfileDesignerPage removed — page deleted in consolidation
-const FabricationWorkflowWizard = lazy(() => import("./components/fabricator/FabricationWorkflowWizard.tsx").then(m => ({ default: m.FabricationWorkflowWizard })));
 const ValidationDashboardPage = lazy(() => import("./pages/ValidationDashboardPage.tsx").then(m => ({ default: m.default })));
 const TrainingServicesPage = lazy(() => import("./routes/TrainingServicesPage.tsx"));
 const ProductionDashboard = lazy(() => import("./components/fabricator/ProductionDashboard.tsx").then(m => ({ default: m.ProductionDashboard })));
@@ -347,7 +346,6 @@ const App = memo(() => {
         <EntryLoader>
           <QueryClientProvider client={queryClient}>
               <TooltipProvider>
-                <SEO />
                 <Toaster />
                 <Sonner />
                 <AuthProvider>
@@ -357,6 +355,7 @@ const App = memo(() => {
                         <QuoteProvider>
                           <FabricatorWorkspaceProvider>
                             <BrowserRouter>
+                              <RouteAwareSEO />
                               <GlobalDynamicImportGuard />
                               <RoutePrefetchingHelper />
                               <FabricatorCutoverListener />
@@ -526,8 +525,11 @@ const App = memo(() => {
                                     <Route path="help" element={<Suspense fallback={getLoadingComponent('Operator Help')}><StudioOperatorHelpPage /></Suspense>} />
                                   </Route>
 
-                                  {/* Fabricator Wizard (standalone) */}
-                                  <Route path="/fabricator/wizard" element={<Suspense fallback={getLoadingComponent('Wizard')}><FabricationWorkflowWizard onWorkflowComplete={() => {}} /></Suspense>} />
+                                  {/* W5-A: legacy wizard → canonical Studio (new project entry) */}
+                                  <Route
+                                    path="/fabricator/wizard"
+                                    element={<Navigate to={fabricatorRoutes.newProjectWizard()} replace />}
+                                  />
 
                                   {/* Legacy fabricator routes — consolidated redirects to studio */}
                                   <Route path="/fabricator/workflow" element={<FabricatorWorkflowToStudioRedirect />} />
@@ -537,14 +539,14 @@ const App = memo(() => {
                                   <Route path="/fabricator/positions/:id" element={<LegacyEngineeringBayRedirect />} />
                                   <Route path="/fabricator/*" element={<Navigate to={fabricatorRoutes.studioCommand()} replace />} />
 
-                                  {/* Production Dashboard - Kiosk Mode & Supervisor View */}
+                                  {/* W5-A / G13: production kiosk lives under Studio only */}
                                   <Route
                                     path="/production"
-                                    element={
-                                      <Suspense fallback={getLoadingComponent('/production')}>
-                                        <ProductionDashboard />
-                                      </Suspense>
-                                    }
+                                    element={<Navigate to={fabricatorRoutes.studioProduction()} replace />}
+                                  />
+                                  <Route
+                                    path="/production/*"
+                                    element={<Navigate to={fabricatorRoutes.studioProduction()} replace />}
                                   />
 
                                   {/* Phase 5: Pre-Pilot Hardening Routes */}
@@ -630,13 +632,14 @@ const App = memo(() => {
                                       </Suspense>
                                     }
                                   />
+                                  {/* W5-A / G13: projects list lives under Studio only */}
                                   <Route
                                     path="/projects"
-                                    element={
-                                      <Suspense fallback={getLoadingComponent('/projects')}>
-                                        <ProjectsPage />
-                                      </Suspense>
-                                    }
+                                    element={<Navigate to={fabricatorRoutes.studioProjects()} replace />}
+                                  />
+                                  <Route
+                                    path="/projects/*"
+                                    element={<Navigate to={fabricatorRoutes.studioProjects()} replace />}
                                   />
 
                                   {/* Quote System */}

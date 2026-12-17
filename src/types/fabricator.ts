@@ -166,6 +166,26 @@ export interface WindowUnit {
     usageType?: string;
     baseShape?: string;
     openingType?: string;
+    /**
+     * FP-STUDIO-001 — Frozen Studio engineering configuration binding.
+     * JSON-safe; does not grant manufacturing authority.
+     */
+    studioEngineeringBinding?: {
+      packId: string;
+      packSource: 'catalog' | 'custom';
+      /** Historical revision pin for custom workshop packs (FP-STUDIO-003). */
+      packVersion: string | number | null;
+      /** Tenant / workshop owner for history isolation. */
+      ownerUserId?: string | null;
+      profileGeometryFingerprint: string;
+      /** Cut-length calibration metadata only — not a 3D geometric offset. */
+      assemblyClearanceMm: number | null;
+      /** Geometric sliding track clearance (mm) when bound; mirrors pack.studioAssemblyGeometry. */
+      slidingTrackClearanceMm?: number | null;
+      synthetic: boolean;
+      boundAt: string;
+      manufacturingAuthorityStatus: 'unavailable';
+    };
   };
   /**
    * Optional metadata for mass‑production optimisation runs. This is
@@ -508,6 +528,30 @@ export interface Profile {
     /** Face width of the profile (mm) used for thermal calc */
     faceWidth?: number;
   };
+
+  /**
+   * FP-3D-001 — Optional contour-derived cross-section (mm, local XY).
+   * When present and valid, frame extrusion prefers this over simplified rectangles.
+   * Typed loosely here to avoid a circular import with lib/3d; runtime shape is
+   * `ProfileContourGeometry` in `profileContourGeometry.ts`.
+   */
+  contourGeometry?: {
+    units: 'mm';
+    outer: Array<{ x: number; y: number }>;
+    cavities: Array<Array<{ x: number; y: number }>>;
+    datum: { x: number; y: number; description: string };
+    orientation: 'local_xy_extrude_z';
+    revision: string;
+    provenance: {
+      kind: 'synthetic_qualification' | 'commercial_supplier' | 'simplified_procedural' | 'source_file_geometry';
+      label: string;
+      sourceDocumentRevision?: string | null;
+      manufacturer?: string | null;
+      systemId?: string | null;
+      profileId?: string | null;
+    };
+    representation: 'contour_derived' | 'simplified_rectangular';
+  };
 }
 
 export interface FabricatorAccessory {
@@ -624,6 +668,8 @@ export interface SystemPackMeta {
   category?: string;
   /** Default stock bar length in mm for this system, if known */
   defaultStockLengthMm?: number;
+  /** FP-STUDIO-003 — workshop / catalog revision stamp when versioned. */
+  version?: number | string;
 }
 
 /**
@@ -656,6 +702,22 @@ export interface SystemPack {
   defaultGrid?: WindowGrid;
   /** Optional profiles array for BOM generation with accurate dimensions */
   profiles?: Profile[];
+  /**
+   * FP-STUDIO-002 — Optional geometric assembly parameters for DESIGN/SIMULATION previews.
+   * Not manufacturing authority. Synthetic values must set synthetic:true.
+   * Distinct from CuttingCalibration.variations.assemblyClearance (cut-length only).
+   */
+  studioAssemblyGeometry?: {
+    /** Sliding track Z clearance inside frame depth (mm). Affects track rail positions. */
+    slidingTrackClearanceMm?: number;
+    /** True when values are synthetic test/demo knobs — never supplier approval. */
+    synthetic?: boolean;
+  };
+  /**
+   * FP-STUDIO-003 — Monotonic workshop revision when persisted via versioned save.
+   * Mirrors fabricator_system_packs.version / history.version. Not manufacturing authority.
+   */
+  version?: number;
 }
 
 /**
@@ -688,6 +750,14 @@ export interface OptimizationResult {
   algorithm?: string;
   score?: number;
   improvements?: string[];
+  /** Pose revision identity this result was computed from (F04; number, not a content hash). */
+  revision?: number;
+  /**
+   * Approved manufacturing settings snapshot carried with the artifact.
+   * When present, the export gate enforces sawKerfMm/trimCutMm.
+   * Never invent platform defaults here.
+   */
+  manufacturingSettings?: { sawKerfMm: number; trimCutMm: number };
 }
 
 /**
@@ -1157,7 +1227,10 @@ export interface FabricationData {
   metadata: {
     generationTimestamp: string;
     patternUsed: string;
-    accuracyScore: number;   // 99.8% guaranteed
+    /** Configured fabrication target — NOT measured accuracy (FP-029 W1-B). */
+    configuredTargetAccuracy: number;
+    /** @deprecated Alias of configuredTargetAccuracy — never treat as measured. */
+    accuracyScore?: number;
     crossCheckStatus: 'passed' | 'warnings' | 'failed';
     checksum: string;       // SHA-256 for data integrity
     version: string;        // "dual-output-v1.0"

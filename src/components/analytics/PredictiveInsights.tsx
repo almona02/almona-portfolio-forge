@@ -135,7 +135,7 @@ const mockPredictions: Prediction[] = [
     value: 1200000,
     unit: 'EUR',
     factors: [
-      'Industry 4.0 adoption increase',
+      'Digital workflow adoption increase',
       'Government manufacturing incentives',
       'Competitor weakness in segment',
       'Strong brand perception'

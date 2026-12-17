@@ -1,4 +1,4 @@
-﻿import { EgyptianProjectWizard } from '@/components/fabricator/EgyptianProjectWizard';
+import { EgyptianProjectWizard } from '@/components/fabricator/EgyptianProjectWizard';
 import NewProjectWizard, { type ProjectHeaderMeta } from '@/components/fabricator/NewProjectWizard';
 import { useAuth } from '@/context/AuthContext';
 import { useFabricatorWorkspace } from '@/context/FabricatorWorkspaceContext';
@@ -124,7 +124,7 @@ export const ProjectCreationManager: React.FC = () => {
             // UP-11: always persist via v2 when signed in — READ_V2 only gates read paths.
             if (user?.id) {
                 try {
-                    const saved = await fabricatorClientV2.savePose(newProject, user.id);
+                    const saved = await fabricatorClientV2.savePose(newProject, user.id, { mode: 'create' });
                     persistedProjectId = saved.projectId as any;
                     persistedPoseId = saved.poseId as any;
                     newProject.id = persistedPoseId;

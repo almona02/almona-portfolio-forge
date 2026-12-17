@@ -148,7 +148,7 @@ export const ProjectStudio: React.FC<ProjectStudioProps> = ({
 
         if (useV2) {
             // Persist through React Query — cache invalidation refreshes units
-            upsertPose.mutate({ windowUnit: newUnit }, {
+            upsertPose.mutate({ mode: 'create', windowUnit: newUnit }, {
                 onSuccess: () => toast.success(`Unit ${newUnit.posNumber} added`),
                 onError: (err) => toast.error(`Failed to add unit: ${err}`),
             });
@@ -175,7 +175,7 @@ export const ProjectStudio: React.FC<ProjectStudioProps> = ({
         };
 
         if (useV2) {
-            upsertPose.mutate({ windowUnit: newUnit }, {
+            upsertPose.mutate({ mode: 'create', windowUnit: newUnit }, {
                 onSuccess: () => toast.success('Unit duplicated'),
             });
         } else {
@@ -211,7 +211,16 @@ export const ProjectStudio: React.FC<ProjectStudioProps> = ({
         if (!unit) return;
 
         if (useV2) {
-            upsertPose.mutate({ windowUnit: { ...unit, ...updates } });
+            const rev = unit.revision;
+            if (typeof rev !== 'number' || !Number.isInteger(rev) || rev < 1) {
+                toast.error('Cannot update unit: revision unavailable.');
+                return;
+            }
+            upsertPose.mutate({
+                mode: 'update',
+                expected: { positionId: unit.id, projectId: unit.projectId ?? null, revision: rev },
+                windowUnit: { ...unit, ...updates },
+            });
         } else {
             setLocalProject(prev => ({
                 ...prev,
