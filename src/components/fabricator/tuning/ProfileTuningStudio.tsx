@@ -55,6 +55,7 @@ import {
   VALIDATION_PATTERNS,
 } from '../profileTuningStudioConstants';
 import { DXFProfileImporter, type ImportedProfile } from '../smartscan/DXFProfileImporter';
+import { DxfProfileRecognitionWorkspace } from '../smartscan/DxfProfileRecognitionWorkspace';
 import { MachiningZoneEditor, type MachiningZone } from '../smartscan/MachiningZoneEditor';
 import { ProfileScannerUploader } from '../smartscan/ProfileScannerUploader';
 import SmartScanUploader from '../smartscan/SmartScanUploader';
@@ -2386,6 +2387,32 @@ const ProfileTuningStudioComponent: React.FC<ProfileTuningStudioProps> = ({
                               onProfileUpdated?.();
                             }}
                           />
+                          <div className="mt-4">
+                            <DxfProfileRecognitionWorkspace
+                              baseProfile={profile}
+                              ownerUserId={userId}
+                              onConfirmedProfile={(confirmed) => {
+                                toast.success(
+                                  t(
+                                    'profile_tuning_studio.dxf_recognition.confirmed',
+                                    'Contour confirmed for design/simulation — manufacturing authority unavailable',
+                                  ),
+                                );
+                                // Surface confirmed contour onto the open profile draft without silent overwrite of pack history.
+                                Object.assign(profile, {
+                                  contourGeometry: confirmed.contourGeometry,
+                                  width: confirmed.width,
+                                  height: confirmed.height,
+                                  specifications: {
+                                    ...((profile.specifications as Record<string, unknown>) ?? {}),
+                                    ...(confirmed.specifications ?? {}),
+                                  },
+                                });
+                                setIsDirty(true);
+                                onProfileUpdated?.();
+                              }}
+                            />
+                          </div>
                         </CardContent>
                       </Card>
 

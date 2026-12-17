@@ -1,0 +1,143 @@
+# ALMONA Engineering Skills manifest (AES-002)
+# Development-time only. Not product runtime.
+
+schema_version: 1
+program: AES
+phase: AES-002-native-foundation
+canonical_skills_root: .agents/skills
+shared_references_root: .agents/references
+baseline_commit: 3ba8055ffbde598bc06d0fe07f3cf5541fa15793
+branch: engineering/aes-002-native-foundation
+last_reviewed_commit: 3ba8055ffbde598bc06d0fe07f3cf5541fa15793
+trust_default: native-almona
+external_skills_allowed: false
+
+authority:
+  supreme:
+    - docs/AICS-001_ALMONA_INDUSTRIAL_COMPUTING_SPECIFICATION.md
+    - docs/architecture/REALITYOS_CONSTITUTION.md
+    - docs/constitutional/service_system/
+  enforcement_not_skills:
+    - src/lib/ydt/IntelligenceGate.ts
+    - src/core/authority/
+    - .github/workflows/constitutional-compliance.yml
+    - .github/workflows/release-gate.yml
+    - docs/ci/README.md
+  notes:
+    - Skills are procedural guidance only.
+    - Mandatory governance must not depend on discretionary skill activation.
+
+shared_references:
+  - id: terminology
+    path: .agents/references/terminology.md
+    discoverable_as_skill: false
+  - id: authority-map
+    path: .agents/references/authority-map.md
+    discoverable_as_skill: false
+  - id: protected-boundaries
+    path: .agents/references/protected-boundaries.md
+    discoverable_as_skill: false
+  - id: evidence-template
+    path: .agents/references/evidence-template.md
+    discoverable_as_skill: false
+
+skills:
+  - id: almona-constitutional-governance
+    version: 0.1.0
+    path: .agents/skills/almona-constitutional-governance/SKILL.md
+    owner: almona-engineering-governance
+    trust_classification: native-almona
+    validation_status: implemented-content-ok-discovery-unverified
+    applicable_domains:
+      - constitutional-governance
+      - authority-resolution
+      - tier-terminology
+      - truth-domains
+      - human-approval-boundaries
+    explicit_exclusions:
+      - product-runtime-enforcement
+      - external-skill-content
+      - silent-constitutional-edits
+      - replacing-CI-or-RLS
+    authoritative_repository_references:
+      - docs/AICS-001_ALMONA_INDUSTRIAL_COMPUTING_SPECIFICATION.md
+      - docs/architecture/REALITYOS_CONSTITUTION.md
+      - docs/INSTITUTIONAL_OVERVIEW.md
+      - docs/constitutional/service_system/
+      - docs/PROJECT_LAYOUT.md
+      - src/lib/ydt/IntelligenceGate.ts
+      - src/core/authority/
+      - .agents/references/terminology.md
+      - .agents/references/authority-map.md
+    review_requirements:
+      - Human review of SKILL.md diffs
+      - Confirm no override of constitutional text
+      - Confirm terminology.md still matches AICS §5.10.2
+    last_reviewed_commit: 3ba8055ffbde598bc06d0fe07f3cf5541fa15793
+
+  - id: almona-deterministic-execution
+    version: 0.1.0
+    path: .agents/skills/almona-deterministic-execution/SKILL.md
+    owner: almona-engineering-governance
+    trust_classification: native-almona
+    validation_status: implemented-content-ok-discovery-unverified
+    applicable_domains:
+      - manufacturing-determinism
+      - parity-and-replay
+      - export-preflight
+      - intelligence-gate-tier3
+    explicit_exclusions:
+      - introducing-runtime-AI-into-tier3
+      - unapproved-formula-changes
+      - deleting-parity-evidence
+      - false-refusal-of-legitimate-dev-testing
+    authoritative_repository_references:
+      - docs/AICS-001_ALMONA_INDUSTRIAL_COMPUTING_SPECIFICATION.md
+      - src/lib/ydt/IntelligenceGate.ts
+      - src/lib/fabricator/dowinParity/
+      - src/lib/fabricator/production/machineExportPreflight.ts
+      - src/tests/fabricator/fp024c13GoldenReplay.test.ts
+      - .github/workflows/constitutional-compliance.yml
+      - .agents/references/protected-boundaries.md
+      - .agents/references/terminology.md
+    review_requirements:
+      - Human review of protected path lists
+      - Confirm development-time AI allowance remains explicit
+      - Confirm fail-closed language intact
+    last_reviewed_commit: 3ba8055ffbde598bc06d0fe07f3cf5541fa15793
+
+  - id: almona-evidence-release
+    version: 0.1.0
+    path: .agents/skills/almona-evidence-release/SKILL.md
+    owner: almona-engineering-governance
+    trust_classification: native-almona
+    validation_status: implemented-content-ok-discovery-unverified
+    applicable_domains:
+      - baselines-and-worktrees
+      - ci-gate-selection
+      - evidence-capture
+      - release-language
+    explicit_exclusions:
+      - unsupported-production-ready-claims
+      - auto-commit-push-pr-merge-deploy
+      - external-skill-installation
+      - treating-chat-as-verification
+    authoritative_repository_references:
+      - docs/ci/README.md
+      - .github/workflows/release-gate.yml
+      - docs/INSTITUTIONAL_OVERVIEW.md
+      - docs/PROJECT_LAYOUT.md
+      - .agents/references/evidence-template.md
+      - .agents/references/authority-map.md
+    review_requirements:
+      - Human review of status vocabulary
+      - Confirm gate list still matches package.json / workflows
+    last_reviewed_commit: 3ba8055ffbde598bc06d0fe07f3cf5541fa15793
+
+maintenance_policy:
+  classification: engineering-contract
+  not: personal-editor-preference
+  version_control: required-under-.agents
+  external_content: forbidden-in-AES-002
+  scripts_and_hooks: forbidden-in-AES-002
+  owners_default: almona-engineering-governance

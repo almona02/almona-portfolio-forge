@@ -14,8 +14,23 @@ import { EGYPTIAN_UPVC_SYSTEMS } from '@/data/upvc-systems';
 import { addCustomSystemAsync, loadCustomSystems } from '@/lib/fabricator/customSystemStorage';
 import { fabricatorRoutes } from '@/lib/fabricator/routes';
 import { allProfilesExplicitlyTuned } from '@/lib/fabricator/tuningReadiness';
+import {
+  applyStudioSlidingTrackClearance,
+  bindUnitToStudioEngineering,
+  resolveFrameDepthMmForTrackClearance,
+} from '@/lib/fabricator/studio/studioEngineeringBinding';
+import { commitWorkshopEngineeringRevision } from '@/lib/fabricator/studio/workshopPackHistory';
+import {
+  computeSlidingTrackClearanceLimits,
+  formatSlidingTrackClearanceError,
+  validateSlidingTrackClearanceMm,
+} from '@/lib/fabricator/studio/slidingTrackClearanceContract';
+import { useWorkflowStore } from '@/store/workflowStore';
 import { supabase } from '@/lib/supabase';
 import { Alert, AlertDescription } from '@/shared/ui/ui/alert';
+import { Label } from '@/shared/ui/ui/label';
+import { useTranslation } from 'react-i18next';
+import type { SystemPack as EngineeringSystemPack } from '@/types/fabricator';
 import {
   AlertDialog,
   AlertDialogAction,
@@ -82,11 +97,17 @@ interface SystemPack {
   tuningStatus?: 'untuned' | 'in_progress' | 'tuned';
   createdAt: string;
   updatedAt?: string;
+  /** FP-STUDIO-002R — geometric sliding track clearance (workshop draft). */
+  studioAssemblyGeometry?: {
+    slidingTrackClearanceMm?: number;
+    synthetic?: boolean;
+  };
 }
 
 export const SystemPackTuningStudio: React.FC = () => {
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
+  const { t } = useTranslation('fabricator');
   const systemPackId = searchParams.get('systemPackId');
 
   const [systemPack, setSystemPack] = useState<SystemPack | null>(null);
@@ -104,6 +125,9 @@ export const SystemPackTuningStudio: React.FC = () => {
   const [pendingWizardOpen, setPendingWizardOpen] = useState(false);
   const [calibrationProfile, setCalibrationProfile] = useState<SystemPackProfile | null>(null);
   const [showCalibrationDialog, setShowCalibrationDialog] = useState(false);
+  /** FP-STUDIO-002R operator draft for sliding track Z clearance (mm). */
+  const [trackClearanceDraft, setTrackClearanceDraft] = useState<string>('');
+  const [trackClearanceError, setTrackClearanceError] = useState<string | null>(null);
 
   // Get user ID from auth
   useEffect(() => {
@@ -166,6 +190,7 @@ export const SystemPackTuningStudio: React.FC = () => {
           tuningStatus: raw.tuningStatus || 'untuned',
           createdAt: raw.createdAt || new Date().toISOString(),
           isComplete: Boolean(raw.isComplete),
+          studioAssemblyGeometry: raw.studioAssemblyGeometry,
         };
       };
 
@@ -179,6 +204,18 @@ export const SystemPackTuningStudio: React.FC = () => {
           if (p.tuningStatus === 'tuned') tuned.add(p.id);
         });
         setTunedProfiles(tuned);
+        const existingMm = pack.studioAssemblyGeometry?.slidingTrackClearanceMm;
+        const frameDepth =
+          typeof pack.profiles.find((p) => p.type === 'frame')?.height === 'number'
+            ? (pack.profiles.find((p) => p.type === 'frame')!.height as number)
+            : 60;
+        const defaults = computeSlidingTrackClearanceLimits(frameDepth);
+        setTrackClearanceDraft(
+          typeof existingMm === 'number' && Number.isFinite(existingMm)
+            ? String(existingMm)
+            : String(Number(defaults.defaultClearanceMm.toFixed(3))),
+        );
+        setTrackClearanceError(null);
         return;
       }
 
@@ -194,6 +231,19 @@ export const SystemPackTuningStudio: React.FC = () => {
         );
         setSystemPack(pack);
         setTunedProfiles(new Set());
+        const existingMm = pack.studioAssemblyGeometry?.slidingTrackClearanceMm
+          ?? (originalPack as EngineeringSystemPack).studioAssemblyGeometry?.slidingTrackClearanceMm;
+        const frameDepth =
+          typeof pack.profiles.find((p) => p.type === 'frame')?.height === 'number'
+            ? (pack.profiles.find((p) => p.type === 'frame')!.height as number)
+            : 60;
+        const defaults = computeSlidingTrackClearanceLimits(frameDepth);
+        setTrackClearanceDraft(
+          typeof existingMm === 'number' && Number.isFinite(existingMm)
+            ? String(existingMm)
+            : String(Number(defaults.defaultClearanceMm.toFixed(3))),
+        );
+        setTrackClearanceError(null);
         return;
       }
 
@@ -531,6 +581,112 @@ export const SystemPackTuningStudio: React.FC = () => {
     } catch(error) { toast.error(error instanceof Error?error.message:'Unable to save profile names.'); }
   };
 
+  const frameDepthMmForTrack = (() => {
+    const frame = systemPack?.profiles.find((p) => p.type === 'frame');
+    if (typeof frame?.height === 'number' && frame.height > 0) return frame.height;
+    if (typeof frame?.width === 'number' && frame.width > 0) return frame.width;
+    return 60;
+  })();
+  const trackLimits = computeSlidingTrackClearanceLimits(frameDepthMmForTrack);
+
+  const syncOpenPoseBindingFromEngineeringPack = (
+    engineeringPack: EngineeringSystemPack,
+    ownerUserId: string | null = userId,
+  ) => {
+    const state = useWorkflowStore.getState();
+    const project = state.currentProject;
+    if (!project?.systemPackId || project.systemPackId !== engineeringPack.meta?.id) return;
+    // Only refresh draft/open poses — never mutate a catalog-bound historical revision silently.
+    const existingBinding = project.positionMeta?.studioEngineeringBinding;
+    if (existingBinding?.packSource === 'catalog') return;
+    const next = bindUnitToStudioEngineering(project, engineeringPack, 'custom', {
+      synthetic: engineeringPack.studioAssemblyGeometry?.synthetic === true,
+      slidingTrackClearanceMm: engineeringPack.studioAssemblyGeometry?.slidingTrackClearanceMm ?? null,
+      ownerUserId: ownerUserId ?? null,
+    });
+    state.setDesignData(next);
+  };
+
+  const saveSlidingTrackClearance = async () => {
+    if (!systemPack || !systemPackId) return;
+    const validated = validateSlidingTrackClearanceMm(trackClearanceDraft, frameDepthMmForTrack);
+    if (!validated.ok) {
+      const msg = formatSlidingTrackClearanceError(validated);
+      setTrackClearanceError(msg);
+      toast.error(msg);
+      return;
+    }
+    setTrackClearanceError(null);
+
+    try {
+      const { addCustomSystem } = await import('@/lib/fabricator/customSystemStorage');
+      let existing = loadCustomSystems().find((p) => p.meta.id === systemPackId);
+      if (!existing) {
+        // Local workshop draft is allowed without sign-in; Supabase sync still requires userId.
+        const fromCatalog =
+          SYSTEM_PACKS.find((p) => p.meta?.id === systemPackId) ||
+          EGYPTIAN_UPVC_SYSTEMS.find((p) => p.meta?.id === systemPackId);
+        if (!fromCatalog) throw new Error('System pack not found for workshop copy.');
+        if (userId) {
+          await addCustomSystemAsync(fromCatalog as EngineeringSystemPack, userId);
+        } else {
+          addCustomSystem(fromCatalog as EngineeringSystemPack);
+        }
+        existing = loadCustomSystems().find((p) => p.meta.id === systemPackId);
+      }
+      if (!existing) throw new Error('Workshop pack unavailable after copy.');
+
+      const withClearance = applyStudioSlidingTrackClearance(existing, validated.valueMm, {
+        synthetic: true,
+        frameDepthMm: resolveFrameDepthMmForTrackClearance(existing),
+      });
+
+      // FP-STUDIO-003 — versioned immutable revision + live overlay update.
+      const committed = await commitWorkshopEngineeringRevision(withClearance, {
+        ownerUserId: userId,
+        changeNote: `slidingTrackClearanceMm=${validated.valueMm}`,
+        source: 'tuning_studio',
+        persistRemote: Boolean(userId),
+      });
+
+      setSystemPack((prev) =>
+        prev
+          ? {
+              ...prev,
+              studioAssemblyGeometry: committed.pack.studioAssemblyGeometry,
+            }
+          : prev,
+      );
+      setTrackClearanceDraft(String(validated.valueMm));
+      setHasUnsavedChanges(false);
+      window.dispatchEvent(new CustomEvent('customProfileAdded', { detail: committed.pack }));
+      window.dispatchEvent(
+        new CustomEvent('systemPackTuned', {
+          detail: {
+            systemPackId,
+            slidingTrackClearanceMm: validated.valueMm,
+            packVersion: committed.history.version,
+          },
+        }),
+      );
+      syncOpenPoseBindingFromEngineeringPack(committed.pack, userId);
+      toast.success(
+        t(
+          'studio.sliding_track_clearance_saved',
+          'Sliding track clearance saved as workshop revision (design/simulation only — not a manufacturer certificate).',
+        ),
+      );
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Unable to save track clearance.');
+    }
+  };
+
+  const resetSlidingTrackClearanceToDefault = () => {
+    setTrackClearanceDraft(String(Number(trackLimits.defaultClearanceMm.toFixed(3))));
+    setTrackClearanceError(null);
+    setHasUnsavedChanges(true);
+  };
+
   const handleSaveAndReturn = async () => {
     if (!systemPack || !allProfilesTuned) return;
 
@@ -701,6 +857,95 @@ export const SystemPackTuningStudio: React.FC = () => {
             </CardHeader>
           </Card>
         </motion.div>
+
+        {/* FP-STUDIO-002R — Sliding track Z clearance (geometric; not cut-length calibration). */}
+        {systemPack ? (
+        <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.05 }}>
+          <Card
+            className="bg-card/50 border-border/50"
+            data-testid="studio-sliding-track-clearance-card"
+            dir="auto"
+          >
+            <CardHeader className="pb-2">
+              <CardTitle className="text-lg">
+                {t('studio.sliding_track_clearance_title', 'Sliding track clearance (depth axis)')}
+              </CardTitle>
+              <CardDescription>
+                {t(
+                  'studio.sliding_track_clearance_help',
+                  'Inward clearance from each face of the frame depth before track rail centers (mm). Affects 3D track Z spacing for sliding layouts. Not a manufacturer-certified physical clearance. Not CuttingCalibration assemblyClearance (cut length).',
+                )}
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-3">
+              <div className="grid gap-2 sm:grid-cols-2">
+                <div className="space-y-1">
+                  <Label htmlFor="sliding-track-clearance-mm">
+                    {t('studio.sliding_track_clearance_label', 'Track clearance (mm)')}
+                  </Label>
+                  <Input
+                    id="sliding-track-clearance-mm"
+                    data-testid="studio-sliding-track-clearance-input"
+                    inputMode="decimal"
+                    value={trackClearanceDraft}
+                    onChange={(e) => {
+                      setTrackClearanceDraft(e.target.value);
+                      setTrackClearanceError(null);
+                      setHasUnsavedChanges(true);
+                    }}
+                    aria-invalid={Boolean(trackClearanceError)}
+                    aria-describedby="sliding-track-clearance-hint"
+                  />
+                </div>
+                <div className="text-sm text-muted-foreground space-y-1" id="sliding-track-clearance-hint">
+                  <div>
+                    {t('studio.sliding_track_clearance_baseline', 'System default')}:{' '}
+                    {trackLimits.defaultClearanceMm.toFixed(2)} mm
+                  </div>
+                  <div>
+                    {t('studio.sliding_track_clearance_range', 'Functional two-track range')}:{' '}
+                    {trackLimits.minClearanceMm.toFixed(1)} – {trackLimits.maxFunctionalClearanceMm.toFixed(1)} mm
+                    {' '}({t('studio.feasibility_not_certificate', 'feasibility — not a supplier certificate')})
+                  </div>
+                  <div>
+                    {t(
+                      'studio.sliding_track_ordering_note',
+                      'Ordering limit (coincident rails at Z=0)',
+                    )}
+                    : {trackLimits.maxOrderingClearanceMm.toFixed(1)} mm —{' '}
+                    {t('studio.not_functional_assembly', 'not a valid functional sliding assembly')}
+                  </div>
+                  <div>
+                    {t('studio.frame_depth_datum', 'Frame depth datum')}: {frameDepthMmForTrack} mm
+                  </div>
+                </div>
+              </div>
+              {trackClearanceError ? (
+                <Alert variant="destructive" data-testid="studio-sliding-track-clearance-error">
+                  <AlertDescription>{trackClearanceError}</AlertDescription>
+                </Alert>
+              ) : null}
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  type="button"
+                  data-testid="studio-sliding-track-clearance-save"
+                  onClick={() => void saveSlidingTrackClearance()}
+                >
+                  {t('studio.save_track_clearance', 'Save workshop draft')}
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  data-testid="studio-sliding-track-clearance-reset"
+                  onClick={resetSlidingTrackClearanceToDefault}
+                >
+                  {t('studio.reset_track_clearance', 'Reset to system default')}
+                </Button>
+              </div>
+            </CardContent>
+          </Card>
+        </motion.div>
+        ) : null}
 
         {/* Prestige Exit Confirmation Dialog */}
         <UnsavedChangesDialog
@@ -876,6 +1121,8 @@ export const SystemPackTuningStudio: React.FC = () => {
                               onClick={() => handleOpenTuning(profile)}
                               className="flex-1 bg-gradient-to-r from-blue-500 to-blue-600 hover:from-blue-600 hover:to-blue-700"
                               size="sm"
+                              data-testid="open-tuning-studio"
+                              aria-label={`Tune profile ${profile.name ?? profile.id}`}
                             >
                               <Wrench className="h-4 w-4 mr-2" />
                               Tune
@@ -1015,6 +1262,8 @@ export const SystemPackTuningStudio: React.FC = () => {
                                   <Button
                                     onClick={() => handleOpenTuning(profile)}
                                     className="flex-1 bg-gradient-to-r from-blue-500 to-blue-600 hover:from-blue-600 hover:to-blue-700"
+                                    data-testid="open-tuning-studio"
+                                    aria-label={`Open Tuning Studio for ${profile.name ?? profile.id}`}
                                   >
                                     <Wrench className="h-4 w-4 mr-2" />
                                     Open Tuning Studio

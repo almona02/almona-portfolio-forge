@@ -114,6 +114,14 @@ export interface CompleteBOM {
     replayVerificationUrl?: string;
     aics001Compliance: 'Section 7.5';
   };
+  /**
+   * FP-STUDIO-002R/003 — When true, Studio engineering binding could not be resolved
+   * to a coherent pack (e.g. missing custom overlay or historical revision).
+   * Do not use this estimate or quotation as verified engineering or manufacturing
+   * output. Non-authoritative estimate generation may still be permitted by existing
+   * quotation workflows; confidence is forced to 0 and manufacturing qualification fails.
+   */
+  studioEngineeringUnresolved?: boolean;
 }
 
 /**
@@ -170,20 +178,26 @@ export class PresetAwareBOMGenerator {
     qualificationContext: BOMQualificationContext = {},
     priceContext: BomPriceContext = {},
   ): Promise<CompleteBOM> {
-    // Prepare inputs for replay tracking
+    // FP-STUDIO-002: prefer binding-aware pack (catalog-bound stays catalog) over a live overlay.
+    const { resolvePackForBomEstimate } = await import('@/lib/fabricator/studio/studioEngineeringBinding');
+    const bomPackResolution = resolvePackForBomEstimate(windowUnit, systemPack);
+    const effectivePack = bomPackResolution.pack;
+
+    // Prepare inputs for replay tracking (effective pack, not a silent newer overlay).
     const bomInputs = {
       windowUnit,
       pattern,
-      systemPack,
+      systemPack: effectivePack,
       qualificationContext,
       priceContext,
+      studioBomUnresolved: bomPackResolution.unresolved,
     };
 
     // W1-B: hash ALL BOM-affecting inputs (components, hardware, glazing, price/catalogue).
     const cacheKey = buildBomCacheIdentity(
       windowUnit,
       pattern,
-      systemPack,
+      effectivePack,
       qualificationContext,
       priceContext,
     );
@@ -275,8 +289,28 @@ export class PresetAwareBOMGenerator {
     );
 
     // Add replay metadata to BOM result
+    const unresolved = bomPackResolution.unresolved === true;
+    const baseBom = replayResult.result;
     const bomWithReplay: CompleteBOM = {
-      ...replayResult.result,
+      ...baseBom,
+      studioEngineeringUnresolved: unresolved,
+      // Unresolved Studio binding must not present as a current valid estimate for quotation.
+      confidence: unresolved ? 0 : baseBom.confidence,
+      qualification: unresolved
+        ? {
+            status: 'estimate',
+            identity: baseBom.qualification?.identity ?? null,
+            catalogueVersion: baseBom.qualification?.catalogueVersion ?? null,
+            ruleVersion: baseBom.qualification?.ruleVersion ?? null,
+            requiredPieceCount: baseBom.qualification?.requiredPieceCount ?? 0,
+            generatedPieceCount: baseBom.qualification?.generatedPieceCount ?? 0,
+            unplacedPieceCount: baseBom.qualification?.unplacedPieceCount ?? 0,
+            reasons: [
+              ...(baseBom.qualification?.reasons ?? []),
+              'STUDIO_ENGINEERING_UNRESOLVED',
+            ],
+          }
+        : baseBom.qualification,
       replayMetadata: {
         inputHash: replayResult.inputHash,
         truthVersions: replayResult.truthVersions,

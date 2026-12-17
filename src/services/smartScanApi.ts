@@ -1,25 +1,7 @@
+import { getApiBase } from '@/lib/apiBase';
 import { supabase } from "@/lib/supabase";
 import type { AssemblyComponent, AssemblyResponse } from "@/types/assembly";
 
-const getApiBase = (): string => {
-  // In production, VITE_API_URL must be set in environment variables
-  const envUrl = import.meta.env.VITE_API_URL as string | undefined;
-  if (envUrl) {
-    // Remove trailing slash if present
-    return envUrl.replace(/\/$/, '');
-  }
-  if (import.meta.env.DEV) {
-    return "http://localhost:8003"; // Backend runs on 8003, not 8000
-  }
-  // Production fallback - but this should not happen if VITE_API_URL is set
-  console.error(
-    "?? VITE_API_URL not set in production! API calls will fail. " +
-    "Please set VITE_API_URL in your deployment environment variables."
-  );
-  // Try to infer from window.location if on same domain
-  const origin = typeof window !== 'undefined' ? window.location.origin : '';
-  return origin;
-};
 
 const API_BASE = getApiBase();
 

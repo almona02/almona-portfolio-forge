@@ -5,9 +5,9 @@
  * It has been re-architected to generate true, production-accurate geometry.
  *
  * Key Enhancements in This Version:
- * - True Mitered Joints: Frames and sashes are constructed from four distinct,
- *   perfectly mitered profile segments, eliminating the visual inaccuracies of
- *   simple extrusion. This is a massive leap in realism.
+ * - Four-bar frame/sash construction with prismatic extrusions (BAR_BASIS).
+ *   Metadata may label 45° mitres; true mitred end faces are NOT claimed
+ *   (FP-3D-002A: joint status = butt_prismatic_with_miter_label).
  * - Realistic Profile Cross-Sections: Generates a true 'C'-shape for profiles
  *   instead of a simple rectangle, reflecting real-world engineering.
  * - Robust Data Structures: Clear separation between the logical geometry
@@ -16,10 +16,20 @@
  *   logical sections for enterprise-level maintainability.
  */
 
-import { SYSTEM_PACKS } from '@/data/systemPacks';
 import { getPatternById, type EgyptianPattern } from '@/lib/fabricator/presetUtils';
 import { BORDER_ORDER, partRefKey, placementFromBarType } from '@/lib/fabricator/assembly/partRef';
 import { normalizeOpeningType } from '@/lib/fabricator/openingType';
+import {
+  readSlidingTrackClearanceMm,
+  resolveEngineeringPackForGeometry,
+  resolveFrameDepthMmForTrackClearance,
+  type GeometryPackResolution,
+} from '@/lib/fabricator/studio/studioEngineeringBinding';
+import {
+  formatSlidingTrackClearanceError,
+  validateSlidingTrackClearanceMm,
+} from '@/lib/fabricator/studio/slidingTrackClearanceContract';
+import { resolveSystemPackProfiles } from '@/lib/fabricator/engineering/resolveSystemPackProfiles';
 import { FabricationData, Profile, WindowUnit } from '@/types/fabricator';
 import { FeatureFlagManager } from '../featureFlags';
 import {
@@ -36,6 +46,17 @@ import {
 } from './layoutGeometryHelpers';
 import { renderFrameLevelMullions, renderSashLevelMullions } from './manualMullionRenderer';
 import { addOpeningMechanisms } from './openingMechanisms';
+import {
+  contourToProfileCrossSection,
+  validateProfileContour,
+} from './profileContourGeometry';
+import {
+  classifyCrossSectionRepresentation,
+  FP3D002A_COMMERCIAL_SOURCE_STATUS,
+  FP3D002A_JOINT_GEOMETRY_STATUS,
+  type ComponentGeometryRepresentation,
+  type JointGeometryStatus,
+} from './profileRoleContour';
 // Tree-shakeable imports - only import what we use
 import {
     Box3,
@@ -256,6 +277,24 @@ export interface ProfileCrossSection {
         drainageChannels: Vector2[][];
         thermalBreakPosition?: number;
     };
+    /**
+     * FP-3D-001 — How this section was produced.
+     * Default / omitted ⇒ simplified rectangular (gold-tier procedural).
+     */
+    representation?: 'contour_derived' | 'simplified_rectangular';
+    contourProvenance?: {
+      kind: string;
+      label: string;
+      revision: string;
+      units: 'mm';
+      datum: { x: number; y: number; description: string };
+      warnings?: string[];
+    };
+    /** Present when contour was requested but rejected — preview must stay non-authoritative. */
+    contourValidationFailure?: {
+      code: string;
+      message: string;
+    };
 }
 
 /** Defines the data needed to construct a single mitered piece of a frame. */
@@ -281,6 +320,14 @@ export interface MiteredFrameData {
         position?: string;
         chambers?: Vector2[][];
         gasketGrooves?: Vector2[][];
+        /** FP-3D-001 */
+        representation?: 'contour_derived' | 'simplified_rectangular';
+        contourDerived?: boolean;
+        /**
+         * FP-3D-002A — Actual joint construction (not manufacturing cut rules).
+         * `hasMiter` / `miterAngle` remain visual labels only when this is butt_prismatic_*.
+         */
+        jointGeometryStatus?: JointGeometryStatus;
     };
 }
 
@@ -297,6 +344,8 @@ export interface SashData {
     cellId?: string;
     /** 'screen' for the fly-screen sash; undefined for glazed sashes. */
     sashKind?: 'glazed' | 'screen';
+    /** FP-3D-002A — Per-sash geometry representation (not assembly-wide accuracy). */
+    geometryRepresentation?: ComponentGeometryRepresentation;
 }
 
 /** Tag a BufferGeometry with its assembly part-ref key (read by Window3DGenerator). */
@@ -335,6 +384,48 @@ export interface FrameGeometry {
     fixedGlass: BufferGeometry[];
     fixedSpacers: BufferGeometry[];
     muntins?: BufferGeometry | BufferGeometry[]; // Support single merged geometry or array of parts
+    /**
+     * FP-STUDIO-001R — How pack profiles were resolved for this simplified preview.
+     * Not manufacturing authority. Exact DXF cross-section accuracy is not claimed.
+     * FrameGeometry is never a fabrication/cutting authority.
+     */
+    engineeringPackResolution?: GeometryPackResolution;
+    /**
+     * Preview authority label for UI.
+     * unresolved_fallback / fingerprint_mismatch_simplified must not be shown as exact resolved profiles.
+     * invalid_track_clearance_defaulted: stored clearance rejected; default track layout shown — not the saved value.
+     */
+    previewAuthority?:
+      | 'resolved_simplified'
+      | 'resolved_contour_derived'
+      | 'unresolved_fallback'
+      | 'fingerprint_mismatch_simplified'
+      | 'invalid_track_clearance_defaulted'
+      | 'invalid_contour_simplified_fallback';
+    /**
+     * FP-STUDIO-002R-CLOSE — When a persisted track clearance is invalid, preview uses default
+     * layout but preserves the stored source value for diagnosis (never auto-overwrites storage).
+     */
+    trackClearanceDiagnostic?: {
+      storedMm: number | null;
+      applied: 'validated' | 'system_default';
+      reason: string;
+    };
+    /**
+     * FP-3D-002A — Component-level geometry truth.
+     * A single contour-derived part must not be read as a fully accurate assembly.
+     */
+    componentGeometryStatus?: {
+      frame: ComponentGeometryRepresentation;
+      sashes: Array<{
+        cellId?: string;
+        sashKind?: SashData['sashKind'];
+        representation: ComponentGeometryRepresentation;
+      }>;
+      joints: JointGeometryStatus;
+      commercialSource: typeof FP3D002A_COMMERCIAL_SOURCE_STATUS.status;
+      glass: 'estimated_glazing_relationship';
+    };
 }
 
 // ============================================================================
@@ -581,11 +672,58 @@ export function createGoldTierProfileShape(
 
 /**
  * Creates the primary ProfileCrossSection object from a fabricator Profile.
+ * FP-3D-001: when `profile.contourGeometry` is present and valid, uses contour-derived
+ * outer + cavities instead of the simplified rectangular gold-tier shape.
+ * Invalid contour does not silently substitute another commercial profile — falls back
+ * to labeled simplified preview with contourValidationFailure.
  */
 export function generateProfileCrossSection(profile: Profile): ProfileCrossSection {
     const width = (profile.width || 50) / 1000; // to meters
     const depth = (profile.height || 50) / 1000;
     const thickness = (profile.thickness || 1.5) / 1000;
+
+    const contour = profile.contourGeometry;
+    if (contour) {
+      const validation = validateProfileContour(contour, {
+        widthMm: profile.width,
+        depthMm: profile.height ?? profile.width,
+      });
+      if (validation.ok) {
+        return contourToProfileCrossSection(contour, validation, profile);
+      }
+      // Fail closed on contour: simplified preview, explicitly labeled — no unrelated substitution.
+      const profileRole = (profile.profileRole ?? 'frame') as 'frame' | 'sash' | 'mullion' | 'transom';
+      const profileMaterial =
+        profile.material === 'upvc' || profile.material === 'aluminum' || profile.material === 'wood'
+          ? profile.material
+          : 'aluminum';
+      const goldTierResult = createGoldTierProfileShape(
+        width,
+        depth,
+        thickness,
+        profileRole,
+        profileMaterial as 'aluminum' | 'upvc' | 'steel',
+        true,
+      );
+      return {
+        shape: goldTierResult.shape,
+        width,
+        depth,
+        material: profile.material || 'aluminum',
+        color: profile.color,
+        glassPocket: {
+          width: width * 0.1,
+          depth: depth * 0.5,
+          offsetZ: 0,
+        },
+        metadata: goldTierResult.metadata,
+        representation: 'simplified_rectangular',
+        contourValidationFailure: {
+          code: validation.code,
+          message: validation.message,
+        },
+      };
+    }
     
     const profileRole = (profile.profileRole ?? 'frame') as 'frame' | 'sash' | 'mullion' | 'transom';
     const profileMaterial = (profile.material === 'upvc' || profile.material === 'aluminum' || profile.material === 'wood') ? profile.material : 'aluminum';
@@ -603,7 +741,8 @@ export function generateProfileCrossSection(profile: Profile): ProfileCrossSecti
             depth: depth * 0.5,
             offsetZ: 0,
         },
-        metadata: goldTierResult.metadata
+        metadata: goldTierResult.metadata,
+        representation: 'simplified_rectangular',
     };
 }
 
@@ -696,6 +835,11 @@ export function createGoldTierMiteredFrame(
     topMatrix.makeRotationX(0);
     topMatrix.setPosition(new Vector3(topX, topY, topZ));
     
+    const contourMeta = {
+      representation: profile.representation,
+      contourDerived: profile.representation === 'contour_derived',
+      jointGeometryStatus: FP3D002A_JOINT_GEOMETRY_STATUS,
+    };
     parts.push({
         shape: profile.shape,
         length: topLength,
@@ -710,7 +854,8 @@ export function createGoldTierMiteredFrame(
                 { type: 'corner_plate', position: 'right_end' }
             ],
             chambers: profile.metadata?.chambers,
-            gasketGrooves: profile.metadata?.gasketGrooves
+            gasketGrooves: profile.metadata?.gasketGrooves,
+            ...contourMeta,
         }
     });
     
@@ -731,7 +876,8 @@ export function createGoldTierMiteredFrame(
             reinforcement: cornerReinforcement,
             drainageChannels: true,
             chambers: profile.metadata?.chambers,
-            gasketGrooves: profile.metadata?.gasketGrooves
+            gasketGrooves: profile.metadata?.gasketGrooves,
+            ...contourMeta,
         }
     });
     
@@ -753,7 +899,8 @@ export function createGoldTierMiteredFrame(
             reinforcement: cornerReinforcement,
             hingeSide: true,
             chambers: profile.metadata?.chambers,
-            gasketGrooves: profile.metadata?.gasketGrooves
+            gasketGrooves: profile.metadata?.gasketGrooves,
+            ...contourMeta,
         }
     });
     
@@ -774,7 +921,8 @@ export function createGoldTierMiteredFrame(
             reinforcement: cornerReinforcement,
             lockSide: true,
             chambers: profile.metadata?.chambers,
-            gasketGrooves: profile.metadata?.gasketGrooves
+            gasketGrooves: profile.metadata?.gasketGrooves,
+            ...contourMeta,
         }
     });
     
@@ -1467,18 +1615,57 @@ function resolveSystemProfiles(
   glazingBeadProfile?: Profile;
   supportsFlyScreen: boolean;
   isThreeTrack: boolean;
+  packResolution: GeometryPackResolution;
+  slidingTrackClearanceM: number | null;
+  trackClearanceDiagnostic: FrameGeometry['trackClearanceDiagnostic'];
 } {
-  if (!windowUnit.systemPackId) {
-    return {
-      frameProfile: fallbackProfile,
-      sashProfile: fallbackProfile,
-      supportsFlyScreen: false,
-      isThreeTrack: false,
-    };
-  }
+  const packResolution = resolveEngineeringPackForGeometry(windowUnit);
 
-  const systemPack = SYSTEM_PACKS.find(pack => pack.meta.id === windowUnit.systemPackId);
-  const profiles = systemPack?.profiles ?? [];
+  // Unresolved / missing pack: do not use an unrelated catalog substitute.
+  // Preview continues with the unit component profile or a default profile shape —
+  // that fallback is a NON-AUTHORITATIVE simplified preview, not an exact resolved pack profile.
+  const profiles = packResolution.ok
+    ? resolveSystemPackProfiles(packResolution.pack)
+    : [];
+
+  let slidingTrackClearanceM: number | null = null;
+  let trackClearanceDiagnostic: FrameGeometry['trackClearanceDiagnostic'];
+  if (packResolution.ok) {
+    const rawStored = packResolution.pack.studioAssemblyGeometry?.slidingTrackClearanceMm;
+    const storedPresent =
+      rawStored !== undefined && rawStored !== null && !(typeof rawStored === 'string' && rawStored === '');
+    const mm = readSlidingTrackClearanceMm(packResolution.pack);
+    if (storedPresent) {
+      const depthMm = resolveFrameDepthMmForTrackClearance(packResolution.pack);
+      const validated = validateSlidingTrackClearanceMm(
+        mm ?? rawStored,
+        depthMm,
+      );
+      if (validated.ok) {
+        slidingTrackClearanceM = validated.valueMm / 1000;
+        trackClearanceDiagnostic = {
+          storedMm: validated.valueMm,
+          applied: 'validated',
+          reason: 'ok',
+        };
+      } else {
+        // Invalid persisted value: do not apply; show system-default track layout and expose diagnostic.
+        // Do not overwrite the stored configuration.
+        const storedMm =
+          typeof mm === 'number'
+            ? mm
+            : typeof rawStored === 'number' && Number.isFinite(rawStored)
+              ? rawStored
+              : null;
+        trackClearanceDiagnostic = {
+          storedMm,
+          applied: 'system_default',
+          reason: formatSlidingTrackClearanceError(validated),
+        };
+        slidingTrackClearanceM = null;
+      }
+    }
+  }
   const opening = normalizeOpeningType(windowUnit.type, windowUnit.grid);
   const door = isDoorUnit(windowUnit, pattern?.type);
 
@@ -1495,13 +1682,17 @@ function resolveSystemProfiles(
     (door
       ? profiles.find(profile => profile.profileRole === 'sash_door')
       : undefined) ??
+    // FP-3D-002A: sliding may fall back to sash_casement when packs (e.g. kompen)
+    // only publish that role — still prefer sash_sliding / sash when present.
     (opening === 'sliding'
       ? profiles.find(profile => profile.profileRole === 'sash_sliding') ??
-        profiles.find(profile => profile.profileRole === 'sash')
+        profiles.find(profile => profile.profileRole === 'sash') ??
+        profiles.find(profile => profile.profileRole === 'sash_casement')
       : profiles.find(profile => profile.profileRole === 'sash') ??
         profiles.find(profile => profile.profileRole === 'sash_casement')) ??
     profiles.find(profile => profile.profileRole === 'sash_sliding') ??
     profiles.find(profile => profile.profileRole === 'sash') ??
+    profiles.find(profile => profile.profileRole === 'sash_casement') ??
     fallbackProfile;
 
   const thresholdProfile =
@@ -1535,6 +1726,9 @@ function resolveSystemProfiles(
     glazingBeadProfile,
     supportsFlyScreen,
     isThreeTrack,
+    packResolution,
+    slidingTrackClearanceM,
+    trackClearanceDiagnostic,
   };
 }
 
@@ -1549,7 +1743,17 @@ function clampWithinFrameDepth(
   return Math.max(-limit, Math.min(limit, z));
 }
 
-function getSlidingTrackLayout(frameDepth: number, trackCount: number): {
+/**
+ * Sliding track Z layout inside frame depth (meters).
+ * Optional trackClearanceM overrides the default geometric clearance
+ * (from SystemPack.studioAssemblyGeometry.slidingTrackClearanceMm / 1000).
+ * Not CuttingCalibration.variations.assemblyClearance (cut-length only).
+ */
+function getSlidingTrackLayout(
+  frameDepth: number,
+  trackCount: number,
+  options?: { trackClearanceM?: number },
+): {
   trackPositions: number[];
   trackDepth: number;
   trackHeight: number;
@@ -1558,7 +1762,11 @@ function getSlidingTrackLayout(frameDepth: number, trackCount: number): {
   const safeDepth = Math.max(frameDepth, 0.04);
   const trackDepth = Math.min(0.015, safeDepth * 0.2);
   const trackHeight = Math.min(0.008, safeDepth * 0.12);
-  const trackClearance = Math.min(0.01, safeDepth * 0.15);
+  const defaultClearance = Math.min(0.01, safeDepth * 0.15);
+  const trackClearance =
+    typeof options?.trackClearanceM === 'number' && Number.isFinite(options.trackClearanceM) && options.trackClearanceM >= 0
+      ? options.trackClearanceM
+      : defaultClearance;
 
   if (trackCount <= 1) {
     return {
@@ -1667,7 +1875,11 @@ function generateGenericGeometries(
       normalizeOpeningType(windowUnit.type, windowUnit.grid) === 'sliding'
     );
     const trackCount = resolvedProfiles.isThreeTrack || resolvedProfiles.supportsFlyScreen ? 3 : 2;
-    const slidingTrackLayout = hasSlidingCells ? getSlidingTrackLayout(frameProfile.depth || 0.05, trackCount) : null;
+    const slidingTrackLayout = hasSlidingCells
+      ? getSlidingTrackLayout(frameProfile.depth || 0.05, trackCount, {
+          trackClearanceM: resolvedProfiles.slidingTrackClearanceM ?? undefined,
+        })
+      : null;
     const hasScreenTrack = trackCount === 3;
     const usableTracks = Math.max(1, trackCount - (hasScreenTrack ? 1 : 0));
     const slidingTrackByCell = windowUnit.grid
@@ -1980,6 +2192,7 @@ function generateGenericGeometries(
                     },
                     cellId: cell.id,
                     sashKind: 'glazed',
+                    geometryRepresentation: classifyCrossSectionRepresentation(sashProfile),
                 };
                 sashes.push(sashEntry);
             } else if (cell.type === 'fixed' || cell.type === 'panel') {
@@ -2105,6 +2318,7 @@ function generateGenericGeometries(
                     rotation: new Euler(0, 0, 0),
                 },
                 sashKind: 'screen',
+                geometryRepresentation: classifyCrossSectionRepresentation(screenSashProfile),
             });
         }
         // Frame-level manual mullions are already in `muntins` (see step 2 above).
@@ -2182,7 +2396,8 @@ function generateGenericGeometries(
                 openingPath: { 
                     position: new Vector3(0, 0, 0), // Centered for basic
                     rotation: new Euler(0, 0, 0),
-                }
+                },
+                geometryRepresentation: classifyCrossSectionRepresentation(sashProfile),
             };
             sashes.push(sashEntry);
 
@@ -2231,12 +2446,50 @@ function generateGenericGeometries(
         }
     }
 
+    const packRes = resolvedProfiles.packResolution;
+    const invalidTrackDefaulted =
+      resolvedProfiles.trackClearanceDiagnostic?.applied === 'system_default';
+    const frameRep = classifyCrossSectionRepresentation(frameProfile);
+    const sashReps = sashes.map((s) => ({
+      cellId: s.cellId,
+      sashKind: s.sashKind,
+      representation: s.geometryRepresentation ?? classifyCrossSectionRepresentation(sashProfile),
+    }));
+    const anyContourInvalid =
+      frameRep === 'invalid_contour_fallback' ||
+      sashReps.some((s) => s.representation === 'invalid_contour_fallback');
+    const anyContourDerived =
+      frameRep === 'contour_derived' ||
+      sashReps.some((s) => s.representation === 'contour_derived');
+    // previewAuthority remains a coarse pack/preview label — componentGeometryStatus is authoritative per part.
+    const previewAuthority: FrameGeometry['previewAuthority'] = !packRes.ok
+      ? 'unresolved_fallback'
+      : packRes.fingerprintMismatch
+        ? 'fingerprint_mismatch_simplified'
+        : invalidTrackDefaulted
+          ? 'invalid_track_clearance_defaulted'
+          : anyContourInvalid
+            ? 'invalid_contour_simplified_fallback'
+            : anyContourDerived
+              ? 'resolved_contour_derived'
+              : 'resolved_simplified';
+
     return {
         frame: { profile: frameProfile, parts: frameParts },
         sashes,
         fixedGlass,
         fixedSpacers,
-        muntins
+        muntins,
+        engineeringPackResolution: packRes,
+        previewAuthority,
+        trackClearanceDiagnostic: resolvedProfiles.trackClearanceDiagnostic,
+        componentGeometryStatus: {
+          frame: frameRep,
+          sashes: sashReps,
+          joints: FP3D002A_JOINT_GEOMETRY_STATUS,
+          commercialSource: FP3D002A_COMMERCIAL_SOURCE_STATUS.status,
+          glass: 'estimated_glazing_relationship',
+        },
     };
 }
 

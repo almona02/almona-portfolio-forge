@@ -125,11 +125,20 @@ import {
     buildPreviewRequestKey,
     isPreviewCommitCurrent,
 } from '@/lib/fabricator/engineering/previewIdentity';
+import {
+    resolveEngineeringPackForGeometry,
+    resolveFrameDepthMmForTrackClearance,
+} from '@/lib/fabricator/studio/studioEngineeringBinding';
+import {
+    formatSlidingTrackClearanceError,
+    validateSlidingTrackClearanceMm,
+} from '@/lib/fabricator/studio/slidingTrackClearanceContract';
 import { getPatternById } from '@/lib/fabricator/presetUtils';
 import { calculateExplodedTransforms } from '@/lib/3d/explodedViewUtils';
 import { createExplodedTransformController } from '@/lib/3d/applyExplodedTransforms';
 import { geometryPartRef } from '@/lib/3d/visualPartRefs';
 import { orientExtrudedPart } from '@/lib/3d/profileExtrusion';
+import { extrudeContourCrossSection } from '@/lib/3d/profileContourGeometry';
 import { SYSTEM_PACKS } from '@/data/systemPacks';
 import { hardwareModelLibrary } from '@/lib/3d/hardware/HardwareModelLibrary';
 import { generateHardwarePlaceholders, getHardwareColor } from '@/lib/3d/hardwarePlaceholder';
@@ -254,6 +263,17 @@ function MiteredFramePart({ part, material, enableShadows, userData }: { part: M
         // Original: ExtrudeGeometry for profile shapes
         // Use createChamberedProfileGeometry if chambers exist in metadata
         if (part.metadata?.chambers) {
+            // Contour-derived sections: bevel-off prismatic extrusion (accurate cavities / volume).
+            // Simplified gold-tier path may retain chambered bevel for preview aesthetics.
+            if (part.metadata.contourDerived || part.metadata.representation === 'contour_derived') {
+                const geom = extrudeContourCrossSection(
+                    { shape: part.shape as any, metadata: part.metadata as any },
+                    part.length,
+                );
+                orientExtrudedPart(geom, part);
+                geom.applyMatrix4(part.matrix);
+                return geom;
+            }
             // We need to reconstruct the full metadata structure expected by createChamberedProfileGeometry
             // Since createGoldTierMiteredFrame propagates the shape and metadata loosely, we adapt here.
             // But createChamberedProfileGeometry expects { shape, metadata: {...} }.
@@ -2177,6 +2197,33 @@ export const Window3DGenerator = forwardRef<Window3DGeneratorRef, Window3DGenera
     );
     const partListAvailable = showPartList ?? showControls;
 
+    /** Aligns with FrameGeometry.previewAuthority without a second full geometry pass. */
+    const previewAuthority = useMemo(() => {
+        const res = resolveEngineeringPackForGeometry(windowUnit);
+        if (!res.ok) return 'unresolved_fallback' as const;
+        if (res.fingerprintMismatch) return 'fingerprint_mismatch_simplified' as const;
+        const mm = res.pack.studioAssemblyGeometry?.slidingTrackClearanceMm;
+        if (mm !== undefined && mm !== null) {
+            const depthMm = resolveFrameDepthMmForTrackClearance(res.pack);
+            const check = validateSlidingTrackClearanceMm(mm, depthMm);
+            if (!check.ok) return 'invalid_track_clearance_defaulted' as const;
+        }
+        return 'resolved_simplified' as const;
+    }, [windowUnit]);
+
+    const trackClearanceDiagnosticReason = useMemo(() => {
+        const res = resolveEngineeringPackForGeometry(windowUnit);
+        if (!res.ok) return null;
+        const mm = res.pack.studioAssemblyGeometry?.slidingTrackClearanceMm;
+        if (mm === undefined || mm === null) return null;
+        const check = validateSlidingTrackClearanceMm(mm, resolveFrameDepthMmForTrackClearance(res.pack));
+        if (check.ok) return null;
+        return {
+            storedMm: typeof mm === 'number' && Number.isFinite(mm) ? mm : null,
+            reason: formatSlidingTrackClearanceError(check),
+        };
+    }, [windowUnit]);
+
     // Gold Tier Lighting State
     const [lightingPreset, setLightingPreset] = useState('cairoMidday');
     const [shadowQuality, setShadowQuality] = useState<'low' | 'medium' | 'high'>('medium');
@@ -2405,6 +2452,41 @@ export const Window3DGenerator = forwardRef<Window3DGeneratorRef, Window3DGenera
             {validation.errors.length > 0 ? (
                 <div className="sr-only" role="alert" aria-live="assertive">
                     {validation.errors.map((error) => error.message).join('. ')}
+                </div>
+            ) : null}
+
+            {/* FP-STUDIO-001R/002 — Non-authoritative preview banner (chrome, outside Canvas). */}
+            {previewAuthority === 'unresolved_fallback' ? (
+                <div
+                  className="absolute top-2 left-2 z-10 max-w-sm rounded border border-amber-600/50 bg-amber-950/80 px-3 py-2 text-xs text-amber-100 shadow"
+                  role="status"
+                >
+                  Engineering pack unresolved — showing fallback preview geometry (not an exact resolved profile; not manufacturing authority).
+                </div>
+            ) : null}
+            {previewAuthority === 'fingerprint_mismatch_simplified' ? (
+                <div
+                  className="absolute top-2 left-2 z-10 max-w-sm rounded border border-amber-600/50 bg-amber-950/80 px-3 py-2 text-xs text-amber-100 shadow"
+                  role="status"
+                >
+                  Profile fingerprint mismatch — simplified preview may not match the bound revision (not manufacturing authority).
+                </div>
+            ) : null}
+            {previewAuthority === 'invalid_track_clearance_defaulted' ? (
+                <div
+                  className="absolute top-2 left-2 z-10 max-w-sm rounded border border-destructive/50 bg-destructive/20 px-3 py-2 text-xs text-destructive-foreground shadow"
+                  role="status"
+                  data-testid="track-clearance-invalid-diagnostic"
+                  dir="auto"
+                >
+                  Saved sliding track clearance is invalid
+                  {trackClearanceDiagnosticReason?.storedMm != null
+                    ? ` (stored ${trackClearanceDiagnosticReason.storedMm} mm)`
+                    : ''}
+                  — showing system-default track layout, not the saved configuration. Storage was not overwritten.
+                  {trackClearanceDiagnosticReason?.reason
+                    ? ` ${trackClearanceDiagnosticReason.reason}`
+                    : ''}
                 </div>
             ) : null}
 

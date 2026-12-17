@@ -1,0 +1,12 @@
+PROPOSED DIFF ONLY — not applied to AGENTS.md
+
+--- a/AGENTS.md
++++ b/AGENTS.md
+-| Backend dev server | `python3 -m uvicorn api.prestige_endpoints:app --host 0.0.0.0 --port 8000` (from `python_backend/`) | 8000 | Requires `PATH` to include `/home/ubuntu/.local/bin` for pip-installed binaries |
++| Backend dev server | `python3 -m uvicorn apis.main:app --host 0.0.0.0 --port 8000` (from `python_backend/`) | 8000 | Matches Railway/Docker; `api.prestige_endpoints:app` remains an alternate module. Requires `PATH` to include `/home/ubuntu/.local/bin` for pip-installed binaries |
+
++### Agent Skills (AES)
++
++Institutional engineering skills live under `.agents/skills/` (see `.agents/README.md` and `.agents/manifest.yaml`). They are development-time procedural guidance subordinate to AICS-001 and do not replace CI or runtime enforcement.
++
+ (inserted immediately before ### Engineering documentation)

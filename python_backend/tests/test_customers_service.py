@@ -25,7 +25,7 @@ from models.api_v2_models import (
 
 
 # Reuse DummySupabase from repository tests
-from test_customers_repository import DummySupabase
+from .test_customers_repository import DummySupabase
 
 
 @pytest.fixture

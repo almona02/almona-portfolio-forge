@@ -8,6 +8,10 @@
 import React, { useState, useMemo } from 'react';
 import { DXFProfileImporter, type ImportedProfile } from '@/components/fabricator/smartscan/DXFProfileImporter';
 import { RoleTagger, type ProfileRole } from '@/components/fabricator/smartscan/RoleTagger';
+import {
+  decideContourAcceptance,
+  type DxfExtractResponse,
+} from '@/lib/fabricator/dxf/dxfContourBridge';
 import type { MutableSystemPack } from '@/types/tuning';
 import type { Profile } from '@/types/fabricator';
 
@@ -17,15 +21,19 @@ interface RoleManagerProps {
 }
 
 /**
- * Convert ImportedProfile to Profile type
+ * Convert ImportedProfile to Profile type.
+ * FP-DXF-001-CLOSE: never auto-accept contours from discovery alone.
+ * ContourGeometry attaches only after validationOk + explicit operator confirmation.
+ * Single candidate ≠ verified commercial profile.
  */
-function convertImportedToProfile(
+export function convertImportedToProfile(
   imported: ImportedProfile,
   role?: ProfileRole,
   systemCategory: 'aluminum' | 'upvc' = 'aluminum',
-  system?: MutableSystemPack
+  system?: MutableSystemPack,
+  options?: { operatorConfirmedContour?: boolean },
 ): Profile {
-  return {
+  const base: Profile = {
     id: imported.id,
     name: imported.name || imported.fileName.replace(/\.(dxf|dwg)$/i, ''),
     code: imported.name || imported.fileName,
@@ -50,9 +58,35 @@ function convertImportedToProfile(
       isThermalBreak: imported.isThermalBreak,
       svgPreview: imported.svgPreview,
       previewUrl: imported.previewUrl,
+      manufacturingAuthorityStatus: 'unavailable',
+      dxfContourPendingSelection:
+        Number(imported.metadata?.contourCandidateCount ?? 0) > 1,
+      dxfCommercialQualification: 'blocked',
     },
     calibrations: [],
     machiningMacros: [],
+  };
+
+  const extract = imported.metadata?.contourExtract as DxfExtractResponse | undefined;
+  const operatorConfirmed =
+    options?.operatorConfirmedContour === true ||
+    imported.metadata?.contourOperatorConfirmed === true;
+
+  const decision = decideContourAcceptance({
+    base,
+    extract,
+    operatorConfirmed,
+  });
+
+  return {
+    ...decision.profile,
+    profileRole: role ?? decision.profile.profileRole,
+    specifications: {
+      ...decision.profile.specifications,
+      dxfAcceptanceReason: decision.reason,
+      dxfContourPendingOperatorReview: decision.pendingOperatorReview,
+      dxfBlockingDiagnostics: decision.blockingDiagnostics,
+    },
   };
 }
 

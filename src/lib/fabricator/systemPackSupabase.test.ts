@@ -122,6 +122,28 @@ describe('listPackVersionsFromSupabase', () => {
     );
     await expect(listPackVersionsFromSupabase('pack-1', 'user-1')).resolves.toEqual([]);
   });
+
+  it('signed-out listing filters owner_user_id IS NULL and scope=global', async () => {
+    const historyChain = chainable({}, {
+      data: [
+        { id: 'hg', pack_id: 'pack-1', version: 1, spec: {}, change_note: null, source: 'initial_setup', created_by: null, created_at: '2026-11-05T00:00:00Z' },
+      ],
+      error: null,
+    });
+    mocks.chains['fabricator_system_pack_history'] = historyChain;
+    await listPackVersionsFromSupabase('pack-1', null);
+    expect(historyChain.is).toHaveBeenCalledWith('owner_user_id', null);
+    expect(historyChain.eq).toHaveBeenCalledWith('scope', 'global');
+    expect(historyChain.eq).not.toHaveBeenCalledWith('owner_user_id', expect.anything());
+  });
+
+  it('authenticated listing filters by owner_user_id only (tenant scope)', async () => {
+    const historyChain = chainable({}, { data: [], error: null });
+    mocks.chains['fabricator_system_pack_history'] = historyChain;
+    await listPackVersionsFromSupabase('pack-1', 'user-1');
+    expect(historyChain.eq).toHaveBeenCalledWith('owner_user_id', 'user-1');
+    expect(historyChain.is).not.toHaveBeenCalled();
+  });
 });
 
 describe('rollbackSystemPackInSupabase', () => {
