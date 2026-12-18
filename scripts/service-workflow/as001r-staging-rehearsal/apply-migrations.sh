@@ -3,7 +3,9 @@
 #
 # Preserves canonical version identities (exact version from filename) and never
 # marks a migration applied until its execution is verified with a targeted
-# catalog query. Idempotent: skips versions already present in the ledger.
+# catalog query. Already-recorded versions are RE-VERIFIED (ledger/effect
+# reconciliation) before skipping. Stops safely on any partial failure without
+# marking the failed version. Captures pre- and post-apply ledger evidence.
 set -euo pipefail
 
 OUT="${GITHUB_WORKSPACE:-.}/.artifacts/as001r-staging-rehearsal"
@@ -21,6 +23,10 @@ MIGRATIONS=(
   "20261218010000|as001r_quotes_rls_owner_scoped|SELECT relrowsecurity FROM pg_class WHERE oid='public.quotes'::regclass"
 )
 
+verify_effect() {
+  psql "$STAGING_DB_URL" -Atc "$1" | grep -q '^t$'
+}
+
 for entry in "${MIGRATIONS[@]}"; do
   IFS='|' read -r version name verify <<< "$entry"
   file="supabase/migrations/${version}_${name}.sql"
@@ -28,15 +34,21 @@ for entry in "${MIGRATIONS[@]}"; do
 
   if psql "$STAGING_DB_URL" -Atc \
       "SELECT 1 FROM supabase_migrations.schema_migrations WHERE version='${version}'" | grep -q '^1$'; then
-    echo "  already recorded; skipping" | tee -a "$OUT/01_apply.log"
-    continue
+    # Version already recorded: still re-verify the effect is actually present.
+    if verify_effect "$verify"; then
+      echo "  already recorded and verified; skipping" | tee -a "$OUT/01_apply.log"
+      continue
+    else
+      echo "::error::version ${version} is recorded but its effect is absent (ledger/object mismatch)" | tee -a "$OUT/01_apply.log"
+      exit 1
+    fi
   fi
 
   psql "$STAGING_DB_URL" -v ON_ERROR_STOP=1 -f "$file" > "$OUT/apply_${version}.log" 2>&1
   echo "  applied rc=0" | tee -a "$OUT/01_apply.log"
 
-  if ! psql "$STAGING_DB_URL" -Atc "$verify" | grep -q '^t$'; then
-    echo "::error::verification failed for ${version}" | tee -a "$OUT/01_apply.log"
+  if ! verify_effect "$verify"; then
+    echo "::error::verification failed for ${version}; not recorded" | tee -a "$OUT/01_apply.log"
     exit 1
   fi
   echo "  verified" | tee -a "$OUT/01_apply.log"
@@ -48,4 +60,8 @@ for entry in "${MIGRATIONS[@]}"; do
   echo "  recorded" | tee -a "$OUT/01_apply.log"
 done
 
+psql "$STAGING_DB_URL" -Atc \
+  "SELECT version || ' ' || COALESCE(name, '') FROM supabase_migrations.schema_migrations ORDER BY version" \
+  > "$OUT/post_ledger.txt" 2>>"$OUT/01_apply.log"
+echo "post-apply ledger captured" | tee -a "$OUT/01_apply.log"
 echo "apply complete" | tee -a "$OUT/01_apply.log"
