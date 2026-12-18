@@ -1,4 +1,6 @@
--- AS-001R rehearsal: production-shaped quotes table with RLS DISABLED (simulates staging OP-02).
+-- AS-001R rehearsal: staging-shaped quotes table (RLS DISABLED; twin-linkage
+-- columns digital_twin_code / portal_reference / related_service_ticket_id /
+-- machine_id intentionally ABSENT to reproduce the staging preflight gap).
 CREATE TYPE public.quote_status AS ENUM
   ('draft', 'sent', 'accepted', 'rejected', 'expired', 'pending');
 
@@ -7,8 +9,6 @@ CREATE TABLE public.quotes (
   quote_number text NOT NULL UNIQUE,
   user_id uuid REFERENCES auth.users(id),
   status public.quote_status NOT NULL DEFAULT 'draft',
-  digital_twin_code text,
-  portal_reference text,
   total_amount numeric,
   contact_name text,
   contact_email text,
@@ -29,7 +29,7 @@ $$;
 REVOKE ALL ON FUNCTION admin_private.has_any_role(text[]) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION admin_private.has_any_role(text[]) TO authenticated;
 
-INSERT INTO public.quotes (id, quote_number, user_id, status, digital_twin_code, portal_reference, total_amount, contact_email)
+INSERT INTO public.quotes (id, quote_number, user_id, status, total_amount, contact_email)
 VALUES
-  ('aaaaaaaa-0000-0000-0000-000000000001', 'QT-A', '11111111-1111-1111-1111-111111111111', 'sent', 'DTC-A', 'REF-A', 100, 'a@example.invalid'),
-  ('aaaaaaaa-0000-0000-0000-000000000002', 'QT-B', '22222222-2222-2222-2222-222222222222', 'sent', 'DTC-B', 'REF-B', 200, 'b@example.invalid');
+  ('aaaaaaaa-0000-0000-0000-000000000001', 'QT-A', '11111111-1111-1111-1111-111111111111', 'sent', 100, 'a@example.invalid'),
+  ('aaaaaaaa-0000-0000-0000-000000000002', 'QT-B', '22222222-2222-2222-2222-222222222222', 'sent', 200, 'b@example.invalid');

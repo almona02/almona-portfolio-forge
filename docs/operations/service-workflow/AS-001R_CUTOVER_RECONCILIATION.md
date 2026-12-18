@@ -29,11 +29,35 @@ Immutable Muse Spark review packets (SHA-256, preserved verbatim):
 ## Cutover candidate (ordered migration sequence)
 
 1. `20261121230000_service_prod_compatibility_p1_p6.sql` — reuse (prod enums/triggers/sequence)
-2. `20261218000000_as001r_portal_quote_lookup.sql` — new (version RPC + tighten grants)
-3. `20261218010000_as001r_quotes_rls_owner_scoped.sql` — new (staging quotes RLS + owner policies)
-4. `20261216100000_as001_service_access_boundary.sql` — reuse (ticket/message restrictive policies)
-5. `20261216101000_as001_private_service_media.sql` — reuse (private storage)
-6. `20261216102000_as001_service_rpc_and_warranty_authority.sql` — reuse (RPC grants + warranty)
+2. `20261216100000_as001_service_access_boundary.sql` — reuse (ticket/message restrictive policies)
+3. `20261216101000_as001_private_service_media.sql` — reuse (private storage)
+4. `20261216102000_as001_service_rpc_and_warranty_authority.sql` — reuse (RPC grants + warranty)
+5. `20261217000000_as001r_quotes_twin_linkage_compat.sql` — **new** (staging twin-linkage columns/indexes/trigger)
+6. `20261218000000_as001r_portal_quote_lookup.sql` — new (version RPC + tighten grants)
+7. `20261218010000_as001r_quotes_rls_owner_scoped.sql` — new (staging quotes RLS + owner policies)
+
+## Staging compatibility
+
+Live staging preflight showed `quotes` lacks `digital_twin_code`, `portal_reference`,
+and the twin-linkage indexes/trigger that `portal_quote_lookup` references. The
+historical `add_quote_twin_linkage.sql` (retired from the tree) was recovered from
+git history and reconciled against the production capture: its schema portion
+(columns `digital_twin_code`/`related_service_ticket_id`/`machine_id`/`portal_reference`,
+partial unique index `uq_quotes_digital_twin_code`, secondary indexes, `quotes_dtc_format`
+constraint, and `set_quote_digital_twin_code` trigger) is reproduced idempotently in
+`20261217000000_as001r_quotes_twin_linkage_compat.sql`, inserted before the RPC migration.
+
+The historical function returned a restricted `TABLE(...)` projection, while the
+production capture returns `SETOF quotes` (full row). The cutover keeps the
+production-captured definition (versioned in `20261218000000`); the `/lookup`
+endpoint projects rows to `QuoteSummary`, so no contact columns are exposed by the
+API. Direct RPC callers are owner-scoped by `q.user_id = auth.uid()`.
+
+**Internal-note visibility:** authenticated direct access to `ticket_messages`
+is governed by the AS-001 restrictive policies (`as001_message_read_boundary`/
+`as001_message_write_boundary`); the rehearsal battery asserts the customer sees
+only the public note while the assigned technician sees both public and internal
+notes — matching the intended customer/staff field-visibility contract.
 
 ## Verification runner and acceptance tests
 

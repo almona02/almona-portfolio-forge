@@ -19,11 +19,12 @@ DEVNULL = subprocess.DEVNULL
 
 CUTOVER = [
     MIG / "20261121230000_service_prod_compatibility_p1_p6.sql",
-    MIG / "20261218000000_as001r_portal_quote_lookup.sql",
-    MIG / "20261218010000_as001r_quotes_rls_owner_scoped.sql",
     MIG / "20261216100000_as001_service_access_boundary.sql",
     MIG / "20261216101000_as001_private_service_media.sql",
     MIG / "20261216102000_as001_service_rpc_and_warranty_authority.sql",
+    MIG / "20261217000000_as001r_quotes_twin_linkage_compat.sql",
+    MIG / "20261218000000_as001r_portal_quote_lookup.sql",
+    MIG / "20261218010000_as001r_quotes_rls_owner_scoped.sql",
 ]
 
 
