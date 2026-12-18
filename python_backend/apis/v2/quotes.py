@@ -259,9 +259,10 @@ def lookup_quotes(
         max_length=64,
         description="Search fragment",
     ),
-    supabase: Client = Depends(get_supabase),
+    auth: Dict = Depends(get_supabase_user),
 ):
     """Lookup quotes by number, twin code, or portal ref (RLS)."""
+    supabase: Client = auth["client"]
     try:
         rpc_response = supabase.rpc("portal_quote_lookup", {"_query": q}).execute()
     except Exception as exc:
