@@ -1,6 +1,6 @@
 # flake8: noqa
 
-from fastapi import APIRouter, Depends, Query, Request  # type: ignore
+from fastapi import APIRouter, Depends, HTTPException, Query, Request  # type: ignore
 from typing import Any, Dict, List, Optional
 import logging
 
@@ -9,7 +9,7 @@ from models.api_v2_models import QuoteLookupResponse, QuoteSummary
 from fastapi import Body  # type: ignore
 from pydantic import BaseModel, Field  # type: ignore
 from typing import List as _List
-from apis.v2.deps import get_supabase
+from apis.v2.deps import get_supabase, get_supabase_user
 from apis.v2.services.quote_service import QuoteService
 from apis.v2.services.quote_ownership import resolve_quote_owner
 from apis.v2.core.errors import (
@@ -259,9 +259,10 @@ def lookup_quotes(
         max_length=64,
         description="Search fragment",
     ),
-    supabase: Client = Depends(get_supabase),
+    auth: Dict = Depends(get_supabase_user),
 ):
     """Lookup quotes by number, twin code, or portal ref (RLS)."""
+    supabase: Client = auth["client"]
     try:
         rpc_response = supabase.rpc("portal_quote_lookup", {"_query": q}).execute()
     except Exception as exc:
@@ -480,12 +481,36 @@ def create_quote(
 )
 def dispatch_quote_to_erp(
     payload: ErpDispatchRequest = Body(...),
+    auth: Dict = Depends(get_supabase_user),
 ):
     """
     Enqueue ERP dispatch task. Requires Celery workers running.
+
+    Authorization: an authenticated admin/sales_rep/support profile may
+    dispatch. When the payload carries a quote id, the server-side quote row
+    (not the client body) is used and must belong to the caller unless the
+    caller is an admin. Rejected requests return before any task is enqueued.
     """
+    supabase: Client = auth["client"]
+    profile = supabase.table("profiles").select("role").eq("id", auth["id"]).execute()
+    profile_rows = getattr(profile, "data", None) or []
+    role = profile_rows[0].get("role") if profile_rows else None
+    if role not in ("admin", "sales_rep", "support"):
+        raise HTTPException(403, "Not authorized to dispatch ERP")
+    quote_id = (payload.quote_data or {}).get("id")
+    quote_data = payload.quote_data
+    if quote_id:
+        server_quote = supabase.table("quotes").select("*").eq("id", quote_id).execute()
+        server_rows = getattr(server_quote, "data", None) or []
+        if not server_rows:
+            raise HTTPException(404, "Quote not found")
+        server_data = server_rows[0]
+        owner_id = server_data.get("user_id")
+        if owner_id and owner_id != auth["id"] and role != "admin":
+            raise HTTPException(403, "Quote does not belong to the caller")
+        quote_data = server_data
     task = dispatch_invoice_task.delay(
-        payload.quote_data,
+        quote_data,
         payload.ai_costing,
         payload.compliance_data,
         payload.idempotency_key,
@@ -494,7 +519,7 @@ def dispatch_quote_to_erp(
     return ErpDispatchResponse(
         task_id=task.id,
         idempotency_key=payload.idempotency_key
-        or f"pending-{payload.quote_data.get('id') or payload.quote_data.get('quote_number', 'unknown')}",
+        or f"pending-{quote_data.get('id') or quote_data.get('quote_number', 'unknown')}",
         status="queued",
     )
 
@@ -507,8 +532,9 @@ def dispatch_quote_to_erp(
 def get_erp_status(
     request: Request,
     quote_id: str,
-    supabase: Client = Depends(get_supabase),
+    auth: Dict = Depends(get_supabase_user),
 ):
+    supabase: Client = auth["client"]
     try:
         resp = (
             supabase.table("erp_transaction_log")

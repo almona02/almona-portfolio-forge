@@ -87,6 +87,7 @@ def http_route(database, monkeypatch):
     # Load the real quote router; isolate only unrelated ERP startup and DB wiring.
     deps = ModuleType('apis.v2.deps')
     deps.get_supabase = lambda: database
+    deps.get_supabase_user = lambda: {"id": OWNER, "token": "test-token", "client": database}
     erp = ModuleType('tasks.erp_tasks')
     erp.dispatch_invoice_task = Mock()
     monkeypatch.setitem(sys.modules, 'apis.v2.deps', deps)

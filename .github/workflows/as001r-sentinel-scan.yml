@@ -1,0 +1,39 @@
+name: AS-001R Browser Sentinel Scan
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  sentinel-scan:
+    name: Browser credential sentinel scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.22.2'
+          cache: 'npm'
+      - name: Install deps
+        run: npm ci --no-audit --no-fund
+      - name: G-7 browser env unit tests
+        run: npx vitest run src/tests/security/clientEnv.test.ts src/tests/security/clientEnvAllowlist.test.ts
+      - name: Build with synthetic sentinels
+        env:
+          VITE_SUPABASE_SERVICE_ROLE_KEY: sb_secret_SENTINEL_SERVICE_ROLE_KEY_abc123_do_not_expose
+          VITE_INNOCUOUS_LOOKING_KEY: SENTINEL_INNOCUOUS_VALUE_xyz789
+          VITE_FAKE_SERVICE_JWT: eyJhbGciOiJub25lIn0.eyJyb2xlIjoic2VydmljZV9yb2xlIiwic2VudGluZWwiOnRydWV9.
+        run: npx vite build --mode production
+      - name: Scan dist for sentinel leaks (fail on any)
+        run: |
+          set -euo pipefail
+          for p in SENTINEL_SERVICE_ROLE_KEY SENTINEL_INNOCUOUS_VALUE eyJyb2xlIjoic2VydmljZV9yb2xl; do
+            if grep -R -F -q "$p" dist/; then
+              echo "::error::browser sentinel leaked: $p"
+              exit 1
+            fi
+            echo "clean: $p"
+          done

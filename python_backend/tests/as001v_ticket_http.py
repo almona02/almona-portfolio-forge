@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 from apis.v2 import deps
 from apis.v2.tickets import router
 from services.unified_ticket_service import UnifiedTicketService
-from test_ticket_access_scope import FakeClient, _seed_ticket
+from tests.test_ticket_access_scope import FakeClient, _seed_ticket
 
 
 @pytest.fixture

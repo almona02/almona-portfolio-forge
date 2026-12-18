@@ -1,0 +1,116 @@
+name: AS-001R Staging Rehearsal
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm_staging_ref:
+        description: "Type apnmoevmvihfzcnttctx to confirm the staging target"
+        required: true
+  # Operator-gated PR trigger: runs on the PR head (no merge), only when an
+  # operator applies the `staging-rehearsal` label. Never pull_request_target.
+  pull_request:
+    types: [labeled]
+
+permissions:
+  contents: read
+
+env:
+  STAGING_PROJECT_REF: apnmoevmvihfzcnttctx
+  PROD_PROJECT_REF: shfsebdncjnncqqnewfj
+
+concurrency:
+  group: as001r-staging-rehearsal
+  cancel-in-progress: false
+
+jobs:
+  rehearsal:
+    name: Staging rehearsal (almona02-staging only)
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.label.name == 'staging-rehearsal')
+    runs-on: ubuntu-latest
+    environment: staging
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+
+      - name: Positively validate staging DB and API targets
+        env:
+          CONFIRM: ${{ github.event.inputs.confirm_staging_ref }}
+          DB_URL: ${{ secrets.STAGING_DB_URL }}
+          API_URL: ${{ secrets.STAGING_SUPABASE_URL }}
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ] && [ "$CONFIRM" != "$STAGING_PROJECT_REF" ]; then
+            echo "::error::staging confirmation mismatch"
+            exit 1
+          fi
+          # Positive check: the DB connection must reference the staging project.
+          case "$DB_URL" in
+            *"$STAGING_PROJECT_REF"*) : ;;
+            *) echo "::error::STAGING_DB_URL does not reference $STAGING_PROJECT_REF"; exit 1 ;;
+          esac
+          # Positive check: the API origin must be the staging origin exactly.
+          if [ "$API_URL" != "https://${STAGING_PROJECT_REF}.supabase.co" ]; then
+            echo "::error::STAGING_SUPABASE_URL is not the staging API origin"; exit 1
+          fi
+          # Negative check: reject any production reference.
+          case "$DB_URL$API_URL" in
+            *"$PROD_PROJECT_REF"*) echo "::error::production project reference present"; exit 1 ;;
+          esac
+          echo "target positively confirmed: $STAGING_PROJECT_REF"
+
+      - name: Setup Supabase CLI
+        uses: supabase/setup-cli@v1
+        with:
+          version: latest
+
+      - name: Install psql and pg_dump
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq postgresql-client
+
+      - name: Link staging
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.STAGING_SUPABASE_ACCESS_TOKEN }}
+        run: supabase link --project-ref "$STAGING_PROJECT_REF"
+
+      - name: Pre-rehearsal capture (schema, ledger, recovery)
+        env:
+          STAGING_DB_URL: ${{ secrets.STAGING_DB_URL }}
+        run: bash scripts/service-workflow/as001r-staging-rehearsal/capture-preflight.sh
+
+      - name: Apply seven reviewed migrations (verify-before-mark)
+        env:
+          STAGING_DB_URL: ${{ secrets.STAGING_DB_URL }}
+        run: bash scripts/service-workflow/as001r-staging-rehearsal/apply-migrations.sh
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22.22.2'
+          cache: 'npm'
+
+      - name: Install deps
+        run: npm ci --no-audit --no-fund
+
+      - name: Managed Auth/PostgREST/Storage + internal_notes tests
+        env:
+          SUPABASE_URL: ${{ secrets.STAGING_SUPABASE_URL }}
+          SERVICE_ROLE_KEY: ${{ secrets.STAGING_SERVICE_ROLE_KEY }}
+          ANON_KEY: ${{ secrets.STAGING_ANON_KEY }}
+        run: |
+          mkdir -p .artifacts/as001r-staging-rehearsal
+          set -o pipefail
+          node scripts/service-workflow/as001r-staging-rehearsal/run-managed-tests.mjs 2>&1 | tee .artifacts/as001r-staging-rehearsal/02_tests.log
+
+      - name: Produce Muse Spark verification packet
+        if: always()
+        run: bash scripts/service-workflow/as001r-staging-rehearsal/produce-packet.sh
+
+      - name: Upload rehearsal evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: as001r-staging-rehearsal-evidence
+          path: .artifacts/as001r-staging-rehearsal/
