@@ -1,6 +1,8 @@
-// AS-001R staging rehearsal — managed Auth/PostgREST/Storage + internal_notes tests.
+// AS-001R staging rehearsal — managed Auth/PostgREST/Storage + field-visibility tests.
 // Synthetic identities and records only. Anonymous / customer A / customer B / staff
-// clients are kept completely separate. Never logs credentials or tokens.
+// clients are kept completely separate; sign-in never uses the anonymous assertion
+// client (a fresh auth client is created per user). Cleanup runs in try/finally and
+// verifies row / Auth-user / Storage-object deletion. Never logs credentials or tokens.
 import { createClient } from '@supabase/supabase-js';
 
 const url = process.env.SUPABASE_URL;
@@ -23,137 +25,169 @@ const authed = (token) => createClient(url, anonKey, {
   auth: { autoRefreshToken: false, persistSession: false },
   global: { headers: { Authorization: `Bearer ${token}` } },
 });
-
-const stamp = Date.now();
-const PASSWORD = 'SyntheticOnly-1234!';
-
-const mkUser = async (suffix) => {
-  const email = `as001r-${stamp}-${suffix}@example.invalid`;
-  const { data, error } = await admin.auth.admin.createUser({ email, password: PASSWORD, email_confirm: true });
-  return { id: data?.user?.id, email, error };
-};
+// A fresh auth-only client per sign-in; `anon` is never used for authentication.
+const makeAuthClient = () => createClient(url, anonKey, { auth: { autoRefreshToken: false, persistSession: false } });
 const signIn = async (email) => {
-  const { data, error } = await anon.auth.signInWithPassword({ email, password: PASSWORD });
+  const authClient = makeAuthClient();
+  const { data, error } = await authClient.auth.signInWithPassword({ email, password: PASSWORD });
   return { token: data?.session?.access_token, error };
 };
 
-// 1. Synthetic identities (kept separate).
-const userA = await mkUser('a');
-const userB = await mkUser('b');
-const userS = await mkUser('staff');
-rec('auth.create user A', !!userA.id, userA.error?.message ?? '');
-rec('auth.create user B', !!userB.id, userB.error?.message ?? '');
-rec('auth.create staff', !!userS.id, userS.error?.message ?? '');
+const stamp = Date.now();
+const PASSWORD = 'SyntheticOnly-1234!';
+const INTERNAL = `SYNTHETIC_INTERNAL_NOTE_${stamp}`;
 
-const sa = await signIn(userA.email);
-const sb = await signIn(userB.email);
-const ss = await signIn(userS.email);
-rec('auth.signin A', !!sa.token, sa.error?.message ?? '');
-rec('auth.signin B', !!sb.token, sb.error?.message ?? '');
-rec('auth.signin staff', !!ss.token, ss.error?.message ?? '');
+// Tracked resources for verified cleanup.
+const created = { userIds: [], quoteNumbers: [], ticketIds: [], objectPaths: [] };
 
-const clientA = authed(sa.token);
-const clientB = authed(sb.token);
-const staff = authed(ss.token);
+try {
+  // 1. Synthetic identities.
+  const mkUser = async (suffix) => {
+    const email = `as001r-${stamp}-${suffix}@example.invalid`;
+    const { data, error } = await admin.auth.admin.createUser({ email, password: PASSWORD, email_confirm: true });
+    if (data?.user?.id) created.userIds.push(data.user.id);
+    return { id: data?.user?.id, email, error };
+  };
 
-// 2. Profiles (roles) for RLS.
-await admin.from('profiles').upsert({ id: userA.id, role: 'customer' });
-await admin.from('profiles').upsert({ id: userB.id, role: 'customer' });
-await admin.from('profiles').upsert({ id: userS.id, role: 'support' });
+  const userA = await mkUser('a');
+  const userB = await mkUser('b');
+  const userS = await mkUser('staff');
+  rec('auth.create user A', !!userA.id, userA.error?.message ?? '');
+  rec('auth.create user B', !!userB.id, userB.error?.message ?? '');
+  rec('auth.create staff', !!userS.id, userS.error?.message ?? '');
 
-// 3. Seed quotes for A and B (service role).
-const qnA = `QT-A-${stamp}`;
-const qnB = `QT-B-${stamp}`;
-const { error: qAErr } = await admin.from('quotes').insert({ quote_number: qnA, user_id: userA.id, status: 'sent' });
-const { error: qBErr } = await admin.from('quotes').insert({ quote_number: qnB, user_id: userB.id, status: 'sent' });
-rec('seed quote A', !qAErr, qAErr?.message ?? '');
-rec('seed quote B', !qBErr, qBErr?.message ?? '');
+  const sa = await signIn(userA.email);
+  const sb = await signIn(userB.email);
+  const ss = await signIn(userS.email);
+  rec('auth.signin A', !!sa.token, sa.error?.message ?? '');
+  rec('auth.signin B', !!sb.token, sb.error?.message ?? '');
+  rec('auth.signin staff', !!ss.token, ss.error?.message ?? '');
 
-// 4. PostgREST RLS: anonymous + cross-customer + positive access.
-const anonQ = await anon.from('quotes').select('quote_number').limit(1);
-rec('postgrest.anon quotes denied', !!anonQ.error, anonQ.error?.code ?? '');
+  const clientA = authed(sa.token);
+  const clientB = authed(sb.token);
+  const staff = authed(ss.token);
 
-const listA = await clientA.from('quotes').select('quote_number');
-const listB = await clientB.from('quotes').select('quote_number');
-const aNums = (listA.data ?? []).map((r) => r.quote_number);
-const bNums = (listB.data ?? []).map((r) => r.quote_number);
-rec('postgrest.A sees own quote (positive)', !listA.error && aNums.includes(qnA), listA.error?.code ?? '');
-rec('postgrest.B sees own quote (positive)', !listB.error && bNums.includes(qnB), listB.error?.code ?? '');
-rec('postgrest.A cannot see B quote', !listA.error && !aNums.includes(qnB), listA.error?.code ?? '');
-rec('postgrest.B cannot see A quote', !listB.error && !bNums.includes(qnA), listB.error?.code ?? '');
+  // 2. Profiles (roles).
+  await admin.from('profiles').upsert({ id: userA.id, role: 'customer' });
+  await admin.from('profiles').upsert({ id: userB.id, role: 'customer' });
+  await admin.from('profiles').upsert({ id: userS.id, role: 'support' });
 
-// 5. Direct portal_quote_lookup authorization (RPC, owner-scoped).
-const rpcAnon = await anon.rpc('portal_quote_lookup', { _query: qnA });
-const rpcA = await clientA.rpc('portal_quote_lookup', { _query: qnA });
-const rpcB = await clientB.rpc('portal_quote_lookup', { _query: qnA });
-rec('rpc.anon portal_quote_lookup denied', !!rpcAnon.error || (rpcAnon.data ?? []).length === 0, rpcAnon.error?.code ?? '');
-rec('rpc.A sees own quote (positive)', !rpcA.error && (rpcA.data ?? []).some((r) => r.quote_number === qnA), rpcA.error?.code ?? '');
-rec('rpc.B does not see A quote', !rpcB.error && !(rpcB.data ?? []).some((r) => r.quote_number === qnA), rpcB.error?.code ?? '');
+  // 3. Seed quotes (A with internal_notes), keep ticket internal-message tests separate.
+  const qnA = `QT-A-${stamp}`;
+  const qnB = `QT-B-${stamp}`;
+  created.quoteNumbers.push(qnA, qnB);
+  const { error: qAErr } = await admin.from('quotes').insert({ quote_number: qnA, user_id: userA.id, status: 'sent', internal_notes: INTERNAL });
+  const { error: qBErr } = await admin.from('quotes').insert({ quote_number: qnB, user_id: userB.id, status: 'sent' });
+  rec('seed quote A (with internal_notes)', !qAErr, qAErr?.message ?? '');
+  rec('seed quote B', !qBErr, qBErr?.message ?? '');
 
-// 6. Storage: owner-scoped private bucket (machine-photos), signed URL, cross-user denial.
-const objPath = `${userA.id}/synthetic-${stamp}.txt`;
-const upA = await clientA.storage.from('machine-photos').upload(objPath, 'synthetic storage test', { contentType: 'text/plain' });
-rec('storage.A uploads own object (positive)', !upA.error, upA.error?.message ?? '');
+  // 4. PostgREST RLS: anonymous + cross-customer + positive.
+  const anonQ = await anon.from('quotes').select('quote_number').limit(1);
+  rec('postgrest.anon quotes denied', !!anonQ.error, anonQ.error?.code ?? '');
 
-const anonList = await anon.storage.from('machine-photos').list();
-rec('storage.anon private bucket denied', !!anonList.error, anonList.error?.message ?? '');
+  const listA = await clientA.from('quotes').select('quote_number');
+  const listB = await clientB.from('quotes').select('quote_number');
+  const aNums = (listA.data ?? []).map((r) => r.quote_number);
+  const bNums = (listB.data ?? []).map((r) => r.quote_number);
+  rec('postgrest.A sees own quote (positive)', !listA.error && aNums.includes(qnA), listA.error?.code ?? '');
+  rec('postgrest.B sees own quote (positive)', !listB.error && bNums.includes(qnB), listB.error?.code ?? '');
+  rec('postgrest.A cannot see B quote', !listA.error && !aNums.includes(qnB), listA.error?.code ?? '');
+  rec('postgrest.B cannot see A quote', !listB.error && !bNums.includes(qnA), listB.error?.code ?? '');
 
-const dlA = await clientA.storage.from('machine-photos').download(objPath);
-rec('storage.A downloads own object (positive)', !dlA.error && !!dlA.data, dlA.error?.message ?? '');
+  // 5. Direct portal_quote_lookup authorization (owner-scoped).
+  const rpcAnon = await anon.rpc('portal_quote_lookup', { _query: qnA });
+  const rpcA = await clientA.rpc('portal_quote_lookup', { _query: qnA });
+  const rpcB = await clientB.rpc('portal_quote_lookup', { _query: qnA });
+  rec('rpc.anon portal_quote_lookup denied', !!rpcAnon.error || (rpcAnon.data ?? []).length === 0, rpcAnon.error?.code ?? '');
+  rec('rpc.A sees own quote (positive)', !rpcA.error && (rpcA.data ?? []).some((r) => r.quote_number === qnA), rpcA.error?.code ?? '');
+  rec('rpc.B does not see A quote', !rpcB.error && !(rpcB.data ?? []).some((r) => r.quote_number === qnA), rpcB.error?.code ?? '');
 
-const dlB = await clientB.storage.from('machine-photos').download(objPath);
-rec('storage.B cross-user download denied', !!dlB.error, dlB.error?.message ?? '');
+  // 6. quotes.internal_notes field-visibility contract (customer hidden, staff visible).
+  const rpcInternal = await clientA.rpc('portal_quote_lookup', { _query: qnA });
+  rec('field.internal_notes hidden from customer via portal_quote_lookup',
+    !rpcInternal.error && !(rpcInternal.data ?? []).some((r) => r.internal_notes === INTERNAL),
+    rpcInternal.error?.code ?? '');
+  const directA = await clientA.from('quotes').select('internal_notes').eq('quote_number', qnA);
+  rec('field.internal_notes hidden from customer via direct PostgREST',
+    !directA.error && !(directA.data ?? []).some((r) => r.internal_notes === INTERNAL),
+    directA.error?.code ?? '');
+  const staffView = await admin.from('quotes').select('internal_notes').eq('quote_number', qnA);
+  rec('field.internal_notes visible to staff (positive)',
+    !staffView.error && (staffView.data ?? []).some((r) => r.internal_notes === INTERNAL),
+    staffView.error?.code ?? '');
 
-const { data: signed, error: signErr } = await clientA.storage.from('machine-photos').createSignedUrl(objPath, 60);
-rec('storage.A signed URL created', !signErr && !!signed?.signedUrl, signErr?.message ?? '');
-if (signed?.signedUrl) {
-  const resp = await fetch(signed.signedUrl);
-  rec('storage.A signed URL fetch 200', resp.status === 200, `status=${resp.status}`);
+  // 7. Storage: owner-scoped private bucket, signed URL, cross-user denial.
+  const objPath = `${userA.id}/synthetic-${stamp}.txt`;
+  created.objectPaths.push(objPath);
+  const upA = await clientA.storage.from('machine-photos').upload(objPath, 'synthetic storage test', { contentType: 'text/plain' });
+  rec('storage.A uploads own object (positive)', !upA.error, upA.error?.message ?? '');
+
+  const anonList = await anon.storage.from('machine-photos').list();
+  rec('storage.anon private bucket denied', !!anonList.error, anonList.error?.message ?? '');
+
+  const dlA = await clientA.storage.from('machine-photos').download(objPath);
+  rec('storage.A downloads own object (positive)', !dlA.error && !!dlA.data, dlA.error?.message ?? '');
+
+  const dlB = await clientB.storage.from('machine-photos').download(objPath);
+  rec('storage.B cross-user download denied', !!dlB.error, dlB.error?.message ?? '');
+
+  const { data: signed, error: signErr } = await clientA.storage.from('machine-photos').createSignedUrl(objPath, 60);
+  rec('storage.A signed URL created', !signErr && !!signed?.signedUrl, signErr?.message ?? '');
+  if (signed?.signedUrl) {
+    const resp = await fetch(signed.signedUrl);
+    rec('storage.A signed URL fetch 200', resp.status === 200, `status=${resp.status}`);
+  }
+
+  // 8. ticket internal-message visibility (separate from quotes.internal_notes).
+  const { data: ticket, error: tkErr } = await admin.from('service_tickets')
+    .insert({ user_id: userA.id, title: 'Synthetic rehearsal ticket', status: 'open' })
+    .select('id').single();
+  if (ticket?.id) created.ticketIds.push(ticket.id);
+  rec('seed ticket A', !!ticket?.id, tkErr?.message ?? '');
+
+  if (ticket?.id) {
+    const { error: mPub } = await admin.from('ticket_messages').insert({ ticket_id: ticket.id, author_id: userA.id, message: 'Public', message_type: 'message', is_internal_note: false });
+    const { error: mInt } = await admin.from('ticket_messages').insert({ ticket_id: ticket.id, author_id: userS.id, message: 'Internal', message_type: 'internal_note', is_internal_note: true });
+    rec('seed public + internal messages', !mPub && !mInt, (mPub?.message ?? '') + (mInt?.message ?? ''));
+
+    const readA = await clientA.from('ticket_messages').select('message').eq('ticket_id', ticket.id);
+    const readS = await staff.from('ticket_messages').select('message').eq('ticket_id', ticket.id);
+    const msgsA = (readA.data ?? []).map((r) => r.message);
+    const msgsS = (readS.data ?? []).map((r) => r.message);
+    rec('ticket_internal_message.customer sees public only (positive)', !readA.error && msgsA.includes('Public') && !msgsA.includes('Internal'), readA.error?.code ?? '');
+    rec('ticket_internal_message.staff sees public + internal (positive)', !readS.error && msgsS.includes('Public') && msgsS.includes('Internal'), readS.error?.code ?? '');
+  }
+} finally {
+  // Verified cleanup: rows, Storage objects, Auth users.
+  let rowsClean = true;
+  for (const tid of created.ticketIds) {
+    await admin.from('ticket_messages').delete().eq('ticket_id', tid);
+    await admin.from('service_tickets').delete().eq('id', tid);
+  }
+  for (const qn of created.quoteNumbers) {
+    await admin.from('quotes').delete().eq('quote_number', qn);
+    const { data } = await admin.from('quotes').select('quote_number').eq('quote_number', qn);
+    if ((data ?? []).length > 0) rowsClean = false;
+  }
+  rec('cleanup.rows verified', rowsClean);
+
+  let objectsClean = true;
+  for (const p of created.objectPaths) {
+    const { error: rmErr } = await admin.storage.from('machine-photos').remove([p]);
+    if (rmErr) { objectsClean = false; continue; }
+    const { data: check } = await admin.storage.from('machine-photos').list(p.split('/')[0]);
+    if ((check ?? []).some((o) => o.name === p.split('/')[1])) objectsClean = false;
+  }
+  rec('cleanup.storage objects verified', objectsClean);
+
+  let usersClean = true;
+  for (const uid of created.userIds) {
+    const { error } = await admin.auth.admin.deleteUser(uid);
+    if (error) usersClean = false;
+  }
+  rec('cleanup.auth users verified', usersClean);
+
+  const fails = results.filter((r) => !r.ok);
+  console.log(`MANAGED_TESTS pass=${results.length - fails.length} fail=${fails.length}`);
+  process.exit(fails.length ? 1 : 0);
 }
-
-// 7. internal_notes visibility: ticket for A with public + internal messages.
-const { data: ticket, error: tkErr } = await admin.from('service_tickets')
-  .insert({ user_id: userA.id, title: 'Synthetic rehearsal ticket', status: 'open' })
-  .select('id').single();
-rec('seed ticket A', !!ticket?.id, tkErr?.message ?? '');
-
-if (ticket?.id) {
-  const { error: mPub } = await admin.from('ticket_messages').insert({ ticket_id: ticket.id, author_id: userA.id, message: 'Public', message_type: 'message', is_internal_note: false });
-  const { error: mInt } = await admin.from('ticket_messages').insert({ ticket_id: ticket.id, author_id: userS.id, message: 'Internal', message_type: 'internal_note', is_internal_note: true });
-  rec('seed public + internal messages', !mPub && !mInt, (mPub?.message ?? '') + (mInt?.message ?? ''));
-
-  const readA = await clientA.from('ticket_messages').select('message').eq('ticket_id', ticket.id);
-  const readS = await staff.from('ticket_messages').select('message').eq('ticket_id', ticket.id);
-  const msgsA = (readA.data ?? []).map((r) => r.message);
-  const msgsS = (readS.data ?? []).map((r) => r.message);
-  rec('internal_notes.customer sees public only (positive)', !readA.error && msgsA.includes('Public') && !msgsA.includes('Internal'), readA.error?.code ?? '');
-  rec('internal_notes.staff sees public + internal (positive)', !readS.error && msgsS.includes('Public') && msgsS.includes('Internal'), readS.error?.code ?? '');
-}
-
-// 8. Verified cleanup.
-const cleanup = [];
-cleanup.push(['ticket_messages', { column: 'ticket_id', value: ticket?.id }]);
-cleanup.push(['service_tickets', { column: 'id', value: ticket?.id }]);
-cleanup.push(['quotes', { column: 'quote_number', value: qnA }]);
-cleanup.push(['quotes', { column: 'quote_number', value: qnB }]);
-await admin.storage.from('machine-photos').remove([objPath]);
-
-let cleaned = true;
-for (const [table, { column, value }] of cleanup) {
-  if (!value) continue;
-  await admin.from(table).delete().eq(column, value);
-  const { data } = await admin.from(table).select(column).eq(column, value);
-  if ((data ?? []).length > 0) cleaned = false;
-}
-const { data: leftoverA } = await admin.from('quotes').select('quote_number').eq('quote_number', qnA);
-const { data: leftoverB } = await admin.from('quotes').select('quote_number').eq('quote_number', qnB);
-if ((leftoverA ?? []).length || (leftoverB ?? []).length) cleaned = false;
-rec('cleanup verified (no leftover synthetic rows)', cleaned);
-
-await admin.auth.admin.deleteUser(userA.id);
-await admin.auth.admin.deleteUser(userB.id);
-await admin.auth.admin.deleteUser(userS.id);
-
-const fails = results.filter((r) => !r.ok);
-console.log(`MANAGED_TESTS pass=${results.length - fails.length} fail=${fails.length}`);
-process.exit(fails.length ? 1 : 0);

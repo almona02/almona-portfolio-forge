@@ -105,6 +105,7 @@ jobs:
           node scripts/service-workflow/as001r-staging-rehearsal/run-managed-tests.mjs 2>&1 | tee .artifacts/as001r-staging-rehearsal/02_tests.log
 
       - name: Produce Muse Spark verification packet
+        if: always()
         run: bash scripts/service-workflow/as001r-staging-rehearsal/produce-packet.sh
 
       - name: Upload rehearsal evidence
