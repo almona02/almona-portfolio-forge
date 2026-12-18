@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# AS-001R staging rehearsal — apply the seven reviewed migrations in runner order.
+#
+# Preserves canonical version identities (exact version from filename) and never
+# marks a migration applied until its execution is verified with a targeted
+# catalog query. Idempotent: skips versions already present in the ledger.
+set -euo pipefail
+
+OUT="${GITHUB_WORKSPACE:-.}/.artifacts/as001r-staging-rehearsal"
+mkdir -p "$OUT"
+: > "$OUT/01_apply.log"
+
+# version|name|verification (must print 't' on success)
+MIGRATIONS=(
+  "20261121230000|service_prod_compatibility_p1_p6|SELECT to_regprocedure('public.govern_ticket_transition(uuid,text,text,text,uuid)') IS NOT NULL"
+  "20261216100000|as001_service_access_boundary|SELECT EXISTS (SELECT 1 FROM pg_policies WHERE policyname='as001_ticket_read_boundary')"
+  "20261216101000|as001_private_service_media|SELECT EXISTS (SELECT 1 FROM pg_policies WHERE policyname='as001_sensitive_media_anon_boundary')"
+  "20261216102000|as001_service_rpc_and_warranty_authority|SELECT NOT has_function_privilege('anon','public.govern_ticket_assign(uuid,uuid,text,uuid)','EXECUTE')"
+  "20261217000000|as001r_quotes_twin_linkage_compat|SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='quotes' AND column_name='digital_twin_code')"
+  "20261218000000|as001r_portal_quote_lookup|SELECT to_regprocedure('public.portal_quote_lookup(text)') IS NOT NULL"
+  "20261218010000|as001r_quotes_rls_owner_scoped|SELECT relrowsecurity FROM pg_class WHERE oid='public.quotes'::regclass"
+)
+
+for entry in "${MIGRATIONS[@]}"; do
+  IFS='|' read -r version name verify <<< "$entry"
+  file="supabase/migrations/${version}_${name}.sql"
+  echo "== ${version} ${name} ==" | tee -a "$OUT/01_apply.log"
+
+  if psql "$STAGING_DB_URL" -Atc \
+      "SELECT 1 FROM supabase_migrations.schema_migrations WHERE version='${version}'" | grep -q '^1$'; then
+    echo "  already recorded; skipping" | tee -a "$OUT/01_apply.log"
+    continue
+  fi
+
+  psql "$STAGING_DB_URL" -v ON_ERROR_STOP=1 -f "$file" > "$OUT/apply_${version}.log" 2>&1
+  echo "  applied rc=0" | tee -a "$OUT/01_apply.log"
+
+  if ! psql "$STAGING_DB_URL" -Atc "$verify" | grep -q '^t$'; then
+    echo "::error::verification failed for ${version}" | tee -a "$OUT/01_apply.log"
+    exit 1
+  fi
+  echo "  verified" | tee -a "$OUT/01_apply.log"
+
+  # Mark applied only after execution AND verification.
+  psql "$STAGING_DB_URL" -v ON_ERROR_STOP=1 -c \
+    "INSERT INTO supabase_migrations.schema_migrations (version, statements, name) VALUES ('${version}', '{}'::text[], '${name}') ON CONFLICT (version) DO NOTHING" \
+    > /dev/null 2>>"$OUT/01_apply.log"
+  echo "  recorded" | tee -a "$OUT/01_apply.log"
+done
+
+echo "apply complete" | tee -a "$OUT/01_apply.log"
