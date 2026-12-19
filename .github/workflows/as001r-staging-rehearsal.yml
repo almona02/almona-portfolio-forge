@@ -27,7 +27,7 @@ jobs:
     name: Staging rehearsal (almona02-staging only)
     if: github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.label.name == 'staging-rehearsal')
     runs-on: ubuntu-latest
-    environment: almona-slice0-staging
+    environment: "almona-slice0-staging / staging"
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
