@@ -21,6 +21,7 @@ MIGRATIONS=(
   "20261217000000|as001r_quotes_twin_linkage_compat|SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='quotes' AND column_name='digital_twin_code')"
   "20261218000000|as001r_portal_quote_lookup|SELECT to_regprocedure('public.portal_quote_lookup(text)') IS NOT NULL"
   "20261218010000|as001r_quotes_rls_owner_scoped|SELECT relrowsecurity FROM pg_class WHERE oid='public.quotes'::regclass"
+  "20261219000000|as001r_quote_lookup_projection_and_notes|SELECT NOT has_column_privilege('authenticated','public.quotes','internal_notes','SELECT')"
 )
 
 verify_effect() {

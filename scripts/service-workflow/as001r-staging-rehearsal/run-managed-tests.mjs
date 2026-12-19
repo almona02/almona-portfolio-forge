@@ -1,8 +1,8 @@
 // AS-001R staging rehearsal — managed Auth/PostgREST/Storage + field-visibility tests.
-// Synthetic identities and records only. Anonymous / customer A / customer B / staff
-// clients are kept completely separate; sign-in never uses the anonymous assertion
-// client (a fresh auth client is created per user). Cleanup runs in try/finally and
-// verifies row / Auth-user / Storage-object deletion. Never logs credentials or tokens.
+// Synthetic identities only. Anonymous / customer A / customer B / staff clients are
+// kept separate; sign-in never uses the anonymous client. Cleanup runs in try/finally
+// and verifies row / Auth-user / Storage-object deletion. Unexpected exceptions are
+// reported (not suppressed). Never logs credentials or tokens.
 import { createClient } from '@supabase/supabase-js';
 
 const url = process.env.SUPABASE_URL;
@@ -25,7 +25,6 @@ const authed = (token) => createClient(url, anonKey, {
   auth: { autoRefreshToken: false, persistSession: false },
   global: { headers: { Authorization: `Bearer ${token}` } },
 });
-// A fresh auth-only client per sign-in; `anon` is never used for authentication.
 const makeAuthClient = () => createClient(url, anonKey, { auth: { autoRefreshToken: false, persistSession: false } });
 const signIn = async (email) => {
   const authClient = makeAuthClient();
@@ -36,12 +35,10 @@ const signIn = async (email) => {
 const stamp = Date.now();
 const PASSWORD = 'SyntheticOnly-1234!';
 const INTERNAL = `SYNTHETIC_INTERNAL_NOTE_${stamp}`;
-
-// Tracked resources for verified cleanup.
 const created = { userIds: [], quoteNumbers: [], ticketIds: [], objectPaths: [] };
+let fatalError = null;
 
 try {
-  // 1. Synthetic identities.
   const mkUser = async (suffix) => {
     const email = `as001r-${stamp}-${suffix}@example.invalid`;
     const { data, error } = await admin.auth.admin.createUser({ email, password: PASSWORD, email_confirm: true });
@@ -67,23 +64,25 @@ try {
   const clientB = authed(sb.token);
   const staff = authed(ss.token);
 
-  // 2. Profiles (roles).
   await admin.from('profiles').upsert({ id: userA.id, role: 'customer' });
   await admin.from('profiles').upsert({ id: userB.id, role: 'customer' });
   await admin.from('profiles').upsert({ id: userS.id, role: 'support' });
 
-  // 3. Seed quotes (A with internal_notes), keep ticket internal-message tests separate.
+  // Seed quotes (A with internal_notes), capture A's quote id.
   const qnA = `QT-A-${stamp}`;
   const qnB = `QT-B-${stamp}`;
   created.quoteNumbers.push(qnA, qnB);
-  const { error: qAErr } = await admin.from('quotes').insert({ quote_number: qnA, user_id: userA.id, status: 'sent', internal_notes: INTERNAL });
+  const { data: qA, error: qAErr } = await admin.from('quotes')
+    .insert({ quote_number: qnA, user_id: userA.id, status: 'sent', internal_notes: INTERNAL })
+    .select('id').single();
   const { error: qBErr } = await admin.from('quotes').insert({ quote_number: qnB, user_id: userB.id, status: 'sent' });
-  rec('seed quote A (with internal_notes)', !qAErr, qAErr?.message ?? '');
+  rec('seed quote A (with internal_notes)', !qAErr && !!qA?.id, qAErr?.message ?? '');
   rec('seed quote B', !qBErr, qBErr?.message ?? '');
 
-  // 4. PostgREST RLS: anonymous + cross-customer + positive.
+  // Anonymous quotes: RLS filters to zero rows (no disclosure). Distinguish empty
+  // (RLS-filtered) from error — either means no rows leaked.
   const anonQ = await anon.from('quotes').select('quote_number').limit(1);
-  rec('postgrest.anon quotes denied', !!anonQ.error, anonQ.error?.code ?? '');
+  rec('postgrest.anon quotes sees no rows', (anonQ.data ?? []).length === 0, anonQ.error?.code ?? '');
 
   const listA = await clientA.from('quotes').select('quote_number');
   const listB = await clientB.from('quotes').select('quote_number');
@@ -94,42 +93,55 @@ try {
   rec('postgrest.A cannot see B quote', !listA.error && !aNums.includes(qnB), listA.error?.code ?? '');
   rec('postgrest.B cannot see A quote', !listB.error && !bNums.includes(qnA), listB.error?.code ?? '');
 
-  // 5. Direct portal_quote_lookup authorization (owner-scoped).
+  // Direct portal_quote_lookup authorization (owner-scoped, projection).
   const rpcAnon = await anon.rpc('portal_quote_lookup', { _query: qnA });
   const rpcA = await clientA.rpc('portal_quote_lookup', { _query: qnA });
   const rpcB = await clientB.rpc('portal_quote_lookup', { _query: qnA });
-  rec('rpc.anon portal_quote_lookup denied', !!rpcAnon.error || (rpcAnon.data ?? []).length === 0, rpcAnon.error?.code ?? '');
+  rec('rpc.anon portal_quote_lookup no rows', (rpcAnon.data ?? []).length === 0, rpcAnon.error?.code ?? '');
   rec('rpc.A sees own quote (positive)', !rpcA.error && (rpcA.data ?? []).some((r) => r.quote_number === qnA), rpcA.error?.code ?? '');
   rec('rpc.B does not see A quote', !rpcB.error && !(rpcB.data ?? []).some((r) => r.quote_number === qnA), rpcB.error?.code ?? '');
 
-  // 6. quotes.internal_notes field-visibility contract (customer hidden, staff visible).
+  // quotes.internal_notes field contract (projection + column-level + staff accessor).
   const rpcInternal = await clientA.rpc('portal_quote_lookup', { _query: qnA });
   rec('field.internal_notes hidden from customer via portal_quote_lookup',
     !rpcInternal.error && !(rpcInternal.data ?? []).some((r) => r.internal_notes === INTERNAL),
     rpcInternal.error?.code ?? '');
-  const directA = await clientA.from('quotes').select('internal_notes').eq('quote_number', qnA);
-  rec('field.internal_notes hidden from customer via direct PostgREST',
-    !directA.error && !(directA.data ?? []).some((r) => r.internal_notes === INTERNAL),
-    directA.error?.code ?? '');
-  const staffView = await admin.from('quotes').select('internal_notes').eq('quote_number', qnA);
-  rec('field.internal_notes visible to staff (positive)',
-    !staffView.error && (staffView.data ?? []).some((r) => r.internal_notes === INTERNAL),
-    staffView.error?.code ?? '');
 
-  // 7. Storage: owner-scoped private bucket, signed URL, cross-user denial.
+  const directA = await clientA.from('quotes').select('internal_notes').eq('quote_number', qnA);
+  rec('field.internal_notes customer direct PostgREST denied',
+    !!directA.error || !(directA.data ?? []).some((r) => r.internal_notes === INTERNAL),
+    directA.error?.code ?? '');
+
+  const staffNotes = await staff.rpc('get_quote_internal_notes', { p_quote_id: qA?.id });
+  rec('field.internal_notes staff accessor returns value (positive)',
+    !staffNotes.error && staffNotes.data === INTERNAL,
+    staffNotes.error?.code ?? '');
+
+  const custNotes = await clientA.rpc('get_quote_internal_notes', { p_quote_id: qA?.id });
+  rec('field.internal_notes customer accessor returns null',
+    !custNotes.error && (custNotes.data === null || custNotes.data === undefined),
+    custNotes.error?.code ?? '');
+
+  // Storage: owner-scoped private bucket + signed URL + anon denial.
   const objPath = `${userA.id}/synthetic-${stamp}.txt`;
   created.objectPaths.push(objPath);
   const upA = await clientA.storage.from('machine-photos').upload(objPath, 'synthetic storage test', { contentType: 'text/plain' });
   rec('storage.A uploads own object (positive)', !upA.error, upA.error?.message ?? '');
 
   const anonList = await anon.storage.from('machine-photos').list();
-  rec('storage.anon private bucket denied', !!anonList.error, anonList.error?.message ?? '');
+  rec('storage.anon private bucket list denied', !!anonList.error || (anonList.data ?? []).length === 0, anonList.error?.message ?? '');
 
   const dlA = await clientA.storage.from('machine-photos').download(objPath);
   rec('storage.A downloads own object (positive)', !dlA.error && !!dlA.data, dlA.error?.message ?? '');
 
   const dlB = await clientB.storage.from('machine-photos').download(objPath);
   rec('storage.B cross-user download denied', !!dlB.error, dlB.error?.message ?? '');
+
+  const anonDl = await anon.storage.from('machine-photos').download(objPath);
+  rec('storage.anon direct-download denied', !!anonDl.error, anonDl.error?.message ?? '');
+
+  const anonSign = await anon.storage.from('machine-photos').createSignedUrl(objPath, 60);
+  rec('storage.anon signed-URL creation denied', !!anonSign.error, anonSign.error?.message ?? '');
 
   const { data: signed, error: signErr } = await clientA.storage.from('machine-photos').createSignedUrl(objPath, 60);
   rec('storage.A signed URL created', !signErr && !!signed?.signedUrl, signErr?.message ?? '');
@@ -138,7 +150,7 @@ try {
     rec('storage.A signed URL fetch 200', resp.status === 200, `status=${resp.status}`);
   }
 
-  // 8. ticket internal-message visibility (separate from quotes.internal_notes).
+  // Ticket internal-message visibility (separate from quotes.internal_notes).
   const { data: ticket, error: tkErr } = await admin.from('service_tickets')
     .insert({ user_id: userA.id, title: 'Synthetic rehearsal ticket', status: 'open' })
     .select('id').single();
@@ -157,8 +169,10 @@ try {
     rec('ticket_internal_message.customer sees public only (positive)', !readA.error && msgsA.includes('Public') && !msgsA.includes('Internal'), readA.error?.code ?? '');
     rec('ticket_internal_message.staff sees public + internal (positive)', !readS.error && msgsS.includes('Public') && msgsS.includes('Internal'), readS.error?.code ?? '');
   }
+} catch (e) {
+  fatalError = e;
+  rec('fatal.unexpected-exception', false, e?.message ?? String(e));
 } finally {
-  // Verified cleanup: rows, Storage objects, Auth users.
   let rowsClean = true;
   for (const tid of created.ticketIds) {
     await admin.from('ticket_messages').delete().eq('ticket_id', tid);
@@ -186,8 +200,9 @@ try {
     if (error) usersClean = false;
   }
   rec('cleanup.auth users verified', usersClean);
-
-  const fails = results.filter((r) => !r.ok);
-  console.log(`MANAGED_TESTS pass=${results.length - fails.length} fail=${fails.length}`);
-  process.exit(fails.length ? 1 : 0);
 }
+
+if (fatalError) console.error('FATAL', fatalError);
+const fails = results.filter((r) => !r.ok);
+console.log(`MANAGED_TESTS pass=${results.length - fails.length} fail=${fails.length}`);
+process.exit(fails.length ? 1 : 0);

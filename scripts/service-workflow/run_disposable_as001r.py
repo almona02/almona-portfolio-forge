@@ -25,6 +25,7 @@ CUTOVER = [
     MIG / "20261217000000_as001r_quotes_twin_linkage_compat.sql",
     MIG / "20261218000000_as001r_portal_quote_lookup.sql",
     MIG / "20261218010000_as001r_quotes_rls_owner_scoped.sql",
+    MIG / "20261219000000_as001r_quote_lookup_projection_and_notes.sql",
 ]
 
 
