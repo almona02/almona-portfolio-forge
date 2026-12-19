@@ -148,9 +148,15 @@ jobs:
                 --symmetric --cipher-algo AES256 --output cutover-recovery/pre-cutover.dump.gpg
           test -s cutover-recovery/pre-cutover.dump.gpg
           gpg --batch --pinentry-mode loopback --passphrase-file "$passfile" \
-            --decrypt cutover-recovery/pre-cutover.dump.gpg | pg_restore --list > /dev/null
+            --decrypt cutover-recovery/pre-cutover.dump.gpg | {
+              # Decode the entire archive to a discard sink (no live restore).
+              # Keep stdin open and drain any remaining bytes so GPG can finish
+              # authenticating the encrypted stream. pipefail still rejects errors.
+              pg_restore --exit-on-error --file=/dev/null
+              cat > /dev/null
+            }
           ( cd cutover-recovery && sha256sum pre-cutover.dump.gpg > pre-cutover.dump.gpg.sha256 )
-          echo 'Encrypted recovery archive created and archive catalog verified'
+          echo 'Encrypted recovery archive created and full archive stream decoded'
 
       # Abort before migration if recovery artifact upload fails.
       - name: Store encrypted recovery archive before applying migrations
