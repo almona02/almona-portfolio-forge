@@ -57,6 +57,8 @@ RESET ROLE;
 -- FIX3: internal_notes column-level protection + role-validated staff access.
 SELECT public.test_assert('authenticated cannot SELECT quotes.internal_notes',
   NOT has_column_privilege('authenticated', 'public.quotes', 'internal_notes', 'SELECT'));
+SELECT public.test_assert('authenticated cannot INSERT quotes.internal_notes',
+  NOT has_column_privilege('authenticated', 'public.quotes', 'internal_notes', 'INSERT'));
 SELECT public.test_assert('authenticated cannot UPDATE quotes.internal_notes',
   NOT has_column_privilege('authenticated', 'public.quotes', 'internal_notes', 'UPDATE'));
 SELECT public.test_assert('anon has no quotes table access',
@@ -69,6 +71,10 @@ SELECT public.test_assert('customer get_quote_internal_notes returns NULL',
   public.get_quote_internal_notes('aaaaaaaa-0000-0000-0000-000000000001') IS NULL);
 
 SET app.b1_uid = '55555555-5555-5555-5555-555555555555';
-SELECT public.test_assert('staff get_quote_internal_notes returns internal note',
+SELECT public.test_assert('support get_quote_internal_notes returns NULL',
+  public.get_quote_internal_notes('aaaaaaaa-0000-0000-0000-000000000001') IS NULL);
+
+SET app.b1_uid = '77777777-7777-7777-7777-777777777777';
+SELECT public.test_assert('sales_rep get_quote_internal_notes returns internal note',
   public.get_quote_internal_notes('aaaaaaaa-0000-0000-0000-000000000001') = 'SYNTHETIC_INTERNAL_NOTE');
 RESET ROLE;

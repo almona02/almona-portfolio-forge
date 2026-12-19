@@ -1,6 +1,7 @@
 // Optimized database queries for better performance
 
 import { supabase } from '@/lib/supabase';
+import { QUOTE_SAFE_COLUMNS } from '@/lib/data/quoteColumns';
 
 // Machine queries with optimized indexing
 export const machineQueries = {
@@ -157,7 +158,7 @@ export const quoteQueries = {
     let query = supabase
       .from('quotes')
       .select(`
-        *,
+        ${QUOTE_SAFE_COLUMNS},
         quote_items:quote_items(
           *,
           machine:machines(
@@ -217,7 +218,7 @@ export const quoteQueries = {
         notes: quoteData.notes,
         total_amount: quoteData.items.reduce((sum, item) => sum + (item.quantity * item.unit_price), 0)
       })
-      .select()
+      .select(QUOTE_SAFE_COLUMNS)
       .single();
 
     if (quoteError) {

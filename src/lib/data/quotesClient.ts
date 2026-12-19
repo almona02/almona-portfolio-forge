@@ -1,6 +1,7 @@
 import type { Database, QuoteStatus } from '@/types/database';
 import { z } from 'zod';
 import { table } from './clientCore';
+import { QUOTE_SAFE_COLUMNS } from './quoteColumns';
 
 const quoteItemSchema = z.object({
   product_id: z.string().uuid().nullable().optional(),
@@ -44,7 +45,7 @@ export async function createQuote(input: QuoteCreateInput): Promise<QuoteRow> {
   const { items: _items, ...quoteCore } = parsed;
   const { data, error } = await (table('quotes') as any)
     .insert(quoteCore as any)
-    .select('*')
+    .select(QUOTE_SAFE_COLUMNS)
     .single();
   if (error) throw error;
   // Items persistence could be added here if needed; omitted for brevity.
@@ -55,7 +56,7 @@ export async function updateQuoteStatus(id: string, status: QuoteStatus): Promis
   const { data, error } = await (table('quotes') as any)
     .update({ status, updated_at: new Date().toISOString() })
     .eq('id', id)
-    .select('*')
+    .select(QUOTE_SAFE_COLUMNS)
     .single();
   if (error) throw error; return data as QuoteRow;
 }

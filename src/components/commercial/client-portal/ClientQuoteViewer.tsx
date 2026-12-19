@@ -1,4 +1,4 @@
-﻿/**
+/**
  * Client Quote Viewer
  * 
  * Gold-tier component for clients to view and manage their quotes.
@@ -13,6 +13,7 @@
 
 import { formatCurrency } from '@/lib/i18n/formatters';
 import { supabase } from '@/lib/supabase';
+import { QUOTE_SAFE_COLUMNS } from '@/lib/data/quoteColumns';
 import { cn } from '@/lib/utils';
 import { CommercialPDFService } from '@/services/commercial/CommercialPDFService';
 import { Badge } from '@/shared/ui/ui/badge';
@@ -63,7 +64,7 @@ export const ClientQuoteViewer: React.FC<ClientQuoteViewerProps> = ({ customerId
     try {
       const { data, error } = await supabase
         .from('quotes')
-        .select('*')
+        .select(QUOTE_SAFE_COLUMNS)
         .eq('user_id', customerId)
         .order('created_at', { ascending: false });
 

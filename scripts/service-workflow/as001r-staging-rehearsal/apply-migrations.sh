@@ -22,6 +22,7 @@ MIGRATIONS=(
   "20261218000000|as001r_portal_quote_lookup|SELECT to_regprocedure('public.portal_quote_lookup(text)') IS NOT NULL"
   "20261218010000|as001r_quotes_rls_owner_scoped|SELECT relrowsecurity FROM pg_class WHERE oid='public.quotes'::regclass"
   "20261219000000|as001r_quote_lookup_projection_and_notes|SELECT NOT has_column_privilege('authenticated','public.quotes','internal_notes','SELECT')"
+  "20261219010000|as001r_quote_notes_staff_boundary|SELECT to_regprocedure('public.get_quote_internal_notes(uuid)') IS NOT NULL"
 )
 
 verify_effect() {

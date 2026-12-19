@@ -20,6 +20,7 @@
 import { useAuth } from '@/context/AuthContext';
 import { formatCurrency } from '@/lib/i18n/formatters';
 import { supabase } from '@/lib/supabase';
+import { QUOTE_SAFE_COLUMNS } from '@/lib/data/quoteColumns';
 import { getClientPortalSummary, type ClientPortalSummary } from '@/lib/data/clientPortalClient';
 import { cn } from '@/lib/utils';
 import { Badge } from '@/shared/ui/ui/badge';
@@ -76,7 +77,7 @@ export const ClientPortalDashboard: React.FC = () => {
         const [quotesResult, invoicesResult, accountSummary] = await Promise.all([
           supabase
             .from('quotes')
-            .select('*')
+            .select(QUOTE_SAFE_COLUMNS)
             .eq('user_id', userId)
             .order('created_at', { ascending: false })
             .limit(10),

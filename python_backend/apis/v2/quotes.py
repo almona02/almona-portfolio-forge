@@ -28,6 +28,18 @@ try:
 except Exception:  # pragma: no cover - celery optional
     celery_app = None
 
+# Customer-safe quote selection (excludes quotes.internal_notes, revoked from
+# `authenticated` by the AS-001R-FIX3 migration). The authenticated ERP dispatch
+# path must not `select('*')` on quotes.
+_QUOTE_SAFE_COLUMNS = (
+    "id,quote_number,user_id,status,title,description,notes,subtotal,tax_amount,"
+    "discount_amount,shipping_cost,total_amount,currency,valid_until,contact_info,"
+    "shipping_address,delivery_timeline,payment_terms,created_at,updated_at,sent_at,"
+    "accepted_at,contact_name,contact_email,contact_phone,company,project_description,"
+    "urgency,delivery_location,special_requirements,related_service_ticket_id,"
+    "machine_id,digital_twin_code,portal_reference"
+)
+
 
 class QuoteItem(BaseModel):
     product_id: Optional[str] = Field(
@@ -500,7 +512,7 @@ def dispatch_quote_to_erp(
     quote_id = (payload.quote_data or {}).get("id")
     quote_data = payload.quote_data
     if quote_id:
-        server_quote = supabase.table("quotes").select("*").eq("id", quote_id).execute()
+        server_quote = supabase.table("quotes").select(_QUOTE_SAFE_COLUMNS).eq("id", quote_id).execute()
         server_rows = getattr(server_quote, "data", None) or []
         if not server_rows:
             raise HTTPException(404, "Quote not found")

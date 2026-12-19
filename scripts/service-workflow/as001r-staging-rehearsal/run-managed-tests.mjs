@@ -49,24 +49,30 @@ try {
   const userA = await mkUser('a');
   const userB = await mkUser('b');
   const userS = await mkUser('staff');
+  const userSales = await mkUser('sales');
   rec('auth.create user A', !!userA.id, userA.error?.message ?? '');
   rec('auth.create user B', !!userB.id, userB.error?.message ?? '');
   rec('auth.create staff', !!userS.id, userS.error?.message ?? '');
+  rec('auth.create sales_rep', !!userSales.id, userSales.error?.message ?? '');
 
   const sa = await signIn(userA.email);
   const sb = await signIn(userB.email);
   const ss = await signIn(userS.email);
+  const sSales = await signIn(userSales.email);
   rec('auth.signin A', !!sa.token, sa.error?.message ?? '');
   rec('auth.signin B', !!sb.token, sb.error?.message ?? '');
   rec('auth.signin staff', !!ss.token, ss.error?.message ?? '');
+  rec('auth.signin sales_rep', !!sSales.token, sSales.error?.message ?? '');
 
   const clientA = authed(sa.token);
   const clientB = authed(sb.token);
   const staff = authed(ss.token);
+  const sales = authed(sSales.token);
 
   await admin.from('profiles').upsert({ id: userA.id, role: 'customer' });
   await admin.from('profiles').upsert({ id: userB.id, role: 'customer' });
   await admin.from('profiles').upsert({ id: userS.id, role: 'support' });
+  await admin.from('profiles').upsert({ id: userSales.id, role: 'sales_rep' });
 
   // Seed quotes (A with internal_notes), capture A's quote id.
   const qnA = `QT-A-${stamp}`;
@@ -112,10 +118,15 @@ try {
     !!directA.error || !(directA.data ?? []).some((r) => r.internal_notes === INTERNAL),
     directA.error?.code ?? '');
 
-  const staffNotes = await staff.rpc('get_quote_internal_notes', { p_quote_id: qA?.id });
-  rec('field.internal_notes staff accessor returns value (positive)',
-    !staffNotes.error && staffNotes.data === INTERNAL,
-    staffNotes.error?.code ?? '');
+  const salesNotes = await sales.rpc('get_quote_internal_notes', { p_quote_id: qA?.id });
+  rec('field.internal_notes sales_rep accessor returns value (positive)',
+    !salesNotes.error && salesNotes.data === INTERNAL,
+    salesNotes.error?.code ?? '');
+
+  const supportNotes = await staff.rpc('get_quote_internal_notes', { p_quote_id: qA?.id });
+  rec('field.internal_notes support accessor returns null',
+    !supportNotes.error && (supportNotes.data === null || supportNotes.data === undefined),
+    supportNotes.error?.code ?? '');
 
   const custNotes = await clientA.rpc('get_quote_internal_notes', { p_quote_id: qA?.id });
   rec('field.internal_notes customer accessor returns null',
