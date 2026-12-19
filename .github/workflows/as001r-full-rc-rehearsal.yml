@@ -1,0 +1,384 @@
+name: AS-001R Full RC Dependency Rehearsal (disposable)
+
+on:
+  pull_request:
+    types: [labeled]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: as001r-full-rc-rehearsal
+  cancel-in-progress: false
+
+jobs:
+  replay:
+    if: >-
+      github.event.pull_request.number == 193 &&
+      github.event.label.name == 'rc-dependency-rehearsal' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.head.ref == 'feat/as001r-cutover-qualification' &&
+      github.event.pull_request.base.ref == 'main'
+    runs-on: ubuntu-latest
+    # This approval releases only the production connection string to the
+    # read-only schema capture step. No production DDL/DML is ever executed.
+    environment: "almona main project / production"
+    timeout-minutes: 45
+    env:
+      QUALIFIED_SHA: 13e005b8e91c824c33963d66061720f32231b288
+      PROD_PROJECT_REF: shfsebdncjnncqqnewfj
+      STAGING_PROJECT_REF: apnmoevmvihfzcnttctx
+      REPLAY_CONTAINER: as001r-rc-replay
+      REPLAY_DB: rc_replay
+      REPLAY_IMAGE: supabase/postgres:17.6.1.136
+
+    steps:
+      - name: Checkout immutable qualified source
+        uses: actions/checkout@v4
+        with:
+          ref: 13e005b8e91c824c33963d66061720f32231b288
+          persist-credentials: false
+
+      - name: Verify all 53 ordered files against pinned LF SHA-256 manifest
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$QUALIFIED_SHA"
+          mkdir -p "$RUNNER_TEMP/rc-evidence"
+          cat > "$RUNNER_TEMP/rc-manifest.tsv" <<'MANIFEST'
+          1	20261111010000	b49a439bff6c94388167e820ee42dfbe32bf1ae162853abbbd1206569d00ac40	supabase/migrations/20261111010000_service_slice0_security_boundary.sql
+          2	OPS-B	3d1ebb991d7c9364293d4fb7e9bf298f8d050394bbb63f8cbcced2e905ea526f	docs/operations/slice0/staging_service_tickets_rls.sql
+          3	20261111180000	c66362e49eb49a89eb0486cca587c3a3de559b136d3035b5c5644d4ae8903f78	supabase/migrations/20261111180000_machine_identity_pr1.sql
+          4	20261111190000	878561f05a81ce867601397f058f5f3a3c7801b0beb6299ec4ca5834a7de2e4c	supabase/migrations/20261111190000_machine_identity_missing_serial_plate_evidence.sql
+          5	20261111200000	0c240878845b8ad0bd13372903779518cc44f24e10ae898c53984e1ab577beef	supabase/migrations/20261111200000_staging_machine_photos_and_ticket_number.sql
+          6	20261111210000	5629fa455fac240eb4a5051e264cf10f482a409ad1a3c53768c20eaa411dae62	supabase/migrations/20261111210000_service_workflow_b1_data_contract.sql
+          7	20261111220000	5cc58fce6cd1788e0243dedadf602b74a708174d83a005860c3bc6382b604cf1	supabase/migrations/20261111220000_service_workflow_b2_assignment.sql
+          8	20261112150000	23384c52bc1b9bdd85efc305c10e54d563f7b76857f4e3d445916216eabaec3a	supabase/migrations/20261112150000_service_workflow_security_remediation.sql
+          9	20261112170000	b3e56fe558dbef9a3d09fa29883a3b9cd52d6e1a9d668cbbd1c55eacf0ac528f	supabase/migrations/20261112170000_service_tickets_staff_select_via_caller_role.sql
+          10	20261112171000	3abc821ab39c76c96d86217a66b20e9b3926d0cfc4a5763fe1380744ae22247b	supabase/migrations/20261112171000_profiles_select_own_for_role_routing.sql
+          11	20261112171100	e74b5d0566b3b2716bdd236cba8075f97fd9539616918e40cf398db131c49297	supabase/migrations/20261112171100_profiles_select_staff_directory_for_assignment.sql
+          12	20261112180000	3248d40a9d1c3a5f6ab1c0f7a30dafefd25c190cdc032dbfb6e6c328c4166172	supabase/migrations/20261112180000_service_workflow_b3_visit_execution.sql
+          13	20261112190000	ea8100304af2de4a4725a9d6ab91049e4b992735d025d3d7919191d8ac0e771e	supabase/migrations/20261112190000_service_workflow_b3_visit_corrections.sql
+          14	20261112194500	227840626ef2aaf32f71aba5e2daf2a9922f904a0b75c6ad54fa064508122f35	supabase/migrations/20261112194500_service_workflow_b3_safety_path_final.sql
+          15	20261112200000	55e704410dd322ce57759fbe797ff4fdc785ee75b8d1d561a3fa36dd364a1f95	supabase/migrations/20261112200000_service_workflow_b3_f_b3_02_ack_binding.sql
+          16	20261112201500	49304afcf469ba6d9bce1545b1d8b140393e83a82b70508fd2cac21efc0ca5f7	supabase/migrations/20261112201500_service_workflow_b3_f_b3_03_lock_order.sql
+          17	20261112210000	4f04d4da09f5152b5aea27f2613f8d64d7219224714997a6643d12a9529e6433	supabase/migrations/20261112210000_service_workflow_b4_report_submission.sql
+          18	20261113013000	6ddbf845f717bcebfd3489a650658bac105546d443871185c83f4eb6e18c1ab6	supabase/migrations/20261113013000_service_workflow_b4_attachment_insert_definer.sql
+          19	20261115120000	1417c23a0f8a6d9762333f61764a125dcdfbbb867b02fe996f1239a8cf420693	supabase/migrations/20261115120000_service_workflow_b5_manager_review.sql
+          20	20261115140000	544dd5c8cca2f3731d754b8a27e9aca4b4d02c7a5eda213bfaac55f0e46dbe89	supabase/migrations/20261115140000_service_workflow_b5_f_b5_01_02_correction.sql
+          21	20261115150000	18d75014c8ad118b59b1f002004b8bde5198b38240f5ef9ce3cece4600b4d12b	supabase/migrations/20261115150000_service_workflow_b5_staging_b5_01_review_select.sql
+          22	20261115160000	48c8b2f34adcaae2510ed16733f94db4d073a5c44fcf42837160ea8144672af1	supabase/migrations/20261115160000_service_workflow_b6_acknowledgment_closure.sql
+          23	20261115170000	7aec3d9396472fed8515f7b1b23ec25e3fbdec6e6ec8141ec5aa82b96e837828	supabase/migrations/20261115170000_service_workflow_b6_f_b6_03_05_correction.sql
+          24	20261115171000	8c0ac6f6730eb6ad116f6f71e79217bc07d6a8fbf4f9f22f929a3785873e21b3	supabase/migrations/20261115171000_service_workflow_b6_integrity_targeting.sql
+          25	20261115171100	97933727cbaf11937a1fb91e14a5753130cf2d95258a0c0e863a7278f4f92326	supabase/migrations/20261115171100_service_workflow_b6_f_b6_08_reclose_auth.sql
+          26	20261115171200	c099f51ee612a768f11804f0a14e0fc4c69d22fb28e07e2be41bd46e0a2e0eec	supabase/migrations/20261115171200_service_workflow_b6_f_b6_09_event_seq_order.sql
+          27	20261115180000	5bd815922d1e841c6d4f5d8adb763c925165c255aab593baa993279c2a9d7a28	supabase/migrations/20261115180000_service_workflow_b7_share_audit.sql
+          28	20261115181000	21c7352cbbe09df3c984622662150bf230f71ad4e448cdf0161bfaa0f5768fe1	supabase/migrations/20261115181000_service_workflow_b7_f_b7_04_null_auth.sql
+          29	20261116180000	62255ac2329864f11aa19bf66eb72ff5a491935c8fd586820ea3c0cb9ccbbc1b	supabase/migrations/20261116180000_service_routines_lane_a_authoring.sql
+          30	20261116213000	9ac82cd81a818874ec76f54a77cea0589941019afde2e310da8e04256093f13e	supabase/migrations/20261116213000_service_routines_lane_a_stg01_stale_conflict.sql
+          31	20261117190000	3d39d6a2741a3519bbb5e144c1d4ff201048b224d1877b138f4b3c1423b223a0	supabase/migrations/20261117190000_service_routines_lane_b_job_pins.sql
+          32	20261118120000	aaa139b258499c628afd1acce129200515385c3ece7e857467913a930d0ff3f9	supabase/migrations/20261118120000_service_tickets_rls_enable_and_tech_header.sql
+          33	20261118130000	f478689fc326a00e2ee1d1c5425404a8021becbe82fffedd6ddbb2fac581f21d	supabase/migrations/20261118130000_service_routines_lane_c_checklist_execution.sql
+          34	20261118140000	00e28a9145d261e66745e94c66ac5da10490fbee4cb532671afb11e0443f6415	supabase/migrations/20261118140000_service_routines_lane_c_checklist_history_reader.sql
+          35	20261118210000	226d4245ca806cc1cfa8e501c37881a7409fa8c1b07c43e9122ffe030239220d	supabase/migrations/20261118210000_service_coverage_recurrence.sql
+          36	20261118220000	7f463441037eb83f3e6125870dd0d5849c8db47c59ef6dfe4c8bc06b2ad8e336	supabase/migrations/20261118220000_service_coverage_f_cov_cap_1.sql
+          37	20261118230000	cbb48f7a91eac61b9a5c2de716c951d625e3065acf9288c31764e20774e97e7b	supabase/migrations/20261118230000_service_daily_ops_do1_staff_workspace.sql
+          38	20261119190000	fa9db26a4b3a7d8d6595c1eaeaa9d89b95c5303b2e417de875a95f9bdd81406f	supabase/migrations/20261119190000_service_daily_ops_do2_technician_workspace.sql
+          39	20261119200000	55b02c37e82a89ed8dfe203718181b45215a8af419a791b1fabe22f5408e6e7c	supabase/migrations/20261119200000_service_daily_ops_do3_customer_workspace.sql
+          40	20261121003000	aeedf9ce1be9fe36f713b766daa640622f1ce63958869260e14e1dde995d0e70	supabase/migrations/20261121003000_service_coverage_auto_generation_scheduler.sql
+          41	20261121003100	37b92a58fc866aca07cb404f78521228d9f19bf487732f51ca0d82acc561faf6	supabase/migrations/20261121003100_service_coverage_scheduler_continuation_selection.sql
+          42	20261121220000	dc6681a3454e13e34c6d67817540025a04c28fa031aae3cc13efab852ed66779	supabase/migrations/20261121220000_service_coverage_clock_triggered_wake_host.sql
+          43	20261121223000	b8038880d741f4506cb0bae4e56e29146fba718c600aa05350353cc33c08d747	supabase/migrations/20261121223000_service_coverage_clock_wake_service_actor.sql
+          44	20261121224000	aac9492646b3276eea3d035c9dd087f74a41faba819bc97688a3bf623308b131	supabase/migrations/20261121224000_service_coverage_clock_wake_actor_binding.sql
+          45	20261121230000	86f684bd43beae4570b4ded254204d5d710f036fd81517adb2b0f8716d3075f0	supabase/migrations/20261121230000_service_prod_compatibility_p1_p6.sql
+          46	20261216100000	6ca4fc336976fec9651d1580e3ea53f93a9c88e53d270a21de46f7a821a7f1fa	supabase/migrations/20261216100000_as001_service_access_boundary.sql
+          47	20261216101000	ed20cc5e924199db3d37df093d41e8aecdb3f718779a0812836f7b67463c203f	supabase/migrations/20261216101000_as001_private_service_media.sql
+          48	20261216102000	ba1992352daaf4661f8f947113bdd836f90f1b4ec5378af4a19962040c9fad2f	supabase/migrations/20261216102000_as001_service_rpc_and_warranty_authority.sql
+          49	20261217000000	3888fd23b0a7873b81a5df5ac67833103103f366452a563f3c6bed9d29af7958	supabase/migrations/20261217000000_as001r_quotes_twin_linkage_compat.sql
+          50	20261218000000	75458c797e09e3ff313665674533230e7bdaafbe7bce314d1c8cff1f6b1798b6	supabase/migrations/20261218000000_as001r_portal_quote_lookup.sql
+          51	20261218010000	0bc24bdca53a7dcbd1df6d90f24b022385c84b4f987d35e6a3c7e1a2202f1324	supabase/migrations/20261218010000_as001r_quotes_rls_owner_scoped.sql
+          52	20261219000000	a669b0a4074ed24b3c84d7fda7795675dfb6c774edde993f9a4c81a6a717250f	supabase/migrations/20261219000000_as001r_quote_lookup_projection_and_notes.sql
+          53	20261219010000	3b7c365e5be159fb5499cf54af9d177a6170e41760f5591a1f9b22bcc627930d	supabase/migrations/20261219010000_as001r_quote_notes_staff_boundary.sql
+          MANIFEST
+          python3 - <<'PY'
+          import hashlib, os, pathlib, re
+          root = pathlib.Path(os.environ['GITHUB_WORKSPACE'])
+          manifest = pathlib.Path(os.environ['RUNNER_TEMP']) / 'rc-manifest.tsv'
+          rows = [line.split('\t') for line in manifest.read_text().splitlines()]
+          assert len(rows) == 53
+          assert [int(r[0]) for r in rows] == list(range(1,54))
+          assert rows[1][1] == 'OPS-B'
+          assert len({r[1] for r in rows if r[1] != 'OPS-B'}) == 52
+          for order, version, digest, path in rows:
+              assert version == 'OPS-B' or re.fullmatch(r'\d{14}', version)
+              assert not pathlib.Path(path).is_absolute() and '..' not in pathlib.Path(path).parts
+              actual = hashlib.sha256((root / path).read_bytes().replace(b'\r\n',b'\n')).hexdigest()
+              if actual != digest:
+                  raise SystemExit(f'manifest hash mismatch at step {order}: {path}')
+          print('Verified 53/53 file digests; 52 canonical versions plus OPS-B')
+          PY
+          cp "$RUNNER_TEMP/rc-manifest.tsv" "$RUNNER_TEMP/rc-evidence/manifest.tsv"
+
+      - name: Install PostgreSQL client
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq postgresql-client
+
+      - name: Capture production schema and non-sensitive metadata READ ONLY
+        env:
+          PROD_DB_URL: ${{ secrets.PROD_DB_URL }}
+          PGSSLMODE: require
+          PGCONNECT_TIMEOUT: '15'
+          PGOPTIONS: -c default_transaction_read_only=on
+        run: |
+          set -euo pipefail
+          umask 077
+          python3 - <<'PY'
+          import os, urllib.parse
+          p=os.environ['PROD_PROJECT_REF']; s=os.environ['STAGING_PROJECT_REF']
+          u=os.environ['PROD_DB_URL']
+          try:
+              d=urllib.parse.urlparse(u); h=d.hostname or ''; user=urllib.parse.unquote(d.username or '')
+              good=(s not in u and d.scheme in ('postgres','postgresql') and d.path=='/postgres'
+                    and (d.port or 5432)==5432 and bool(d.password)
+                    and ((h==f'db.{p}.supabase.co' and user=='postgres')
+                         or (h.endswith('.pooler.supabase.com') and user==f'postgres.{p}'))
+                    and set(urllib.parse.parse_qs(d.query)) <= {'sslmode','application_name'}
+                    and all(x in ('require','verify-ca','verify-full') for x in urllib.parse.parse_qs(d.query).get('sslmode',[])))
+          except Exception:
+              good=False
+          if not good:
+              raise SystemExit('Production read-only capture target rejected')
+          PY
+          psql "$PROD_DB_URL" -X -v ON_ERROR_STOP=1 -Atc "SHOW transaction_read_only" | grep -qx on
+          echo 'Production connection positively verified read-only'
+          capture="$RUNNER_TEMP/rc-capture"
+          mkdir -p "$capture"
+          # Schema-only: never copy actual application rows, Auth users, object
+          # bytes, tokens, password hashes, or secrets to the disposable DB.
+          # Never upload the schema archive or raw restore output.
+          pg_dump --schema-only --format=custom "$PROD_DB_URL" > "$capture/schema.dump"
+          psql "$PROD_DB_URL" -X -v ON_ERROR_STOP=1 -Atc \
+            "SELECT rolname FROM pg_roles WHERE rolname !~ '^pg_' ORDER BY rolname" > "$capture/roles.txt"
+          psql "$PROD_DB_URL" -X -v ON_ERROR_STOP=1 -Atc \
+            "SELECT version FROM supabase_migrations.schema_migrations ORDER BY version" > "$capture/ledger.txt"
+          psql "$PROD_DB_URL" -X -v ON_ERROR_STOP=1 -Atc \
+            "SELECT format('INSERT INTO supabase_migrations.schema_migrations(version,name,statements) VALUES (%L,%L,ARRAY[]::text[]);',version,name) FROM supabase_migrations.schema_migrations ORDER BY version" > "$capture/ledger.sql"
+          psql "$PROD_DB_URL" -X -v ON_ERROR_STOP=1 -Atc \
+            "SELECT format('INSERT INTO storage.buckets(id,name,public,file_size_limit,allowed_mime_types) VALUES (%L,%L,%L,%L,%L) ON CONFLICT(id) DO NOTHING;',id,name,public,file_size_limit,allowed_mime_types) FROM storage.buckets WHERE id IN ('ticket-attachments','machine-photos','service-visit-photos','profile-thumbnails','layout-thumbnails') ORDER BY id" > "$capture/buckets.sql"
+          psql "$PROD_DB_URL" -X -v ON_ERROR_STOP=1 -Atc \
+            "SELECT COALESCE(max((regexp_match(ticket_number,'^TKT-[0-9]{4}-([0-9]+)$'))[1]::bigint),0) FROM public.service_tickets" > "$capture/max-suffix.txt"
+          psql "$PROD_DB_URL" -X -v ON_ERROR_STOP=1 -Atc \
+            "SELECT current_setting('server_version'); SELECT 'ledger_count='||count(*) FROM supabase_migrations.schema_migrations; SELECT 'auth_count='||count(*) FROM auth.users; SELECT 'ticket_count='||count(*) FROM public.service_tickets; SELECT 'machine_count='||count(*) FROM public.machines;" > "$RUNNER_TEMP/rc-evidence/production_baseline_counts.txt"
+          # Assert live production still has no versions from this release, before replay.
+          python3 - <<'PY'
+          import os,pathlib
+          p=pathlib.Path(os.environ['RUNNER_TEMP'])
+          existing=set((p/'rc-capture/ledger.txt').read_text().splitlines())
+          ordered=[s.split('\t')[1] for s in (p/'rc-manifest.tsv').read_text().splitlines()]
+          overlap=existing.intersection(ordered)
+          if overlap: raise SystemExit('Detected existing canonical versions: '+','.join(sorted(overlap)))
+          print(f'Live ledger {len(existing)} baseline versions; 0 overlapping release versions')
+          PY
+          echo 'Read-only schema and non-sensitive metadata capture complete'
+
+      - name: Restore production schema on network-isolated disposable PG17
+        run: |
+          set -euo pipefail
+          umask 077
+          capture="$RUNNER_TEMP/rc-capture"
+          localpw="$(openssl rand -hex 24)"
+          printf '%s' "$localpw" > "$RUNNER_TEMP/rc-local-password"
+          docker pull "$REPLAY_IMAGE"
+          docker run -d --name "$REPLAY_CONTAINER" --network none \
+            -e POSTGRES_USER=supabase_admin -e POSTGRES_PASSWORD="$localpw" \
+            -e POSTGRES_DB=postgres "$REPLAY_IMAGE" > /dev/null
+          test "$(docker inspect --format '{{.HostConfig.NetworkMode}}' "$REPLAY_CONTAINER")" = none
+          local_psql() { docker exec -i --user root -e PGPASSWORD="$localpw" "$REPLAY_CONTAINER" psql -X -h 127.0.0.1 -U supabase_admin -v ON_ERROR_STOP=1 "$@"; }
+          ready=false
+          for attempt in $(seq 1 90); do
+            if local_psql -d postgres -Atc 'SELECT 1' 2>/dev/null | grep -qx 1; then ready=true; break; fi
+            sleep 2
+          done
+          test "$ready" = true
+          local_psql -d postgres -c 'CREATE DATABASE rc_replay TEMPLATE template0 OWNER postgres'
+          # Restore ownership/grants. Add any missing source role names as NOLOGIN
+          # roles on the isolated server; standard Supabase roles are image-provided.
+          while IFS= read -r role; do
+            [[ "$role" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || { echo 'Unexpected role shape'; exit 1; }
+            if ! local_psql -d postgres -Atc "SELECT 1 FROM pg_roles WHERE rolname='$role'" | grep -qx 1; then
+              local_psql -d postgres -q -c "CREATE ROLE \"$role\" NOLOGIN"
+            fi
+          done < "$capture/roles.txt"
+          docker cp "$capture/schema.dump" "$REPLAY_CONTAINER:/tmp/rc-schema.dump"
+          docker exec --user root "$REPLAY_CONTAINER" pg_restore --list /tmp/rc-schema.dump > "$capture/schema.toc"
+          if grep -Eq ' SCHEMA - public ' "$capture/schema.toc"; then
+            local_psql -d "$REPLAY_DB" -q -c 'DROP SCHEMA public CASCADE'
+          fi
+          # All restore commands below target the local container, not a DB URL.
+          if ! docker exec --user root -e PGPASSWORD="$localpw" "$REPLAY_CONTAINER" \
+            pg_restore --exit-on-error -h 127.0.0.1 -U supabase_admin -d "$REPLAY_DB" /tmp/rc-schema.dump \
+            > "$capture/restore.log" 2>&1; then
+            # Do not emit SQL bodies/statement text from the production schema dump.
+            grep -E 'pg_restore: error:' "$capture/restore.log" | cut -c1-300 | tail -n 8 || true
+            echo 'Schema restore failed on disposable target; no production mutation' >&2
+            exit 1
+          fi
+          local_psql -d "$REPLAY_DB" -q < "$capture/ledger.sql"
+          local_psql -d "$REPLAY_DB" -q < "$capture/buckets.sql"
+          local_psql -d "$REPLAY_DB" -Atc "SELECT current_database(),current_setting('server_version')" > "$RUNNER_TEMP/rc-evidence/disposable_server.txt"
+          echo 'Network-isolated schema clone restored; no production business rows copied'
+
+      - name: Seed representative synthetic legacy identities, machines and ticket numbers
+        run: |
+          set -euo pipefail
+          localpw="$(cat "$RUNNER_TEMP/rc-local-password")"
+          maxsuffix="$(cat "$RUNNER_TEMP/rc-capture/max-suffix.txt")"
+          [[ "$maxsuffix" =~ ^[0-9]+$ ]] && test "$maxsuffix" -ge 6
+          docker exec -i --user root -e PGPASSWORD="$localpw" "$REPLAY_CONTAINER" \
+            psql -X -h 127.0.0.1 -U supabase_admin -d "$REPLAY_DB" -v ON_ERROR_STOP=1 -v maxsuffix="$maxsuffix" <<'SQL'
+          BEGIN;
+          SELECT set_config('request.jwt.claim.role','service_role',true);
+          INSERT INTO auth.users (id,email,aud,role,raw_user_meta_data,raw_app_meta_data,created_at,updated_at)
+          SELECT ('00000000-0000-4000-8000-'||lpad(n::text,12,'0'))::uuid,
+            'rc-replay-'||n||'@example.invalid','authenticated','authenticated',
+            jsonb_build_object('full_name','Synthetic RC user '||n),
+            '{}'::jsonb,now(),now()
+          FROM generate_series(1,20) n;
+          UPDATE public.profiles SET role='support' WHERE id='00000000-0000-4000-8000-000000000003';
+          UPDATE public.profiles SET role='sales_rep' WHERE id='00000000-0000-4000-8000-000000000004';
+          UPDATE public.profiles SET role='admin' WHERE id='00000000-0000-4000-8000-000000000005';
+          UPDATE public.profiles SET role='technician' WHERE id='00000000-0000-4000-8000-000000000006';
+          INSERT INTO public.machines (id,name,model,serial_number,owner_id)
+          SELECT ('10000000-0000-4000-8000-'||lpad(n::text,12,'0'))::uuid,
+            'Synthetic RC machine '||n,'RC-TEST','RC-SERIAL-'||lpad(n::text,4,'0'),
+            '00000000-0000-4000-8000-000000000001'::uuid
+          FROM generate_series(1,13) n;
+          INSERT INTO public.service_tickets (id,ticket_number,user_id,title,type,priority,status)
+          SELECT ('20000000-0000-4000-8000-'||lpad(n::text,12,'0'))::uuid,
+            CASE WHEN n<=6 THEN 'TKT-2026-'||(:maxsuffix::bigint-6+n)::text ELSE 'LEGACY-RC-'||n END,
+            CASE WHEN n<=8 THEN '00000000-0000-4000-8000-000000000001'::uuid ELSE '00000000-0000-4000-8000-000000000002'::uuid END,
+            'Synthetic legacy ticket '||n,'technical'::ticket_type,'medium'::ticket_priority,'open'::ticket_status
+          FROM generate_series(1,15) n;
+          COMMIT;
+          DO $$
+          BEGIN
+            IF (SELECT count(*) FROM auth.users) <> 20 OR
+               (SELECT count(*) FROM public.machines) <> 13 OR
+               (SELECT count(*) FROM public.service_tickets) <> 15 OR
+               (SELECT count(*) FROM public.service_tickets WHERE ticket_number ~ '^TKT-[0-9]{4}-[0-9]+$') <> 6
+            THEN RAISE EXCEPTION 'Synthetic pre-cutover fixture mismatch'; END IF;
+          END $$;
+          SQL
+          echo 'Seeded synthetic production-shaped distribution: 20 users, 13 machines, 15 tickets, 6 formatted legacy numbers'
+
+      - name: Apply 53 exact reviewed steps on disposable PostgreSQL ONLY
+        run: |
+          set -euo pipefail
+          test "$(docker inspect --format '{{.HostConfig.NetworkMode}}' "$REPLAY_CONTAINER")" = none
+          localpw="$(cat "$RUNNER_TEMP/rc-local-password")"
+          out="$RUNNER_TEMP/rc-evidence/ordered_replay.log"
+          local_psql() { docker exec -i --user root -e PGPASSWORD="$localpw" "$REPLAY_CONTAINER" psql -X -q -h 127.0.0.1 -U supabase_admin -d "$REPLAY_DB" -v ON_ERROR_STOP=1 -v VERBOSITY=terse "$@"; }
+          test "$(local_psql -Atc 'SELECT current_database()')" = "$REPLAY_DB"
+          baseline="$(local_psql -Atc 'SELECT count(*) FROM supabase_migrations.schema_migrations')"
+          while IFS=$'\t' read -r order version digest file; do
+            printf 'STEP %s %s %s\n' "$order" "$version" "$file" | tee -a "$out"
+            if ! local_psql < "$file" > "$RUNNER_TEMP/rc-step.log" 2>&1; then
+              grep -E 'ERROR:|FATAL:' "$RUNNER_TEMP/rc-step.log" | cut -c1-400 | tail -n 10 | tee -a "$out" || true
+              echo "FAIL $order $version" | tee -a "$out"
+              exit 1
+            fi
+            if [ "$version" != OPS-B ]; then
+              name="$(basename "$file" .sql | cut -c16-)"
+              [[ "$version" =~ ^[0-9]{14}$ ]] && [[ "$name" =~ ^[A-Za-z0-9_]+$ ]]
+              local_psql -c "INSERT INTO supabase_migrations.schema_migrations(version,statements,name) VALUES ('$version',ARRAY[]::text[],'$name')"
+            fi
+            echo "PASS $order $version" | tee -a "$out"
+          done < "$RUNNER_TEMP/rc-manifest.tsv"
+          test "$(grep -c '^PASS ' "$out")" -eq 53
+          post="$(local_psql -Atc 'SELECT count(*) FROM supabase_migrations.schema_migrations')"
+          test "$post" -eq "$((baseline+52))"
+          echo "FULL_CHAIN pass=53 fail=0 ledger_baseline=$baseline ledger_final=$post" | tee -a "$out"
+
+      - name: Assert restored workflow, security boundaries and disabled scheduler
+        run: |
+          set -euo pipefail
+          localpw="$(cat "$RUNNER_TEMP/rc-local-password")"
+          maxsuffix="$(cat "$RUNNER_TEMP/rc-capture/max-suffix.txt")"
+          docker exec -i --user root -e PGPASSWORD="$localpw" "$REPLAY_CONTAINER" \
+            psql -X -h 127.0.0.1 -U supabase_admin -d "$REPLAY_DB" -v ON_ERROR_STOP=1 -v maxsuffix="$maxsuffix" 2>&1 <<'SQL' | tee "$RUNNER_TEMP/rc-evidence/post_replay_assertions.log"
+          CREATE FUNCTION public.rc_replay_assert(n text, ok boolean) RETURNS void LANGUAGE plpgsql AS $$
+          BEGIN
+            IF ok IS DISTINCT FROM true THEN RAISE EXCEPTION 'FAIL %', n; END IF;
+            RAISE NOTICE 'PASS %', n;
+          END $$;
+          GRANT EXECUTE ON FUNCTION public.rc_replay_assert(text,boolean) TO authenticated;
+          SELECT public.rc_replay_assert('legacy synthetic tickets preserved', (SELECT count(*)=15 FROM public.service_tickets));
+          SELECT public.rc_replay_assert('synthetic machines preserved', (SELECT count(*)=13 FROM public.machines));
+          SELECT public.rc_replay_assert('synthetic Auth users preserved', (SELECT count(*)=20 FROM auth.users));
+          SELECT public.rc_replay_assert('ticket number sequence synchronized', (SELECT last_value>=:maxsuffix::bigint FROM public.service_ticket_number_seq));
+          SELECT public.rc_replay_assert('governed workflow helpers present',
+            to_regprocedure('admin_private.workflow_resolve_actor(uuid)') IS NOT NULL AND
+            to_regprocedure('public.govern_ticket_transition(uuid,text,text,text,uuid)') IS NOT NULL AND
+            to_regprocedure('public.govern_ticket_assign(uuid,uuid,text,uuid)') IS NOT NULL AND
+            to_regclass('public.ticket_governance_audit') IS NOT NULL AND
+            to_regclass('public.service_jobs') IS NOT NULL AND to_regclass('public.service_job_visits') IS NOT NULL);
+          SELECT public.rc_replay_assert('scheduler remains disabled', (SELECT count(*)=1 AND bool_and(NOT enabled AND execution_actor_id IS NULL) FROM public.service_coverage_scheduler_settings));
+          SELECT public.rc_replay_assert('cron not installed', NOT EXISTS(SELECT 1 FROM pg_extension WHERE extname='pg_cron'));
+          SELECT public.rc_replay_assert('three sensitive buckets private', (SELECT count(*)=3 AND bool_and(NOT public) FROM storage.buckets WHERE id IN ('machine-photos','ticket-attachments','service-visit-photos')));
+          SELECT public.rc_replay_assert('anon quote and notes grants closed', NOT has_any_column_privilege('anon','public.quotes','SELECT') AND
+            NOT has_column_privilege('authenticated','public.quotes','internal_notes','SELECT') AND
+            NOT has_column_privilege('authenticated','public.quotes','internal_notes','INSERT') AND
+            NOT has_column_privilege('authenticated','public.quotes','internal_notes','UPDATE') AND
+            NOT has_function_privilege('anon','public.portal_quote_lookup(text)','EXECUTE'));
+          BEGIN;
+          INSERT INTO public.quotes(id,quote_number,user_id,status,internal_notes) VALUES
+            ('30000000-0000-4000-8000-000000000001','RC-QT-A','00000000-0000-4000-8000-000000000001','sent','SYNTHETIC RC INTERNAL'),
+            ('30000000-0000-4000-8000-000000000002','RC-QT-B','00000000-0000-4000-8000-000000000002','sent',NULL);
+          INSERT INTO public.ticket_messages(ticket_id,author_id,message,message_type,is_internal_note) VALUES
+            ('20000000-0000-4000-8000-000000000001','00000000-0000-4000-8000-000000000003','RC public','message',false),
+            ('20000000-0000-4000-8000-000000000001','00000000-0000-4000-8000-000000000003','RC private','internal_note',true);
+          SET LOCAL ROLE authenticated;
+          SET LOCAL request.jwt.claim.role='authenticated';
+          SET LOCAL request.jwt.claim.sub='00000000-0000-4000-8000-000000000001';
+          SET LOCAL request.jwt.claims='{"sub":"00000000-0000-4000-8000-000000000001","role":"authenticated"}';
+          SELECT public.rc_replay_assert('customer sees own quotes only', (SELECT count(*)=1 AND min(quote_number)='RC-QT-A' FROM public.quotes));
+          SELECT public.rc_replay_assert('customer lookup is owner scoped and projected', (SELECT count(*)=1 AND min(quote_number)='RC-QT-A' AND bool_and(NOT (to_jsonb(q) ? 'internal_notes')) FROM public.portal_quote_lookup('RC-QT') q));
+          SELECT public.rc_replay_assert('customer sees public ticket message only', (SELECT count(*)=1 AND min(message)='RC public' FROM public.ticket_messages WHERE ticket_id='20000000-0000-4000-8000-000000000001'));
+          SELECT public.rc_replay_assert('customer ticket isolation', NOT EXISTS(SELECT 1 FROM public.service_tickets WHERE user_id='00000000-0000-4000-8000-000000000002'));
+          SELECT public.rc_replay_assert('customer cannot read own commercial internal notes', public.get_quote_internal_notes('30000000-0000-4000-8000-000000000001') IS NULL);
+          SET LOCAL request.jwt.claim.sub='00000000-0000-4000-8000-000000000003';
+          SET LOCAL request.jwt.claims='{"sub":"00000000-0000-4000-8000-000000000003","role":"authenticated"}';
+          SELECT public.rc_replay_assert('support can read both ticket messages', (SELECT count(*)=2 FROM public.ticket_messages WHERE ticket_id='20000000-0000-4000-8000-000000000001'));
+          SELECT public.rc_replay_assert('support cannot read commercial internal notes', public.get_quote_internal_notes('30000000-0000-4000-8000-000000000001') IS NULL);
+          SELECT public.rc_replay_assert('governed assignment works with production enum', (public.govern_ticket_assign('20000000-0000-4000-8000-000000000001','00000000-0000-4000-8000-000000000006','Synthetic replay',NULL)).status::text='assigned');
+          SELECT public.rc_replay_assert('governed status transition works with production enum', (public.govern_ticket_transition('20000000-0000-4000-8000-000000000001','in_progress','Synthetic replay',NULL,NULL)).status::text='in_progress');
+          SET LOCAL request.jwt.claim.sub='00000000-0000-4000-8000-000000000004';
+          SET LOCAL request.jwt.claims='{"sub":"00000000-0000-4000-8000-000000000004","role":"authenticated"}';
+          SELECT public.rc_replay_assert('sales_rep notes accessor positive', public.get_quote_internal_notes('30000000-0000-4000-8000-000000000001')='SYNTHETIC RC INTERNAL');
+          RESET ROLE;
+          SET LOCAL request.jwt.claim.role='service_role';
+          SET LOCAL request.jwt.claim.sub='';
+          SET LOCAL request.jwt.claims='{"role":"service_role"}';
+          INSERT INTO public.service_tickets(id,user_id,title,type,priority,status) VALUES
+            ('20000000-0000-4000-8000-000000000099','00000000-0000-4000-8000-000000000001','RC numbering probe','technical','medium','open');
+          SELECT public.rc_replay_assert('new ticket receives unique nonempty number', (SELECT ticket_number IS NOT NULL AND ticket_number<>'' FROM public.service_tickets WHERE id='20000000-0000-4000-8000-000000000099'));
+          SELECT public.rc_replay_assert('new ticket number has no duplicate', (SELECT count(*)=count(DISTINCT ticket_number) FROM public.service_tickets));
+          SELECT 'numbering_probe_suffix='||COALESCE((regexp_match(ticket_number,'^TKT-[0-9]{4}-([0-9]+)$'))[1],'unmatched')||'; legacy_max_suffix='||:maxsuffix::text FROM public.service_tickets WHERE id='20000000-0000-4000-8000-000000000099';
+          ROLLBACK;
+          SQL
+          echo 'Post-replay assertion block completed'
+
+      - name: Dispose of local container and private capture, even on failure
+        if: always()
+        run: |
+          docker rm -f "$REPLAY_CONTAINER" >/dev/null 2>&1 || true
+          rm -rf "$RUNNER_TEMP/rc-capture" "$RUNNER_TEMP/rc-local-password" "$RUNNER_TEMP/rc-step.log"
+
+      - name: Upload sanitized full-chain rehearsal evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: as001r-full-rc-rehearsal-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/rc-evidence/
+          if-no-files-found: error
+          retention-days: 30
