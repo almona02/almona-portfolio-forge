@@ -487,7 +487,7 @@ export const QuoteProvider: React.FC<QuoteProviderProps> = ({ children }) => {
         .single();
 
       if (error) throw error;
-      setCurrentQuote(data);
+      setCurrentQuote(data as any);
 
       // Update quote items in database
       await saveQuoteItemsToDatabase(currentQuote.id, quoteItems);
@@ -544,7 +544,7 @@ export const QuoteProvider: React.FC<QuoteProviderProps> = ({ children }) => {
       type QuoteWithItems = Database['public']['Tables']['quotes']['Row'] & {
         quote_items?: Array<Database['public']['Tables']['quote_items']['Row'] & { products?: Database['public']['Tables']['products']['Row'] }>;
       };
-      const q = quote as QuoteWithItems;
+      const q = quote as unknown as QuoteWithItems;
       setCurrentQuote(q);
 
       // Convert database quote items to local format

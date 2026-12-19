@@ -129,7 +129,7 @@ export const ClientDocumentCenter: React.FC<ClientDocumentCenterProps> = ({ cust
           .single();
 
         if (quote) {
-          const pdfBlob = await CommercialPDFService.generateQuotePDF(quote);
+          const pdfBlob = await CommercialPDFService.generateQuotePDF(quote as any);
           const url = URL.createObjectURL(pdfBlob);
           const a = document.createElement('a');
           a.href = url;
