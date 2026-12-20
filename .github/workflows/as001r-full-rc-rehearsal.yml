@@ -184,7 +184,7 @@ jobs:
           CREATE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql STABLE AS $$ SELECT NULL::uuid $$;
           CREATE TYPE public.ticket_status AS ENUM ('open','assigned','closed','cancelled');
           CREATE TYPE public.ticket_priority AS ENUM ('low','medium','high','urgent','critical');
-          CREATE TABLE public.service_tickets(id uuid,status text,priority text,ticket_number text);
+          CREATE TABLE public.service_tickets(id uuid PRIMARY KEY,user_id uuid,title text,type text,status text,priority text,ticket_number text UNIQUE NOT NULL);
           CREATE TABLE public.quotes(id uuid,user_id uuid);
           CREATE TABLE public.warranty_registrations(id uuid);
           CREATE TABLE public.warranty_plans(id uuid);
@@ -218,6 +218,14 @@ jobs:
             echo "TAIL_CATALOG step=$order pass=1"
           done
           echo 'TAIL_CATALOG pass=10 fail=0'
+          # Run the same 16-session harness on the actual installed forward-only
+          # allocator before we ask the operator to approve the restored replay.
+          probe_sql -d rc_tail_contract -c "SELECT setval('public.service_ticket_number_seq',39890068,true)" </dev/null
+          REPLAY_CONTAINER="$PROBE" REPLAY_DB=rc_tail_contract RC_LOCAL_PASSWORD="$localpw" \
+            RC_NUMBERING_DIR="$RUNNER_TEMP/rc-image-numbering" \
+            RC_NUMBERING_EVIDENCE_DIR="$RUNNER_TEMP/rc-image-numbering-evidence" \
+            bash scripts/service-workflow/as001r-concurrent-numbering.sh
+          echo 'Credential-free concurrent numbering harness passed'
           echo "image=$image" >> "$GITHUB_OUTPUT"
           echo "Image contract PASS: PG17.4, eight matching extension versions, schema archive and pgTAP ACL restored; immutable image $image"
 
@@ -573,52 +581,10 @@ jobs:
       - name: Concurrent ticket numbering on full restored schema (16 independent sessions)
         run: |
           set -euo pipefail
-          test "$(docker inspect --format '{{.HostConfig.NetworkMode}}' "$REPLAY_CONTAINER")" = none
-          localpw="$(cat "$RUNNER_TEMP/rc-local-password")"
-          local_psql() { docker exec -i --user root -e PGPASSWORD="$localpw" "$REPLAY_CONTAINER" psql -X -qAt -h 127.0.0.1 -U supabase_admin -d "$REPLAY_DB" -v ON_ERROR_STOP=1 "$@"; }
-          baseline="$(local_psql -c 'SELECT last_value FROM public.service_ticket_number_seq' </dev/null)"
-          [[ "$baseline" =~ ^[0-9]+$ ]]
-          dir="$RUNNER_TEMP/rc-numbering"
-          mkdir -p "$dir"
-          pids=()
-          for i in $(seq 1 16); do
-            id="$(printf '40000000-0000-4000-8000-%012d' "$i")"
-            (
-              local_psql -v ticket_id="$id" <<'SQL'
-          BEGIN;
-          SET LOCAL statement_timeout='20s';
-          SET LOCAL request.jwt.claim.role='service_role';
-          SET LOCAL request.jwt.claims='{"role":"service_role"}';
-          DO $ BEGIN PERFORM pg_sleep(0.5); END $;
-          INSERT INTO public.service_tickets(id,user_id,title,type,priority,status) VALUES
-            (:'ticket_id'::uuid,'00000000-0000-4000-8000-000000000001','RC concurrent numbering','technical','medium','open')
-          RETURNING ticket_number;
-          COMMIT;
-          SQL
-            ) > "$dir/$i.out" 2> "$dir/$i.err" &
-            pids+=("$!")
-          done
-          failed=0
-          for i in "${!pids[@]}"; do
-            if ! wait "${pids[$i]}"; then
-              printf 'Concurrent session %s failed\n' "$((i+1))"
-              cat "$dir/$((i+1)).err"
-              failed=1
-            fi
-          done
-          test "$failed" = 0
-          python3 - "$baseline" "$dir" <<'PY'
-          import pathlib,re,sys
-          baseline=int(sys.argv[1]); d=pathlib.Path(sys.argv[2])
-          values=[(d/f'{i}.out').read_text().strip() for i in range(1,17)]
-          assert all(re.fullmatch(r'TKT-[0-9]{4}-[0-9]{6,}',v) for v in values), values
-          suffixes=sorted(int(v.rsplit('-',1)[1]) for v in values)
-          assert suffixes==list(range(baseline+1,baseline+17)), suffixes
-          assert len(set(values))==16
-          print('CONCURRENT_NUMBERING pass=16 fail=0 consecutive=true full_width=true')
-          PY
-          local_psql -c "SELECT count(*)=16 AND count(DISTINCT ticket_number)=16 FROM public.service_tickets WHERE id::text LIKE '40000000-0000-4000-8000-%'" </dev/null | grep -qx t
-          printf 'CONCURRENT_NUMBERING pass=16 fail=0 consecutive=true full_width=true\n' | tee "$RUNNER_TEMP/rc-evidence/concurrent_numbering.log"
+          RC_LOCAL_PASSWORD="$(cat "$RUNNER_TEMP/rc-local-password")" \
+            RC_NUMBERING_DIR="$RUNNER_TEMP/rc-numbering" \
+            RC_NUMBERING_EVIDENCE_DIR="$RUNNER_TEMP/rc-evidence" \
+            bash scripts/service-workflow/as001r-concurrent-numbering.sh
 
       - name: Dispose of local container and private capture, even on failure
         if: always()
