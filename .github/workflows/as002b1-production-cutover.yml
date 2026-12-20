@@ -1,0 +1,369 @@
+name: AS-002B1 Production Cutover (one-time, operator gated)
+
+on:
+  pull_request:
+    types: [labeled]
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: as002b1-production-cutover
+  cancel-in-progress: false
+
+jobs:
+  qualification:
+    if: github.event.pull_request.number == 194 && github.event.label.name == 'as002b1-production-cutover' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'feat/as002b1-canonical-ticket-intake' && github.event.pull_request.base.ref == 'main' && github.event.pull_request.draft == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      candidate_sha: ${{ steps.evidence.outputs.candidate_sha }}
+      staging_run: ${{ steps.evidence.outputs.staging_run }}
+    steps:
+      - name: Checkout candidate for ancestor/delta verification
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Verify staging ancestor + exact production delta + staging run + green CI
+        id: evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE_SHA: ${{ github.event.pull_request.head.sha }}
+          STAGING_SHA: b47dbb0962dd167d5edeb414f1ed8f78a64cfe7d
+          STAGING_RUN: '50670055873'
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          # Staging-qualified SHA must be an ancestor of the production candidate.
+          git merge-base --is-ancestor "$STAGING_SHA" "$CANDIDATE_SHA"
+          # The delta must contain ONLY the five approved production files.
+          python3 - "$STAGING_SHA" "$CANDIDATE_SHA" <<'PY'
+          import subprocess, sys
+          staging, candidate = sys.argv[1], sys.argv[2]
+          expected = {
+            '.github/workflows/as002b1-production-cutover.yml',
+            'scripts/service-workflow/as002b1-production-cutover/validate-prod-target.sh',
+            'scripts/service-workflow/as002b1-production-cutover/apply-prod-migrations.sh',
+            'scripts/service-workflow/as002b1-production-cutover/test-validate-prod-target.sh',
+            'scripts/service-workflow/as002b1-production-cutover/test-qualification-gates.sh',
+          }
+          actual = set(subprocess.check_output(['git', 'diff', '--name-only', staging, candidate], text=True).splitlines())
+          if actual != expected:
+              raise SystemExit('Production delta mismatch: expected exactly 5 files, got ' + repr(sorted(actual)))
+          print('Delta contains exactly the five approved production files')
+          PY
+          # Validate the staging run against the staging SHA (not the candidate).
+          curl -fsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github+json' \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/runs/$STAGING_RUN" > "$RUNNER_TEMP/staging_run.json"
+          python3 - "$RUNNER_TEMP/staging_run.json" <<'PY'
+          import json, os, sys
+          run = json.load(open(sys.argv[1]))
+          assert run.get('conclusion') == 'success', 'Staging run not successful'
+          assert run.get('head_sha') == os.environ['STAGING_SHA'], 'Staging run does not match the staging SHA'
+          print('Staging qualification run validated against the staging SHA')
+          PY
+          # Require green CI against the NEW candidate SHA.
+          curl -fsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github+json' \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$CANDIDATE_SHA&per_page=100" > "$RUNNER_TEMP/runs.json"
+          python3 - "$RUNNER_TEMP/runs.json" <<'PY'
+          import json, os, sys
+          runs = json.load(open(sys.argv[1]))['workflow_runs']
+          sha = os.environ['CANDIDATE_SHA']
+          successful = {r['name'] for r in runs if r.get('head_sha') == sha and r.get('conclusion') == 'success'}
+          required = {
+            'Security Pipeline', 'Signup Default Role', 'Test YDT Prestige Agent',
+            'Constitutional Validation', 'Wave 5 Determinism Budgets',
+            'Constitutional Compliance Check', 'Supabase Migrations', 'Lighthouse CI',
+            'Marketplace reliability', 'Desloppify', 'CI/CD Pipeline',
+            'AS-001R Browser Sentinel Scan', 'Hardening Validation Pipeline',
+            'Typecheck base/head delta', 'Gate 1 Shipability', 'Technical Visibility',
+            'Full Pipeline', 'Release Gate',
+          }
+          missing = required - successful
+          if missing:
+              raise SystemExit('Required candidate CI not green: ' + ', '.join(sorted(missing)))
+          print('All 18 required CI workflows green on the candidate SHA')
+          PY
+          {
+            echo "candidate_sha=$CANDIDATE_SHA"
+            echo "staging_run=$STAGING_RUN"
+          } >> "$GITHUB_OUTPUT"
+
+  cutover:
+    needs: qualification
+    if: github.event.pull_request.number == 194 && github.event.label.name == 'as002b1-production-cutover' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'feat/as002b1-canonical-ticket-intake' && github.event.pull_request.base.ref == 'main' && github.event.pull_request.draft == false
+    runs-on: ubuntu-latest
+    environment: "almona main project / production"
+    timeout-minutes: 45
+    env:
+      CANDIDATE_SHA: ${{ github.event.pull_request.head.sha }}
+      STAGING_SHA: b47dbb0962dd167d5edeb414f1ed8f78a64cfe7d
+      PROD_PROJECT_REF: shfsebdncjnncqqnewfj
+      STAGING_PROJECT_REF: apnmoevmvihfzcnttctx
+      PGSSLMODE: require
+      PGCONNECT_TIMEOUT: '15'
+
+    steps:
+      - name: Checkout exact candidate source
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+
+      - name: Validate candidate SHA and production target (no mutation)
+        env:
+          PROD_DB_URL: ${{ secrets.PROD_DB_URL }}
+          SUPABASE_URL: ${{ secrets.PROD_SUPABASE_URL }}
+          SERVICE_ROLE_KEY: ${{ secrets.PROD_SERVICE_ROLE_KEY }}
+          ANON_KEY: ${{ secrets.PROD_ANON_KEY }}
+          BACKUP_PASSPHRASE: ${{ secrets.PROD_BACKUP_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          # Reusable fail-closed production target guard (hard-restricts shfsebdncjnncqqnewfj).
+          bash scripts/service-workflow/as002b1-production-cutover/validate-prod-target.sh
+          python3 - <<'PY'
+          import os, base64, json
+          p = os.environ['PROD_PROJECT_REF']; s = os.environ['STAGING_PROJECT_REF']
+          api = os.environ['SUPABASE_URL']
+          if s in api or api != f'https://{p}.supabase.co':
+              raise SystemExit('Rejected: API origin mismatch or staging reference')
+          service = os.environ['SERVICE_ROLE_KEY']; anon = os.environ['ANON_KEY']
+          if not (service and anon and service != anon):
+              raise SystemExit('Rejected: missing or identical API keys')
+          def role_ref_ok(key, expected_role, modern_prefix):
+              if key.startswith(modern_prefix):
+                  return True
+              try:
+                  payload = key.split('.')[1]
+                  claims = json.loads(base64.urlsafe_b64decode(payload + '=' * (-len(payload) % 4)))
+                  return claims.get('role') == expected_role and claims.get('ref') == p
+              except Exception:
+                  return False
+          if not role_ref_ok(service, 'service_role', 'sb_secret_'):
+              raise SystemExit('Rejected: service key role/ref mismatch')
+          if not role_ref_ok(anon, 'anon', 'sb_publishable_'):
+              raise SystemExit('Rejected: anon key role/ref mismatch')
+          if len(os.environ['BACKUP_PASSPHRASE']) < 24:
+              raise SystemExit('Rejected: backup passphrase must be at least 24 characters')
+          print('Production target positively confirmed:', p)
+          PY
+          # Marker authorizing subsequent production connections.
+          mkdir -p cutover-evidence
+          echo "target positively confirmed: $PROD_PROJECT_REF" > cutover-evidence/00_target_ok.txt
+
+      - name: Verify the three approved migration bytes
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          printf '%s  %s\n' \
+            'd06ec345052dfa6a63c568c586f8c3a3c499ee9ad207ebd7d821567940098c12' 'supabase/migrations/20261220003333_as001r_ticket_number_full_width.sql' \
+            '825ce1fc56e9f157b279e6c4593a51e42d8c77ee926c947e639c40769a2e24d2' 'supabase/migrations/20261220010000_as002b1_create_service_ticket_rpc.sql' \
+            '0e6b2ec0b0888d5eb14242923e0f37e227845ba148a1850d86f6e4d0d4d3cd8b' 'supabase/migrations/20261221000000_as002b1_create_service_ticket_rpc_privilege_remediation.sql' \
+            | sha256sum -c -
+          echo 'Verified 3/3 approved migration bytes'
+
+      - name: Install database client and encryption utilities
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq postgresql-client gnupg
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22.22.2'
+          cache: 'npm'
+
+      - name: Install qualified dependencies before any database mutation
+        run: npm ci --no-audit --no-fund
+
+      - name: Capture and validate encrypted pre-cutover recovery archive
+        env:
+          PROD_DB_URL: ${{ secrets.PROD_DB_URL }}
+          BACKUP_PASSPHRASE: ${{ secrets.PROD_BACKUP_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p cutover-evidence cutover-recovery
+          psql "$PROD_DB_URL" -X -v ON_ERROR_STOP=1 -Atc \
+            "SELECT version || ' ' || COALESCE(name, '') FROM supabase_migrations.schema_migrations ORDER BY version" \
+            > cutover-evidence/pre_ledger.txt
+          psql "$PROD_DB_URL" -X -v ON_ERROR_STOP=1 -Atc \
+            "SELECT 'auth_users=' || count(*) FROM auth.users UNION ALL SELECT 'tickets=' || count(*) FROM public.service_tickets UNION ALL SELECT 'machines=' || count(*) FROM public.machines" \
+            > cutover-evidence/pre_counts.txt
+          passfile="$(mktemp)"
+          trap 'rm -f "$passfile"' EXIT
+          printf '%s' "$BACKUP_PASSPHRASE" > "$passfile"
+          unset BACKUP_PASSPHRASE
+          pg_dump --format=custom --schema=public --schema=auth --schema=storage \
+            --schema=admin_private --schema=supabase_migrations "$PROD_DB_URL" \
+            | gpg --batch --yes --pinentry-mode loopback --passphrase-file "$passfile" \
+                --symmetric --cipher-algo AES256 --output cutover-recovery/pre-cutover.dump.gpg
+          test -s cutover-recovery/pre-cutover.dump.gpg
+          gpg --batch --pinentry-mode loopback --passphrase-file "$passfile" \
+            --decrypt cutover-recovery/pre-cutover.dump.gpg | {
+              pg_restore --exit-on-error --file=/dev/null
+              cat > /dev/null
+            }
+          ( cd cutover-recovery && sha256sum pre-cutover.dump.gpg > pre-cutover.dump.gpg.sha256 )
+          echo 'Encrypted recovery archive created and full archive stream decoded'
+
+      - name: Store encrypted recovery archive before applying migrations
+        uses: actions/upload-artifact@v4
+        with:
+          name: as002b1-production-encrypted-recovery-${{ github.run_id }}-${{ github.run_attempt }}
+          path: cutover-recovery/
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Apply the three approved migrations (verify before mark)
+        env:
+          PROD_DB_URL: ${{ secrets.PROD_DB_URL }}
+        run: bash scripts/service-workflow/as002b1-production-cutover/apply-prod-migrations.sh
+
+      - name: Run the 53 managed acceptance assertions (synthetic identities)
+        env:
+          SUPABASE_URL: ${{ secrets.PROD_SUPABASE_URL }}
+          SERVICE_ROLE_KEY: ${{ secrets.PROD_SERVICE_ROLE_KEY }}
+          ANON_KEY: ${{ secrets.PROD_ANON_KEY }}
+        run: |
+          set -euo pipefail
+          mkdir -p .artifacts/as002b1-staging-qualification cutover-evidence
+          node scripts/service-workflow/as002b1-staging-qualification/run-managed-tests.mjs 2>&1 | tee cutover-evidence/02_tests.log
+          REC="$(INVENTORY='scripts/service-workflow/as002b1-staging-qualification/assertion-inventory.txt' \
+                 RESULTS='.artifacts/as002b1-staging-qualification/02_results.json' \
+                 node scripts/service-workflow/as002b1-staging-qualification/reconcile-results.mjs 2>/dev/null || true)"
+          echo "$REC" | tee cutover-evidence/03_go_nogo.log
+          verdict="$(echo "$REC" | sed -nE 's/^RECONCILE verdict=([A-Z_]+).*/\1/p')"
+          if [ "$verdict" = "GO" ]; then
+            echo 'GO: all 53 assertions pass'
+            echo 'GO' > cutover-evidence/02_tests_ok.txt
+          elif [ "$verdict" = "CONDITIONAL_GO" ]; then
+            # Accept UNVERIFIED only when GET /auth/v1/settings reports
+            # external.anonymous_users === false AND the executed assertion
+            # carries an explicit anonymous-provider-disabled result.
+            python3 - <<'PY'
+            import json, os, urllib.request
+            def settings_disabled_from(data):
+                return data.get('external', {}).get('anonymous_users') is False
+            def explicit_disabled_from(result):
+                return result.get('status') == 'unverified' and result.get('detail', '') == 'anonymous sign-in unavailable: Anonymous sign-ins are disabled'
+            settings_disabled = False
+            try:
+                req = urllib.request.Request(
+                    os.environ['SUPABASE_URL'] + '/auth/v1/settings',
+                    headers={'apikey': os.environ['SERVICE_ROLE_KEY'],
+                             'Authorization': 'Bearer ' + os.environ['SERVICE_ROLE_KEY']})
+                settings_disabled = settings_disabled_from(json.load(urllib.request.urlopen(req, timeout=15)))
+            except Exception:
+                settings_disabled = False
+            try:
+                results = json.load(open('.artifacts/as002b1-staging-qualification/02_results.json'))
+                a = [r for r in results if r['name'] == 'rpc.anon-auth session denied (42501)']
+                explicit_disabled = bool(a) and explicit_disabled_from(a[0])
+            except Exception:
+                explicit_disabled = False
+            if not (settings_disabled and explicit_disabled):
+                raise SystemExit('anonymous-auth qualification failed (settings or assertion not disabled)')
+            print('anonymous-auth confirmed disabled')
+            PY
+            echo 'CONDITIONAL GO: anonymous sign-in explicitly disabled'
+            echo 'CONDITIONAL_GO' > cutover-evidence/02_tests_ok.txt
+          else
+            echo "::error::managed acceptance failed (verdict=$verdict)"
+            exit 1
+          fi
+
+      - name: Reconcile counts and produce sanitized evidence (gated, fail closed)
+        if: always()
+        env:
+          PROD_DB_URL: ${{ secrets.PROD_DB_URL }}
+        run: |
+          set -euo pipefail
+          mkdir -p cutover-evidence
+          if [ -f cutover-evidence/00_target_ok.txt ]; then
+            psql "$PROD_DB_URL" -X -v ON_ERROR_STOP=1 -Atc \
+              "SELECT 'auth_users=' || count(*) FROM auth.users UNION ALL SELECT 'tickets=' || count(*) FROM public.service_tickets UNION ALL SELECT 'machines=' || count(*) FROM public.machines" \
+              > cutover-evidence/post_counts.txt 2>/dev/null || echo '(unavailable)' > cutover-evidence/post_counts.txt
+            diff -u cutover-evidence/pre_counts.txt cutover-evidence/post_counts.txt || echo 'aggregate count reconciliation unavailable'
+          else
+            echo '(no production connection: target guard not passed)' > cutover-evidence/post_counts.txt
+          fi
+          # Collect the migration apply evidence from its actual output directory.
+          cp .artifacts/as002b1-production-cutover/01_apply.log cutover-evidence/01_apply.log 2>/dev/null || echo '(missing)' > cutover-evidence/01_apply.log
+          cp .artifacts/as002b1-production-cutover/post_ledger.txt cutover-evidence/post_ledger.txt 2>/dev/null || echo '(missing)' > cutover-evidence/post_ledger.txt
+          # Include the actual managed results JSON in the evidence artifact.
+          cp .artifacts/as002b1-staging-qualification/02_results.json cutover-evidence/02_results.json 2>/dev/null || echo '[]' > cutover-evidence/02_results.json
+          # Final explicit GO/NO-GO verdict (fail closed; missing files => NO-GO,
+          # never a premature termination of packet generation).
+          mig_ok=1
+          grep -q 'final catalog gate passed' cutover-evidence/01_apply.log || mig_ok=0
+          grep -q 'ledger names verified' cutover-evidence/01_apply.log || mig_ok=0
+          grep -q 'apply complete' cutover-evidence/01_apply.log || mig_ok=0
+          mq="$(cat cutover-evidence/02_tests_ok.txt 2>/dev/null || echo '')"
+          # Reconcile the managed results with the staging-qualified reconciler
+          # (exact 53-assertion inventory). Require reconciler exit 0 and the
+          # reconciled verdict to equal the qualification marker; else NO-GO.
+          set +e
+          rec="$(INVENTORY='scripts/service-workflow/as002b1-staging-qualification/assertion-inventory.txt' \
+                 RESULTS='cutover-evidence/02_results.json' \
+                 node scripts/service-workflow/as002b1-staging-qualification/reconcile-results.mjs 2>/dev/null)"
+          rec_rc=$?
+          set -e
+          rec_verdict="$(echo "$rec" | sed -nE 's/^RECONCILE verdict=([A-Z_]+).*/\1/p')"
+          results_ok=0
+          if [ "$rec_rc" -eq 0 ] && [ "$rec_verdict" = "$mq" ] && [ -n "$mq" ]; then
+            results_ok=1
+          fi
+          clean_ok=1
+          for a in \
+            "cleanup.synthetic tickets verified" "cleanup.synthetic machines verified" \
+            "cleanup.synthetic profiles verified" "cleanup.auth users verified" \
+            "cleanup.audit rows verified" "cleanup.machine identity events verified"; do
+            grep -q "PASS $a" cutover-evidence/02_tests.log || clean_ok=0
+          done
+          final=NO-GO
+          if [ "$mig_ok" = "1" ] && [ "$clean_ok" = "1" ] && [ "$results_ok" = "1" ]; then
+            case "$mq" in
+              GO) final=GO ;;
+              CONDITIONAL_GO) final=CONDITIONAL_GO ;;
+            esac
+          fi
+          echo "final-verdict: $final" | tee cutover-evidence/04_final_verdict.log
+          {
+            printf '# AS-002B1 production cutover\n\n'
+            printf 'Staging-qualified SHA: %s\n' "$STAGING_SHA"
+            printf 'Production candidate SHA: %s\n' "$CANDIDATE_SHA"
+            printf 'Production project: %s\n' "$PROD_PROJECT_REF"
+            printf 'Run: %s\n' "$GITHUB_RUN_ID"
+            printf 'Staging qualification run: %s\n' "${{ needs.qualification.outputs.staging_run }}"
+            printf '\n## Final verdict: %s\n' "$final"
+            for f in 01_apply.log post_ledger.txt 02_tests.log 03_go_nogo.log 04_final_verdict.log 02_results.json pre_counts.txt post_counts.txt pre_ledger.txt; do
+              printf '\n## %s\n' "$f"
+              if [ -f "cutover-evidence/$f" ]; then cat "cutover-evidence/$f"; else echo '(missing)'; fi
+            done
+          } > cutover-evidence/AS-002B1_PRODUCTION_CUTOVER_PACKET.md
+          ( cd cutover-evidence && sha256sum AS-002B1_PRODUCTION_CUTOVER_PACKET.md > AS-002B1_PRODUCTION_CUTOVER_PACKET.sha256 )
+          [ "$final" != "NO-GO" ]
+
+      - name: Upload sanitized cutover evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: as002b1-production-cutover-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            cutover-evidence/AS-002B1_PRODUCTION_CUTOVER_PACKET.*
+            cutover-evidence/pre_ledger.txt
+            cutover-evidence/post_ledger.txt
+            cutover-evidence/pre_counts.txt
+            cutover-evidence/post_counts.txt
+            cutover-evidence/01_apply.log
+            cutover-evidence/02_tests.log
+            cutover-evidence/03_go_nogo.log
+            cutover-evidence/04_final_verdict.log
+            cutover-evidence/02_results.json
+          if-no-files-found: error
