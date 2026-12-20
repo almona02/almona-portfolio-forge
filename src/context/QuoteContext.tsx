@@ -3,6 +3,7 @@ import { createQuote as createQuoteDomain, updateQuoteStatus } from '@/lib/data/
 import { validateStock } from '@/lib/inventory';
 import { calculateTieredPrice } from '@/lib/pricing';
 import { supabase } from '@/lib/supabase';
+import { QUOTE_SAFE_COLUMNS } from '@/lib/data/quoteColumns';
 import { Database, ProductCategory } from '@/types/database';
 import type { ShopMachine, ShopProductInput } from '@/types/shopProduct';
 import { ReactNode, createContext, useCallback, useContext, useEffect, useState } from 'react';
@@ -482,11 +483,11 @@ export const QuoteProvider: React.FC<QuoteProviderProps> = ({ children }) => {
         .from('quotes')
         .update(updateData)
         .eq('id', currentQuote.id)
-        .select()
+        .select(QUOTE_SAFE_COLUMNS)
         .single();
 
       if (error) throw error;
-      setCurrentQuote(data);
+      setCurrentQuote(data as any);
 
       // Update quote items in database
       await saveQuoteItemsToDatabase(currentQuote.id, quoteItems);
@@ -529,7 +530,7 @@ export const QuoteProvider: React.FC<QuoteProviderProps> = ({ children }) => {
       const { data: quote, error: quoteError } = await supabase
         .from('quotes')
         .select(`
-          *,
+          ${QUOTE_SAFE_COLUMNS},
           quote_items (
             *,
             products (*)
@@ -543,7 +544,7 @@ export const QuoteProvider: React.FC<QuoteProviderProps> = ({ children }) => {
       type QuoteWithItems = Database['public']['Tables']['quotes']['Row'] & {
         quote_items?: Array<Database['public']['Tables']['quote_items']['Row'] & { products?: Database['public']['Tables']['products']['Row'] }>;
       };
-      const q = quote as QuoteWithItems;
+      const q = quote as unknown as QuoteWithItems;
       setCurrentQuote(q);
 
       // Convert database quote items to local format

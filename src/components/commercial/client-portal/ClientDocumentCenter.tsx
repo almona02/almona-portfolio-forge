@@ -11,6 +11,7 @@
  */
 
 import { supabase } from '@/lib/supabase';
+import { QUOTE_SAFE_COLUMNS } from '@/lib/data/quoteColumns';
 import { CommercialPDFService } from '@/services/commercial/CommercialPDFService';
 import { Button } from '@/shared/ui/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/shared/ui/ui/card';
@@ -123,12 +124,12 @@ export const ClientDocumentCenter: React.FC<ClientDocumentCenterProps> = ({ cust
       if (doc.type === 'quote') {
         const { data: quote } = await supabase
           .from('quotes')
-          .select('*')
+          .select(QUOTE_SAFE_COLUMNS)
           .eq('id', doc.id)
           .single();
 
         if (quote) {
-          const pdfBlob = await CommercialPDFService.generateQuotePDF(quote);
+          const pdfBlob = await CommercialPDFService.generateQuotePDF(quote as any);
           const url = URL.createObjectURL(pdfBlob);
           const a = document.createElement('a');
           a.href = url;

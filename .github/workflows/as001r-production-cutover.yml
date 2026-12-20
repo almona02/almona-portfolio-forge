@@ -1,0 +1,409 @@
+name: AS-001R Production Cutover (one-time, operator gated)
+
+on:
+  pull_request:
+    types: [labeled]
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: as001r-production-cutover
+  cancel-in-progress: false
+
+jobs:
+  qualification:
+    if: >-
+      github.event.pull_request.number == 193 &&
+      github.event.label.name == 'production-cutover' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.head.ref == 'feat/as001r-cutover-qualification' &&
+      github.event.pull_request.base.ref == 'main' &&
+      github.event.pull_request.draft == false &&
+      github.event.pull_request.base.sha == '870c81397afb5433e653b5789343ee0158854193'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      rehearsal_run: ${{ steps.evidence.outputs.rehearsal_run }}
+      baseline_sha: ${{ steps.evidence.outputs.baseline_sha }}
+    steps:
+      - name: Require green CI and full-chain evidence on the exact production candidate
+        id: evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
+          QUALIFIED_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          temp="$RUNNER_TEMP/rc-qualify"
+          mkdir -p "$temp"
+          curl -fsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github+json' \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$QUALIFIED_SHA&event=pull_request&per_page=100" > "$temp/runs.json"
+          python3 - "$temp" <<'PY'
+          import json, os, pathlib, sys
+          p=pathlib.Path(sys.argv[1]); sha=os.environ['QUALIFIED_SHA']
+          runs=json.loads((p/'runs.json').read_text())['workflow_runs']
+          successful={r['name'] for r in runs if r.get('head_sha')==sha and r.get('conclusion')=='success'}
+          required={'Security Pipeline','Signup Default Role','Test YDT Prestige Agent','Constitutional Validation','Wave 5 Determinism Budgets','Constitutional Compliance Check','Supabase Migrations','Lighthouse CI','Marketplace reliability','Desloppify','CI/CD Pipeline','AS-001R Browser Sentinel Scan','Hardening Validation Pipeline','Typecheck base/head delta','Gate 1 Shipability','Technical Visibility','Full Pipeline','Release Gate'}
+          missing=required-successful
+          if missing: raise SystemExit('Required exact-candidate CI not green: '+', '.join(sorted(missing)))
+          qualified=[r for r in runs if r.get('head_sha')==sha and r.get('name')=='AS-001R Full RC Dependency Rehearsal (disposable)' and r.get('conclusion')=='success']
+          if not qualified: raise SystemExit('Missing successful full-chain rehearsal on exact candidate')
+          r=max(qualified,key=lambda r:r['id'])
+          (p/'rehearsal.txt').write_text(str(r['id']))
+          (p/'artifact-name.txt').write_text(f"as001r-full-rc-rehearsal-{r['id']}-{r['run_attempt']}")
+          print('All 18 exact-candidate CI workflows and full RC rehearsal are green')
+          PY
+          run="$(cat "$temp/rehearsal.txt")"
+          curl -fsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github+json' \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts?per_page=100" > "$temp/artifacts.json"
+          id="$(python3 - "$temp" <<'PY'
+          import pathlib,json,sys
+          p=pathlib.Path(sys.argv[1]); name=(p/'artifact-name.txt').read_text()
+          a=[a for a in json.loads((p/'artifacts.json').read_text())['artifacts'] if a['name']==name and not a['expired']]
+          assert len(a)==1, 'Rehearsal artifact absent or expired'
+          print(a[0]['id'])
+          PY
+          )"
+          curl -fsSL --retry 2 -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github+json' \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "$temp/rehearsal.zip"
+          python3 - "$temp" <<'PY'
+          import hashlib, pathlib,sys,zipfile,os
+          d=pathlib.Path(sys.argv[1])
+          with zipfile.ZipFile(d/'rehearsal.zip') as z:
+              manifest=z.read('manifest.tsv')
+              assert hashlib.sha256(manifest).hexdigest()=='16aaaa29f7cfee75c5e17c48991f202be279d1e4abbe93dda8dd1d46f40d7c32', 'qualified manifest digest mismatch'
+              ledger=z.read('production_baseline_versions.txt')
+              assert len(ledger.decode().splitlines())==91
+              replay=z.read('ordered_replay.log').decode().splitlines()
+              assert sum(x.startswith('PASS ') for x in replay)==54
+              assert sum(x.startswith('VERIFIED catalog effect ') for x in replay)==54
+              assert 'FULL_CHAIN pass=54 fail=0 ledger_baseline=91 ledger_final=144' in replay
+              assert z.read('concurrent_numbering.log').decode().strip()=='CONCURRENT_NUMBERING pass=16 fail=0 consecutive=true full_width=true'
+              assert 'PASS second new ticket number is consecutive' in z.read('post_replay_assertions.log').decode()
+          with open(os.environ['GITHUB_OUTPUT'],'a') as f:
+              f.write('rehearsal_run='+ (d/'rehearsal.txt').read_text()+'\n')
+              f.write('baseline_sha='+hashlib.sha256(ledger).hexdigest()+'\n')
+          print('Qualified artifact: 54/54 steps and catalog effects, 91→144 ledger, concurrent numbering 16/16')
+          PY
+
+  cutover:
+    needs: qualification
+    # Never run for a fork, different PR, push, or automatic deployment.
+    if: >-
+      github.event.pull_request.number == 193 &&
+      github.event.label.name == 'production-cutover' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.head.ref == 'feat/as001r-cutover-qualification' &&
+      github.event.pull_request.base.ref == 'main' &&
+      github.event.pull_request.draft == false &&
+      github.event.pull_request.base.sha == '870c81397afb5433e653b5789343ee0158854193'
+    runs-on: ubuntu-latest
+    environment: "almona main project / production"
+    timeout-minutes: 45
+    env:
+      QUALIFIED_SHA: ${{ github.event.pull_request.head.sha }}
+      PROD_PROJECT_REF: shfsebdncjnncqqnewfj
+      STAGING_PROJECT_REF: apnmoevmvihfzcnttctx
+      PGSSLMODE: require
+      PGCONNECT_TIMEOUT: '15'
+      BASELINE_SHA: ${{ needs.qualification.outputs.baseline_sha }}
+      REHEARSAL_RUN: ${{ needs.qualification.outputs.rehearsal_run }}
+
+    steps:
+      - name: Checkout immutable full-RC-qualified source
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+
+      - name: Validate qualified SHA and production targets (no mutation)
+        env:
+          PROD_DB_URL: ${{ secrets.PROD_DB_URL }}
+          SUPABASE_URL: ${{ secrets.PROD_SUPABASE_URL }}
+          SERVICE_ROLE_KEY: ${{ secrets.PROD_SERVICE_ROLE_KEY }}
+          ANON_KEY: ${{ secrets.PROD_ANON_KEY }}
+          BACKUP_PASSPHRASE: ${{ secrets.PROD_BACKUP_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$QUALIFIED_SHA"
+          python3 - <<'PY'
+          import os, urllib.parse, base64, json
+          p = os.environ['PROD_PROJECT_REF']
+          s = os.environ['STAGING_PROJECT_REF']
+          u = os.environ['PROD_DB_URL']
+          api = os.environ['SUPABASE_URL']
+          def require(ok, message):
+              if not ok:
+                  raise SystemExit(message)
+          require(bool(u) and s not in u and s not in api, 'Rejected: missing DB URL or staging ref')
+          try:
+              d = urllib.parse.urlparse(u)
+              host = d.hostname or ''
+              user = urllib.parse.unquote(d.username or '')
+              port = d.port or 5432
+              params = urllib.parse.parse_qs(d.query)
+              target_ok = (
+                  d.scheme in ('postgres','postgresql') and d.path == '/postgres' and port == 5432
+                  and bool(d.password)
+                  and ((host == f'db.{p}.supabase.co' and user == 'postgres')
+                       or (host.endswith('.pooler.supabase.com') and user == f'postgres.{p}'))
+                  and set(params) <= {'sslmode','application_name'}
+                  and all(x in ('require','verify-ca','verify-full') for x in params.get('sslmode', []))
+              )
+          except Exception:
+              raise SystemExit('Rejected: malformed DB URL')
+          require(target_ok, 'Rejected: DB URL is not the expected production direct/session-pooler target')
+          require(api == f'https://{p}.supabase.co', 'Rejected: API origin mismatch')
+          service = os.environ['SERVICE_ROLE_KEY']
+          anon = os.environ['ANON_KEY']
+          require(service and anon and service != anon, 'Rejected: missing or identical API keys')
+          def legacy_or_modern(key, expected_role, modern_prefix):
+              if key.startswith(modern_prefix):
+                  return True
+              try:
+                  payload = key.split('.')[1]
+                  claims = json.loads(base64.urlsafe_b64decode(payload + '=' * (-len(payload) % 4)))
+                  return claims.get('role') == expected_role and claims.get('ref') == p
+              except Exception:
+                  return False
+          require(legacy_or_modern(service,'service_role','sb_secret_'), 'Rejected: service key role/ref mismatch')
+          require(legacy_or_modern(anon,'anon','sb_publishable_'), 'Rejected: anon key role/ref mismatch')
+          require(len(os.environ['BACKUP_PASSPHRASE']) >= 24, 'Rejected: backup passphrase must be at least 24 characters')
+          print('Production target positively confirmed:', p)
+          PY
+          # Live read-only probes: test actual credentials, not just string shapes.
+          # Never print response bodies (Auth admin responses contain account data).
+          service_status="$(curl --silent --show-error --max-time 15 -o /dev/null -w '%{http_code}' \
+            -H "apikey: $SERVICE_ROLE_KEY" -H "Authorization: Bearer $SERVICE_ROLE_KEY" \
+            "$SUPABASE_URL/auth/v1/admin/users?page=1&per_page=1")"
+          anon_admin_status="$(curl --silent --show-error --max-time 15 -o /dev/null -w '%{http_code}' \
+            -H "apikey: $ANON_KEY" -H "Authorization: Bearer $ANON_KEY" \
+            "$SUPABASE_URL/auth/v1/admin/users?page=1&per_page=1")"
+          test "$service_status" = 200
+          case "$anon_admin_status" in 401|403) ;; *) echo 'Rejected: anonymous admin probe'; exit 1;; esac
+          echo 'Production API credential separation verified'
+
+      - name: Verify all 54 ordered files against pinned LF SHA-256 manifest
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$QUALIFIED_SHA"
+          mkdir -p "$RUNNER_TEMP/rc-evidence"
+          cp scripts/service-workflow/as001r-full-rc-manifest.tsv "$RUNNER_TEMP/rc-manifest.tsv"
+          python3 - <<'PY'
+          import hashlib, os, pathlib, re
+          root = pathlib.Path.cwd()
+          manifest=pathlib.Path(os.environ['RUNNER_TEMP'])/'rc-manifest.tsv'
+          m=manifest.read_bytes().replace(b'\r\n',b'\n')
+          assert hashlib.sha256(m).hexdigest() == '16aaaa29f7cfee75c5e17c48991f202be279d1e4abbe93dda8dd1d46f40d7c32', 'manifest digest mismatch'
+          manifest.write_bytes(m)
+          rows=[s.split('\t') for s in m.decode().splitlines()]
+          assert len(rows)==54 and all(len(r)==5 for r in rows)
+          assert [int(r[0]) for r in rows]==list(range(1,55))
+          assert rows[1][1]=='OPS-B' and len({r[1] for r in rows if r[1]!='OPS-B'})==53
+          for order,version,digest,path,check in rows:
+              assert version=='OPS-B' or re.fullmatch(r'\d{14}',version)
+              assert not pathlib.Path(path).is_absolute() and '..' not in pathlib.Path(path).parts
+              assert check.startswith('SELECT ')
+              actual=hashlib.sha256((root/path).read_bytes().replace(b'\r\n',b'\n')).hexdigest()
+              if actual != digest: raise SystemExit(f'manifest hash mismatch at {order}: {path}')
+          print('Verified 54/54 file digests and catalog checks; 53 canonical versions plus OPS-B')
+          PY
+          cp "$RUNNER_TEMP/rc-manifest.tsv" "$RUNNER_TEMP/rc-evidence/manifest.tsv"
+
+      - name: Install database client and encryption utilities
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq postgresql-client gnupg
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22.22.2'
+          cache: 'npm'
+
+      - name: Install qualified dependencies before any database mutation
+        run: npm ci --no-audit --no-fund
+
+      - name: Capture and validate encrypted pre-cutover recovery archive
+        env:
+          PROD_DB_URL: ${{ secrets.PROD_DB_URL }}
+          BACKUP_PASSPHRASE: ${{ secrets.PROD_BACKUP_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p cutover-evidence cutover-recovery
+          # Read-only ledger, policy/bucket status, and aggregate counts.
+          psql "$PROD_DB_URL" -X -v ON_ERROR_STOP=1 -Atc \
+            "SELECT version || ' ' || COALESCE(name, '') FROM supabase_migrations.schema_migrations ORDER BY version" \
+            > cutover-evidence/pre_ledger.txt
+          psql "$PROD_DB_URL" -X -v ON_ERROR_STOP=1 -Atc \
+            "SELECT id || ' public=' || public FROM storage.buckets WHERE id IN ('machine-photos','service-visit-photos','ticket-attachments') ORDER BY id" \
+            > cutover-evidence/pre_buckets.txt
+          psql "$PROD_DB_URL" -X -v ON_ERROR_STOP=1 -Atc \
+            "SELECT 'auth_users=' || count(*) FROM auth.users UNION ALL SELECT 'quotes=' || count(*) FROM public.quotes UNION ALL SELECT 'tickets=' || count(*) FROM public.service_tickets UNION ALL SELECT 'machines=' || count(*) FROM public.machines" \
+            > cutover-evidence/pre_counts.txt
+          # Only an encrypted archive leaves the runner. Includes the touched schemas
+          # and Auth/Storage metadata; Storage object bytes are neither dumped nor changed.
+          passfile="$(mktemp)"
+          trap 'rm -f "$passfile"' EXIT
+          printf '%s' "$BACKUP_PASSPHRASE" > "$passfile"
+          unset BACKUP_PASSPHRASE
+          pg_dump --format=custom --schema=public --schema=auth --schema=storage \
+            --schema=admin_private --schema=supabase_migrations "$PROD_DB_URL" \
+            | gpg --batch --yes --pinentry-mode loopback --passphrase-file "$passfile" \
+                --symmetric --cipher-algo AES256 --output cutover-recovery/pre-cutover.dump.gpg
+          test -s cutover-recovery/pre-cutover.dump.gpg
+          gpg --batch --pinentry-mode loopback --passphrase-file "$passfile" \
+            --decrypt cutover-recovery/pre-cutover.dump.gpg | {
+              # Decode the entire archive to a discard sink (no live restore).
+              # Keep stdin open and drain any remaining bytes so GPG can finish
+              # authenticating the encrypted stream. pipefail still rejects errors.
+              pg_restore --exit-on-error --file=/dev/null
+              cat > /dev/null
+            }
+          ( cd cutover-recovery && sha256sum pre-cutover.dump.gpg > pre-cutover.dump.gpg.sha256 )
+          echo 'Encrypted recovery archive created and full archive stream decoded'
+
+      # Abort before migration if recovery artifact upload fails.
+      - name: Store encrypted recovery archive before applying migrations
+        uses: actions/upload-artifact@v4
+        with:
+          name: as001r-production-encrypted-recovery-${{ github.run_id }}-${{ github.run_attempt }}
+          path: cutover-recovery/
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Apply complete 54-step qualified RC manifest (verify before mark)
+        env:
+          PROD_DB_URL: ${{ secrets.PROD_DB_URL }}
+        run: |
+          set -euo pipefail
+          OUT="$GITHUB_WORKSPACE/cutover-evidence"
+          mkdir -p "$OUT"
+          : > "$OUT/01_apply.log"
+          prod_psql() { psql "$PROD_DB_URL" -X -qAt -v ON_ERROR_STOP=1 -v VERBOSITY=terse "$@"; }
+          prod_psql -c "SELECT version FROM supabase_migrations.schema_migrations ORDER BY version" </dev/null > "$OUT/pre_versions.txt"
+          test "$(wc -l < "$OUT/pre_versions.txt")" -eq 91
+          printf '%s  %s\n' "$BASELINE_SHA" "$OUT/pre_versions.txt" | sha256sum -c -
+          python3 - <<'PY'
+          import os,pathlib
+          p=pathlib.Path(os.environ['RUNNER_TEMP'])
+          existing=set(pathlib.Path('cutover-evidence/pre_versions.txt').read_text().splitlines())
+          ordered=[s.split('\t')[1] for s in (p/'rc-manifest.tsv').read_text().splitlines()]
+          assert len(existing)==91 and not existing.intersection(ordered), 'Ledger drift or incomplete prior cutover; reconcile before proceeding'
+          PY
+          echo 'Live ledger matches exact qualified 91-version baseline; no release step recorded' | tee -a "$OUT/01_apply.log"
+          while IFS=$'\t' read -r order version digest file verify <&3; do
+            printf 'STEP %s %s %s\n' "$order" "$version" "$file" | tee -a "$OUT/01_apply.log"
+            if ! prod_psql -f "$file" </dev/null > "$RUNNER_TEMP/rc-live-step.log" 2>&1; then
+              grep -E 'ERROR:|FATAL:' "$RUNNER_TEMP/rc-live-step.log" | cut -c1-350 | tail -n 8 | tee -a "$OUT/01_apply.log" || true
+              echo "FAIL migration $order $version — stop; do not rerun without reconciliation" | tee -a "$OUT/01_apply.log"
+              exit 1
+            fi
+            if ! result="$(prod_psql -c "$verify" </dev/null)" || [[ "$result" != t ]]; then
+              echo "FAIL catalog effect $order $version (expected t; got ${result:-query-error}) — not recorded; stop and reconcile" | tee -a "$OUT/01_apply.log"
+              exit 1
+            fi
+            echo "VERIFIED catalog effect $order $version" | tee -a "$OUT/01_apply.log"
+            if [[ "$version" != OPS-B ]]; then
+              name="$(basename "$file" .sql | cut -c16-)"
+              [[ "$version" =~ ^[0-9]{14}$ ]] && [[ "$name" =~ ^[A-Za-z0-9_]+$ ]]
+              prod_psql -c "INSERT INTO supabase_migrations.schema_migrations(version,statements,name) VALUES ('$version',ARRAY[]::text[],'$name')" </dev/null
+              prod_psql -c "SELECT count(*)=1 FROM supabase_migrations.schema_migrations WHERE version='$version' AND name='$name'" </dev/null | grep -qx t
+            fi
+            echo "PASS $order $version" | tee -a "$OUT/01_apply.log"
+          done 3< "$RUNNER_TEMP/rc-manifest.tsv"
+          test "$(grep -c '^PASS ' "$OUT/01_apply.log")" -eq 54
+          test "$(grep -c '^VERIFIED catalog effect ' "$OUT/01_apply.log")" -eq 54
+          prod_psql -c "SELECT version FROM supabase_migrations.schema_migrations ORDER BY version" </dev/null > "$OUT/post_versions.txt"
+          prod_psql -c "SELECT version || ' ' || COALESCE(name,'') FROM supabase_migrations.schema_migrations ORDER BY version" </dev/null > "$OUT/post_ledger.txt"
+          python3 - <<'PY'
+          import os,pathlib
+          p=pathlib.Path(os.environ['RUNNER_TEMP']); out=pathlib.Path('cutover-evidence')
+          pre=set((out/'pre_versions.txt').read_text().splitlines())
+          post=set((out/'post_versions.txt').read_text().splitlines())
+          added={l.split('\t')[1] for l in (p/'rc-manifest.tsv').read_text().splitlines()}-{'OPS-B'}
+          assert len(pre)==91 and len(added)==53 and post==pre|added and len(post)==144
+          PY
+          echo 'FULL_CHAIN pass=54 fail=0 ledger_baseline=91 ledger_final=144' | tee -a "$OUT/01_apply.log"
+
+      - name: Verify live production authorization and migration ledger
+        env:
+          PROD_DB_URL: ${{ secrets.PROD_DB_URL }}
+        run: |
+          set -euo pipefail
+          psql "$PROD_DB_URL" -X -v ON_ERROR_STOP=1 -Atc "SELECT count(*)=144 FROM supabase_migrations.schema_migrations" | grep -qx t
+          psql "$PROD_DB_URL" -X -v ON_ERROR_STOP=1 -Atc "SELECT count(*)=1 AND bool_and(NOT enabled AND execution_actor_id IS NULL) FROM public.service_coverage_scheduler_settings" | grep -qx t
+          psql "$PROD_DB_URL" -X -v ON_ERROR_STOP=1 -Atc "SELECT NOT EXISTS(SELECT 1 FROM pg_extension WHERE extname='pg_cron')" | grep -qx t
+          psql "$PROD_DB_URL" -X -v ON_ERROR_STOP=1 -Atc "SELECT last_value >= COALESCE((SELECT max((regexp_match(ticket_number,'^TKT-[0-9]{4}-([0-9]+)$'))[1]::bigint) FROM public.service_tickets),0) FROM public.service_ticket_number_seq" | grep -qx t
+          psql "$PROD_DB_URL" -X -v ON_ERROR_STOP=1 -Atc "
+            SELECT relrowsecurity FROM pg_class WHERE oid='public.quotes'::regclass" | grep -qx t
+          psql "$PROD_DB_URL" -X -v ON_ERROR_STOP=1 -Atc "
+            SELECT NOT has_any_column_privilege('anon','public.quotes','SELECT')
+              AND NOT has_column_privilege('authenticated','public.quotes','internal_notes','SELECT')
+              AND NOT has_column_privilege('authenticated','public.quotes','internal_notes','INSERT')
+              AND NOT has_column_privilege('authenticated','public.quotes','internal_notes','UPDATE')
+              AND NOT has_function_privilege('anon','public.portal_quote_lookup(text)','EXECUTE')
+              AND has_function_privilege('authenticated','public.portal_quote_lookup(text)','EXECUTE')" | grep -qx t
+          psql "$PROD_DB_URL" -X -v ON_ERROR_STOP=1 -Atc "
+            SELECT count(*)=3 AND bool_and(NOT public) FROM storage.buckets
+            WHERE id IN ('machine-photos','service-visit-photos','ticket-attachments')" | grep -qx t
+          echo '53/53 release versions, exact 144-version ledger, sequence, disabled scheduler, quote authorization and 3 private buckets verified' > cutover-evidence/post_catalog.txt
+
+      - name: Managed production Auth/PostgREST/Storage acceptance (synthetic identities only)
+        env:
+          SUPABASE_URL: ${{ secrets.PROD_SUPABASE_URL }}
+          SERVICE_ROLE_KEY: ${{ secrets.PROD_SERVICE_ROLE_KEY }}
+          ANON_KEY: ${{ secrets.PROD_ANON_KEY }}
+        run: |
+          set -euo pipefail
+          node scripts/service-workflow/as001r-staging-rehearsal/run-managed-tests.mjs 2>&1 | tee cutover-evidence/02_tests.log
+          grep -qx 'MANAGED_TESTS pass=38 fail=0' cutover-evidence/02_tests.log
+
+      - name: Verify cleanup and reconcile aggregate production counts
+        env:
+          PROD_DB_URL: ${{ secrets.PROD_DB_URL }}
+        run: |
+          set -euo pipefail
+          psql "$PROD_DB_URL" -X -v ON_ERROR_STOP=1 -Atc \
+            "SELECT 'auth_users=' || count(*) FROM auth.users UNION ALL SELECT 'quotes=' || count(*) FROM public.quotes UNION ALL SELECT 'tickets=' || count(*) FROM public.service_tickets UNION ALL SELECT 'machines=' || count(*) FROM public.machines" \
+            > cutover-evidence/post_counts.txt
+          diff -u cutover-evidence/pre_counts.txt cutover-evidence/post_counts.txt
+          echo 'Pre/post Auth user, quote, ticket and machine counts match' >> cutover-evidence/post_catalog.txt
+
+      - name: Produce sanitized cutover packet
+        if: always()
+        run: |
+          set -euo pipefail
+          mkdir -p cutover-evidence
+          (
+            printf '# AS-001R production cutover\n\n'
+            printf 'Qualified source: %s\n' "$QUALIFIED_SHA"
+            printf 'Production project: %s\n' "$PROD_PROJECT_REF"
+            printf 'Run: %s\n' "$GITHUB_RUN_ID"
+            printf 'Exact-candidate rehearsal run: %s\n' "$REHEARSAL_RUN"
+            for f in pre_counts.txt pre_buckets.txt 01_apply.log post_catalog.txt 02_tests.log post_counts.txt; do
+              printf '\n## %s\n' "$f"
+              if [ -f "cutover-evidence/$f" ]; then cat "cutover-evidence/$f"; else echo '(missing)'; fi
+            done
+          ) > cutover-evidence/AS-001R_PRODUCTION_CUTOVER_PACKET.md
+          ( cd cutover-evidence && sha256sum AS-001R_PRODUCTION_CUTOVER_PACKET.md > AS-001R_PRODUCTION_CUTOVER_PACKET.sha256 )
+
+      - name: Upload sanitized cutover evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: as001r-production-cutover-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            cutover-evidence/AS-001R_PRODUCTION_CUTOVER_PACKET.*
+            cutover-evidence/pre_ledger.txt
+            cutover-evidence/post_ledger.txt
+            cutover-evidence/pre_versions.txt
+            cutover-evidence/post_versions.txt
+            cutover-evidence/pre_counts.txt
+            cutover-evidence/post_counts.txt
+            cutover-evidence/pre_buckets.txt
+            cutover-evidence/post_catalog.txt
+            cutover-evidence/01_apply.log
+            cutover-evidence/02_tests.log

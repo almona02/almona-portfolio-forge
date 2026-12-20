@@ -1,4 +1,5 @@
-﻿import { useState, useCallback, useEffect } from 'react';
+import { useState, useCallback, useEffect } from 'react';
+import { supabase } from '@/lib/supabase';
 
 interface QuoteSummary {
   id: string;
@@ -43,7 +44,10 @@ export function useQuoteLookup(apiBase = ''): UseQuoteLookupReturn {
     setError(null);
     try {
       const url = `${apiBase}/api/v2/quotes/lookup?q=${encodeURIComponent(activeQuery)}`;
-      const resp = await fetch(url);
+      const { data: { session } } = await supabase.auth.getSession();
+      const headers: Record<string, string> = {};
+      if (session?.access_token) headers.Authorization = `Bearer ${session.access_token}`;
+      const resp = await fetch(url, { headers });
       if (!resp.ok) {
         throw new Error(`Lookup failed (${resp.status})`);
       }

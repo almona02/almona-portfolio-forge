@@ -1,4 +1,5 @@
 import { supabase } from './supabase';
+import { QUOTE_SAFE_COLUMNS } from './data/quoteColumns';
 
 // =================================
 // Type Definitions
@@ -132,7 +133,7 @@ export const api = {
     try {
       const { data, error } = await supabase
         .from('quotes')
-        .select('*')
+        .select(QUOTE_SAFE_COLUMNS)
         .eq('user_id', userId)
         .order('created_at', { ascending: false });
       if (error) throw error;

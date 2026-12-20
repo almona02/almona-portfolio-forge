@@ -1,0 +1,602 @@
+name: AS-001R Full RC Dependency Rehearsal (disposable)
+
+on:
+  pull_request:
+    types: [labeled]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: as001r-full-rc-rehearsal
+  cancel-in-progress: false
+
+jobs:
+  image-contract:
+    if: >-
+      github.event.pull_request.number == 193 &&
+      github.event.label.name == 'rc-dependency-rehearsal' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.head.ref == 'feat/as001r-cutover-qualification' &&
+      github.event.pull_request.base.ref == 'main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      image: ${{ steps.contract.outputs.image }}
+    steps:
+      - name: Checkout immutable candidate for credential-free catalog contract test
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Validate production-matched PostgreSQL, extensions and policy verifiers with no secrets
+        id: contract
+        env:
+          BASE_IMAGE: supabase/postgres:17.4.1.075
+          PROBE: as001r-image-contract
+        run: |
+          set -euo pipefail
+          localpw="$(openssl rand -hex 24)"
+          echo "::add-mask::$localpw"
+          trap 'docker rm -f "$PROBE" >/dev/null 2>&1 || true' EXIT
+          docker pull "$BASE_IMAGE"
+          image="$(docker image inspect --format '{{index .RepoDigests 0}}' "$BASE_IMAGE")"
+          [[ "$image" =~ ^supabase/postgres@sha256:[a-f0-9]{64}$ ]]
+          docker run -d --name "$PROBE" --network none \
+            -e POSTGRES_USER=supabase_admin -e POSTGRES_PASSWORD="$localpw" -e POSTGRES_DB=postgres "$image" >/dev/null
+          probe_sql() { docker exec -i --user root -e PGPASSWORD="$localpw" "$PROBE" psql -X -qAt -h 127.0.0.1 -U supabase_admin -v ON_ERROR_STOP=1 "$@"; }
+          ready=false
+          for n in $(seq 1 90); do
+            if probe_sql -d postgres -c 'SELECT 1' </dev/null 2>/dev/null | grep -qx 1; then ready=true; break; fi
+            sleep 2
+          done
+          test "$ready" = true
+          probe_sql -d postgres -c 'CREATE DATABASE rc_contract TEMPLATE template0 OWNER postgres' </dev/null
+          probe_sql -d rc_contract <<'SQL'
+          CREATE SCHEMA extensions AUTHORIZATION supabase_admin;
+          CREATE SCHEMA vault AUTHORIZATION supabase_admin;
+          CREATE EXTENSION pg_stat_statements WITH SCHEMA extensions;
+          CREATE EXTENSION pg_trgm WITH SCHEMA extensions;
+          CREATE EXTENSION pgcrypto WITH SCHEMA extensions;
+          CREATE EXTENSION pgtap WITH SCHEMA extensions;
+          CREATE EXTENSION supabase_vault WITH SCHEMA vault;
+          CREATE EXTENSION "uuid-ossp" WITH SCHEMA extensions;
+          CREATE EXTENSION vector WITH SCHEMA extensions;
+          GRANT EXECUTE ON FUNCTION extensions._quote_ident_like(text,text) TO authenticated;
+          SQL
+          version_sql="SELECT e.extname||'|'||e.extversion||'|'||n.nspname FROM pg_extension e JOIN pg_namespace n ON n.oid=e.extnamespace ORDER BY e.extname::text COLLATE \"C\""
+          cat > "$RUNNER_TEMP/rc-expected-extensions.txt" <<'EXTENSIONS'
+          pg_stat_statements|1.11|extensions
+          pg_trgm|1.6|extensions
+          pgcrypto|1.3|extensions
+          pgtap|1.2.0|extensions
+          plpgsql|1.0|pg_catalog
+          supabase_vault|0.3.1|vault
+          uuid-ossp|1.1|extensions
+          vector|0.8.0|extensions
+          EXTENSIONS
+          probe_sql -d rc_contract -c "$version_sql" </dev/null > "$RUNNER_TEMP/rc-actual-extensions.txt"
+          diff -u "$RUNNER_TEMP/rc-expected-extensions.txt" "$RUNNER_TEMP/rc-actual-extensions.txt"
+          probe_sql -d rc_contract -c "SELECT current_setting('server_version_num')::integer = 170004" </dev/null | grep -qx t
+          docker exec --user root -e PGPASSWORD="$localpw" "$PROBE" pg_dump -h 127.0.0.1 -U supabase_admin --schema-only --format=custom -d rc_contract -f /tmp/rc-contract.dump
+          probe_sql -d postgres -c 'CREATE DATABASE rc_contract_restore TEMPLATE template0 OWNER postgres' </dev/null
+          docker exec --user root "$PROBE" pg_restore --list /tmp/rc-contract.dump > "$RUNNER_TEMP/rc-contract.toc"
+          if grep -Eq ' SCHEMA - public ' "$RUNNER_TEMP/rc-contract.toc"; then
+            probe_sql -d rc_contract_restore -c 'DROP SCHEMA public CASCADE' </dev/null
+          fi
+          docker exec --user root -e PGPASSWORD="$localpw" "$PROBE" pg_restore --exit-on-error -h 127.0.0.1 -U supabase_admin -d rc_contract_restore /tmp/rc-contract.dump
+          probe_sql -d rc_contract_restore -c "$version_sql" </dev/null > "$RUNNER_TEMP/rc-restored-extensions.txt"
+          diff -u "$RUNNER_TEMP/rc-expected-extensions.txt" "$RUNNER_TEMP/rc-restored-extensions.txt"
+          probe_sql -d rc_contract_restore -c "SELECT to_regprocedure('extensions._quote_ident_like(text,text)') IS NOT NULL AND has_function_privilege('authenticated','extensions._quote_ident_like(text,text)','EXECUTE')" </dev/null | grep -qx t
+          # Test the actual six policy queries from the pinned manifest against
+          # the exact CREATE POLICY statements from their migrations, with and
+          # without auth/admin_private visible on the SQL search_path.
+          fixture="$RUNNER_TEMP/rc-policy-contract"
+          mkdir -p "$fixture"
+          python3 - "$fixture" <<'PY'
+          import hashlib,pathlib,re,sys
+          p=pathlib.Path(sys.argv[1]); m=pathlib.Path('scripts/service-workflow/as001r-full-rc-manifest.tsv').read_bytes().replace(b'\r\n',b'\n')
+          assert hashlib.sha256(m).hexdigest()=='16aaaa29f7cfee75c5e17c48991f202be279d1e4abbe93dda8dd1d46f40d7c32', 'manifest digest mismatch at image gate'
+          for line in m.decode().splitlines():
+              order,version,digest,path,verify=line.split('\t')
+              if order not in {'2','9','10','11','21','51'}: continue
+              body=pathlib.Path(path).read_bytes().replace(b'\r\n',b'\n')
+              assert hashlib.sha256(body).hexdigest()==digest
+              stmt=re.search(r'(?im)^\s*CREATE POLICY\b[\s\S]*?;',body.decode())
+              assert stmt, f'missing policy statement {order}'
+              (p/f'{order}.sql').write_text(stmt.group()+'\n')
+              (p/f'{order}.check').write_text(verify)
+          PY
+          probe_sql -d postgres -c 'CREATE DATABASE rc_policy_contract TEMPLATE template0 OWNER postgres' </dev/null
+          probe_sql -d rc_policy_contract <<'SQL'
+          CREATE SCHEMA auth;
+          CREATE SCHEMA admin_private;
+          CREATE SCHEMA extensions;
+          CREATE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql STABLE AS $$ SELECT NULL::uuid $$;
+          CREATE FUNCTION admin_private.caller_role() RETURNS text LANGUAGE sql STABLE AS $$ SELECT 'customer'::text $$;
+          CREATE FUNCTION admin_private.caller_uid() RETURNS uuid LANGUAGE sql STABLE AS $$ SELECT auth.uid() $$;
+          CREATE TABLE public.profiles(id uuid, role text);
+          CREATE TABLE public.service_tickets(id uuid,user_id uuid,assigned_to uuid);
+          CREATE TABLE public.quotes(id uuid,user_id uuid);
+          CREATE TABLE public.service_report_reviews(id uuid,revision_id uuid,decision text);
+          CREATE TABLE public.service_report_revisions(id uuid,report_id uuid,submitted_by uuid);
+          CREATE TABLE public.service_reports(id uuid,visit_id uuid);
+          CREATE TABLE public.service_job_visits(id uuid,job_id uuid,attending_technician_id uuid);
+          CREATE TABLE public.service_jobs(id uuid,ticket_id uuid);
+          SQL
+          for order in 2 9 10 11 21 51; do
+            if [[ "$order" = 9 ]]; then
+              probe_sql -d rc_policy_contract -c 'DROP POLICY service_tickets_select_own_or_staff ON public.service_tickets' </dev/null
+            fi
+            probe_sql -d rc_policy_contract < "$fixture/$order.sql"
+            verify="$(cat "$fixture/$order.check")"
+            for path in 'public,auth,admin_private,extensions' 'pg_catalog' 'public'; do
+              actual="$(probe_sql -d rc_policy_contract -c "SET search_path TO $path; $verify" </dev/null)"
+              if [[ "$actual" != t ]]; then
+                echo "Policy catalog contract failed: step $order search_path=$path result=$actual"
+                exit 1
+              fi
+            done
+            echo "POLICY_CONTRACT step=$order pass=3"
+          done
+          verify="$(cat "$fixture/10.check")"
+          probe_sql -d rc_policy_contract -c "CREATE FUNCTION public.uid() RETURNS uuid LANGUAGE sql STABLE AS \$\$ SELECT NULL::uuid \$\$; DROP POLICY profiles_select_own ON public.profiles; CREATE POLICY profiles_select_own ON public.profiles FOR SELECT TO authenticated USING(id=public.uid())" </dev/null
+          probe_sql -d rc_policy_contract -c "SET search_path TO public,auth; $verify" </dev/null | grep -qx f
+          probe_sql -d rc_policy_contract -c "DROP POLICY profiles_select_own ON public.profiles; CREATE POLICY profiles_select_own ON public.profiles FOR SELECT TO authenticated USING(id=auth.uid() OR true)" </dev/null
+          probe_sql -d rc_policy_contract -c "SET search_path TO public,auth; $verify" </dev/null | grep -qx f
+          probe_sql -d rc_policy_contract -c "DROP POLICY profiles_select_own ON public.profiles; CREATE POLICY profiles_select_own ON public.profiles FOR SELECT TO PUBLIC USING(id=auth.uid())" </dev/null
+          probe_sql -d rc_policy_contract -c "SET search_path TO public,auth; $verify" </dev/null | grep -qx f
+          echo 'POLICY_CONTRACT pass=18 negative_rejections=3 fail=0'
+          # Validate the remaining catalog oracles without production metadata.
+          # This is a DDL/body-hash fixture, not a replacement for the full replay.
+          tail="$RUNNER_TEMP/rc-tail-contract"
+          mkdir -p "$tail"
+          python3 - "$tail" <<'PY'
+          import hashlib,pathlib,re,sys
+          d=pathlib.Path(sys.argv[1])
+          m=pathlib.Path('scripts/service-workflow/as001r-full-rc-manifest.tsv').read_bytes().replace(b'\r\n',b'\n')
+          assert hashlib.sha256(m).hexdigest()=='16aaaa29f7cfee75c5e17c48991f202be279d1e4abbe93dda8dd1d46f40d7c32'
+          funcs={46:'admin_private.as001_actor',47:'admin_private.as001_visit_photo_access',49:'public.set_quote_digital_twin_code',50:'public.portal_quote_lookup',52:'public.get_quote_internal_notes',53:'public.get_quote_internal_notes'}
+          for line in m.decode().splitlines():
+              order,version,digest,path,verify=line.split('\t')
+              n=int(order)
+              if n<45: continue
+              body=pathlib.Path(path).read_bytes().replace(b'\r\n',b'\n')
+              assert hashlib.sha256(body).hexdigest()==digest
+              src=body.decode()
+              if n==45:
+                  ddl=re.search(r'DO \$\$\nDECLARE\n  v_status_type text;[\s\S]*?END \$\$;',src).group()
+              elif n in (48,54):
+                  ddl=src
+              elif n==51:
+                  ddl=re.search(r'(?im)^\s*CREATE POLICY\b[\s\S]*?;',src).group()
+              else:
+                  pattern=r'CREATE(?: OR REPLACE)? FUNCTION\s+'+re.escape(funcs[n])+r'\s*\([\s\S]*?\bAS\s+(\$[A-Za-z0-9_]*\$)[\s\S]*?\1(?:\s+LANGUAGE\s+\w+)?\s*;'
+                  ddl=re.search(pattern,src,re.I).group()
+              (d/f'{n}.sql').write_text(ddl+'\n')
+              (d/f'{n}.check').write_text(verify)
+          PY
+          probe_sql -d postgres -c 'CREATE DATABASE rc_tail_contract TEMPLATE template0 OWNER postgres' </dev/null
+          probe_sql -d rc_tail_contract <<'SQL'
+          CREATE SCHEMA auth;
+          CREATE SCHEMA admin_private;
+          CREATE SCHEMA extensions;
+          CREATE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql STABLE AS $$ SELECT NULL::uuid $$;
+          CREATE TYPE public.ticket_status AS ENUM ('open','assigned','closed','cancelled');
+          CREATE TYPE public.ticket_priority AS ENUM ('low','medium','high','urgent','critical');
+          CREATE TABLE public.service_tickets(id uuid PRIMARY KEY,user_id uuid,title text,type text,status text,priority text,ticket_number text UNIQUE NOT NULL);
+          CREATE TABLE public.quotes(id uuid,user_id uuid);
+          CREATE TABLE public.warranty_registrations(id uuid);
+          CREATE TABLE public.warranty_plans(id uuid);
+          CREATE SEQUENCE public.service_ticket_number_seq;
+          CREATE FUNCTION public.service_tickets_assign_ticket_number() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$;
+          CREATE TRIGGER service_tickets_assign_ticket_number_bi BEFORE INSERT ON public.service_tickets FOR EACH ROW EXECUTE FUNCTION public.service_tickets_assign_ticket_number();
+          SQL
+          verify="$(cat "$tail/45.check")"
+          probe_sql -d rc_tail_contract -c 'SET check_function_bodies=off; SET search_path TO public,auth,admin_private' -f - < "$tail/45.sql"
+          probe_sql -d rc_tail_contract -c "$verify" </dev/null | grep -qx t
+          probe_sql -d rc_tail_contract -c 'ALTER TABLE public.service_tickets ALTER COLUMN status TYPE public.ticket_status USING status::public.ticket_status, ALTER COLUMN priority TYPE public.ticket_priority USING priority::public.ticket_priority' </dev/null
+          probe_sql -d rc_tail_contract -c 'SET check_function_bodies=off; SET search_path TO public,auth,admin_private' -f - < "$tail/45.sql"
+          probe_sql -d rc_tail_contract -c "$verify" </dev/null | grep -qx t
+          probe_sql -d rc_tail_contract -c 'SET check_function_bodies=off; SET search_path TO pg_catalog' -f - < "$tail/45.sql"
+          probe_sql -d rc_tail_contract -c "SET search_path TO pg_catalog; $verify" </dev/null | grep -qx t
+          probe_sql -d rc_tail_contract -c "SET search_path TO public,auth,admin_private; $verify" </dev/null | grep -qx t
+          probe_sql -d rc_tail_contract -c 'ALTER FUNCTION public.govern_ticket_assign(uuid,uuid,text,uuid) SECURITY INVOKER' </dev/null
+          probe_sql -d rc_tail_contract -c "$verify" </dev/null | grep -qx f
+          probe_sql -d rc_tail_contract -c 'ALTER FUNCTION public.govern_ticket_assign(uuid,uuid,text,uuid) SECURITY DEFINER; CREATE TRIGGER handle_new_ticket_trigger BEFORE INSERT ON public.service_tickets FOR EACH ROW EXECUTE FUNCTION public.service_tickets_assign_ticket_number()' </dev/null
+          probe_sql -d rc_tail_contract -c "$verify" </dev/null | grep -qx f
+          probe_sql -d rc_tail_contract -c 'DROP TRIGGER handle_new_ticket_trigger ON public.service_tickets' </dev/null
+          echo 'TAIL_CATALOG step=45 text_and_enum_variants=pass negative_rejections=2'
+          for order in $(seq 46 54); do
+            probe_sql -d rc_tail_contract -c 'SET check_function_bodies=off; SET search_path TO public,auth,admin_private' -f - < "$tail/$order.sql"
+            verify="$(cat "$tail/$order.check")"
+            actual="$(probe_sql -d rc_tail_contract -c "$verify" </dev/null)"
+            if [[ "$actual" != t ]]; then
+              echo "Tail catalog fixture failed at step $order (expected t; got $actual)"
+              exit 1
+            fi
+            echo "TAIL_CATALOG step=$order pass=1"
+          done
+          echo 'TAIL_CATALOG pass=10 fail=0'
+          # Run the same 16-session harness on the actual installed forward-only
+          # allocator before we ask the operator to approve the restored replay.
+          probe_sql -d rc_tail_contract -c "SELECT setval('public.service_ticket_number_seq',39890068,true)" </dev/null
+          REPLAY_CONTAINER="$PROBE" REPLAY_DB=rc_tail_contract RC_LOCAL_PASSWORD="$localpw" \
+            RC_NUMBERING_DIR="$RUNNER_TEMP/rc-image-numbering" \
+            RC_NUMBERING_EVIDENCE_DIR="$RUNNER_TEMP/rc-image-numbering-evidence" \
+            bash scripts/service-workflow/as001r-concurrent-numbering.sh
+          echo 'Credential-free concurrent numbering harness passed'
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+          echo "Image contract PASS: PG17.4, eight matching extension versions, schema archive and pgTAP ACL restored; immutable image $image"
+
+  replay:
+    needs: image-contract
+    if: >-
+      github.event.pull_request.number == 193 &&
+      github.event.label.name == 'rc-dependency-rehearsal' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.head.ref == 'feat/as001r-cutover-qualification' &&
+      github.event.pull_request.base.ref == 'main'
+    runs-on: ubuntu-latest
+    # This approval releases only the production connection string to the
+    # read-only schema capture step. No production DDL/DML is ever executed.
+    environment: "almona main project / production"
+    timeout-minutes: 45
+    env:
+      QUALIFIED_SHA: ${{ github.event.pull_request.head.sha }}
+      PROD_PROJECT_REF: shfsebdncjnncqqnewfj
+      STAGING_PROJECT_REF: apnmoevmvihfzcnttctx
+      REPLAY_CONTAINER: as001r-rc-replay
+      REPLAY_DB: rc_replay
+      REPLAY_IMAGE: ${{ needs.image-contract.outputs.image }}
+
+    steps:
+      - name: Checkout immutable qualified source
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+
+      - name: Verify all 54 ordered files against pinned LF SHA-256 manifest
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$QUALIFIED_SHA"
+          mkdir -p "$RUNNER_TEMP/rc-evidence"
+          cp scripts/service-workflow/as001r-full-rc-manifest.tsv "$RUNNER_TEMP/rc-manifest.tsv"
+          python3 - <<'PY'
+          import hashlib, os, pathlib, re
+          root = pathlib.Path.cwd()
+          manifest=pathlib.Path(os.environ['RUNNER_TEMP'])/'rc-manifest.tsv'
+          m=manifest.read_bytes().replace(b'\r\n',b'\n')
+          assert hashlib.sha256(m).hexdigest() == '16aaaa29f7cfee75c5e17c48991f202be279d1e4abbe93dda8dd1d46f40d7c32', 'manifest digest mismatch'
+          manifest.write_bytes(m)
+          rows=[s.split('\t') for s in m.decode().splitlines()]
+          assert len(rows)==54 and all(len(r)==5 for r in rows)
+          assert [int(r[0]) for r in rows]==list(range(1,55))
+          assert rows[1][1]=='OPS-B' and len({r[1] for r in rows if r[1]!='OPS-B'})==53
+          for order,version,digest,path,check in rows:
+              assert version=='OPS-B' or re.fullmatch(r'\d{14}',version)
+              assert not pathlib.Path(path).is_absolute() and '..' not in pathlib.Path(path).parts
+              assert check.startswith('SELECT ')
+              actual=hashlib.sha256((root/path).read_bytes().replace(b'\r\n',b'\n')).hexdigest()
+              if actual != digest: raise SystemExit(f'manifest hash mismatch at {order}: {path}')
+          print('Verified 54/54 file digests and catalog checks; 53 canonical versions plus OPS-B')
+          PY
+          cp "$RUNNER_TEMP/rc-manifest.tsv" "$RUNNER_TEMP/rc-evidence/manifest.tsv"
+
+      - name: Install PostgreSQL client
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq postgresql-client
+
+      - name: Capture production schema and non-sensitive metadata READ ONLY
+        env:
+          PROD_DB_URL: ${{ secrets.PROD_DB_URL }}
+          PGSSLMODE: require
+          PGCONNECT_TIMEOUT: '15'
+          PGOPTIONS: -c default_transaction_read_only=on
+        run: |
+          set -euo pipefail
+          umask 077
+          python3 - <<'PY'
+          import os, urllib.parse
+          p=os.environ['PROD_PROJECT_REF']; s=os.environ['STAGING_PROJECT_REF']
+          u=os.environ['PROD_DB_URL']
+          try:
+              d=urllib.parse.urlparse(u); h=d.hostname or ''; user=urllib.parse.unquote(d.username or '')
+              good=(s not in u and d.scheme in ('postgres','postgresql') and d.path=='/postgres'
+                    and (d.port or 5432)==5432 and bool(d.password)
+                    and ((h==f'db.{p}.supabase.co' and user=='postgres')
+                         or (h.endswith('.pooler.supabase.com') and user==f'postgres.{p}'))
+                    and set(urllib.parse.parse_qs(d.query)) <= {'sslmode','application_name'}
+                    and all(x in ('require','verify-ca','verify-full') for x in urllib.parse.parse_qs(d.query).get('sslmode',[])))
+          except Exception:
+              good=False
+          if not good:
+              raise SystemExit('Production read-only capture target rejected')
+          PY
+          echo 'Production connection target validated (credentials not displayed)'
+          # Supavisor may not forward PGOPTIONS. Never rely on that default:
+          # explicitly start READ ONLY in the same session as every SQL query.
+          ro_sql() {
+            psql "$PROD_DB_URL" -X -qAt -v ON_ERROR_STOP=1 \
+              -c 'BEGIN TRANSACTION READ ONLY' -c "$1" -c 'COMMIT'
+          }
+          readonly_mode="$(ro_sql 'SHOW transaction_read_only')"
+          if [[ "$readonly_mode" != on ]]; then
+            echo 'Explicit transaction failed to confirm read-only mode; capture aborted'
+            exit 1
+          fi
+          echo 'Production connection positively verified with explicit READ ONLY transaction'
+          capture="$RUNNER_TEMP/rc-capture"
+          mkdir -p "$capture"
+          # Schema-only: never copy actual application rows, Auth users, object
+          # bytes, tokens, password hashes, or secrets to the disposable DB.
+          # Never upload the schema archive or raw restore output.
+          # pg_dump starts a REPEATABLE READ, READ ONLY transaction by default.
+          pg_dump --schema-only --format=custom --lock-wait-timeout=15s "$PROD_DB_URL" > "$capture/schema.dump"
+          ro_sql "SELECT e.extname||'|'||e.extversion||'|'||n.nspname FROM pg_extension e JOIN pg_namespace n ON n.oid=e.extnamespace ORDER BY e.extname::text COLLATE \"C\"" > "$RUNNER_TEMP/rc-evidence/production_extensions.txt"
+          ro_sql \
+            "SELECT name FROM (SELECT rolname::text AS name FROM pg_catalog.pg_roles UNION SELECT pg_get_userbyid(refobjid)::text FROM pg_catalog.pg_shdepend WHERE refclassid='pg_catalog.pg_authid'::regclass AND (dbid=0 OR dbid=(SELECT oid FROM pg_database WHERE datname=current_database()))) r WHERE name !~ '^pg_' ORDER BY name" > "$capture/roles.txt"
+          ro_sql \
+            "SELECT version FROM supabase_migrations.schema_migrations ORDER BY version" > "$capture/ledger.txt"
+          ro_sql \
+            "SELECT format('INSERT INTO supabase_migrations.schema_migrations(version,name,statements) VALUES (%L,%L,ARRAY[]::text[]);',version,name) FROM supabase_migrations.schema_migrations ORDER BY version" > "$capture/ledger.sql"
+          ro_sql \
+            "SELECT format('INSERT INTO storage.buckets(id,name,public,file_size_limit,allowed_mime_types) VALUES (%L,%L,%L,%L,%L) ON CONFLICT(id) DO NOTHING;',id,name,public,file_size_limit,allowed_mime_types) FROM storage.buckets WHERE id IN ('ticket-attachments','machine-photos','service-visit-photos','profile-thumbnails','layout-thumbnails') ORDER BY id" > "$capture/buckets.sql"
+          ro_sql \
+            "SELECT COALESCE(max((regexp_match(ticket_number,'^TKT-[0-9]{4}-([0-9]+)$'))[1]::bigint),0) FROM public.service_tickets" > "$capture/max-suffix.txt"
+          ro_sql \
+            "SELECT current_setting('server_version'); SELECT 'ledger_count='||count(*) FROM supabase_migrations.schema_migrations; SELECT 'auth_count='||count(*) FROM auth.users; SELECT 'ticket_count='||count(*) FROM public.service_tickets; SELECT 'machine_count='||count(*) FROM public.machines;" > "$RUNNER_TEMP/rc-evidence/production_baseline_counts.txt"
+          cp "$capture/ledger.txt" "$RUNNER_TEMP/rc-evidence/production_baseline_versions.txt"
+          test "$(wc -l < "$capture/ledger.txt")" -eq 91
+          # Assert live production still has no versions from this release, before replay.
+          python3 - <<'PY'
+          import os,pathlib
+          p=pathlib.Path(os.environ['RUNNER_TEMP'])
+          existing=set((p/'rc-capture/ledger.txt').read_text().splitlines())
+          ordered=[s.split('\t')[1] for s in (p/'rc-manifest.tsv').read_text().splitlines()]
+          overlap=existing.intersection(ordered)
+          if overlap: raise SystemExit('Detected existing canonical versions: '+','.join(sorted(overlap)))
+          print(f'Live ledger {len(existing)} baseline versions; 0 overlapping release versions')
+          PY
+          echo 'Read-only schema and non-sensitive metadata capture complete'
+
+      - name: Restore production schema on network-isolated disposable PG17
+        run: |
+          set -euo pipefail
+          umask 077
+          capture="$RUNNER_TEMP/rc-capture"
+          localpw="$(openssl rand -hex 24)"
+          printf '%s' "$localpw" > "$RUNNER_TEMP/rc-local-password"
+          docker pull "$REPLAY_IMAGE"
+          docker run -d --name "$REPLAY_CONTAINER" --network none \
+            -e POSTGRES_USER=supabase_admin -e POSTGRES_PASSWORD="$localpw" \
+            -e POSTGRES_DB=postgres "$REPLAY_IMAGE" > /dev/null
+          test "$(docker inspect --format '{{.HostConfig.NetworkMode}}' "$REPLAY_CONTAINER")" = none
+          local_psql() { docker exec -i --user root -e PGPASSWORD="$localpw" "$REPLAY_CONTAINER" psql -X -h 127.0.0.1 -U supabase_admin -v ON_ERROR_STOP=1 "$@"; }
+          ready=false
+          for attempt in $(seq 1 90); do
+            if local_psql -d postgres -Atc 'SELECT 1' 2>/dev/null | grep -qx 1; then ready=true; break; fi
+            sleep 2
+          done
+          test "$ready" = true
+          local_psql -d postgres -c 'CREATE DATABASE rc_replay TEMPLATE template0 OWNER postgres'
+          # Restore ownership/grants. Add any missing source role names as NOLOGIN
+          # roles on the isolated server; standard Supabase roles are image-provided.
+          # Never give docker exec -i the role-list input stream. Read the
+          # complete source role catalog before invoking any subprocess.
+          mapfile -t source_roles < "$capture/roles.txt"
+          test "${#source_roles[@]}" -gt 0
+          for role in "${source_roles[@]}"; do
+            [[ "$role" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || { echo 'Unexpected role shape'; exit 1; }
+            if ! local_psql -d postgres -Atc "SELECT 1 FROM pg_roles WHERE rolname='$role'" </dev/null | grep -qx 1; then
+              local_psql -d postgres -q -c "CREATE ROLE \"$role\" NOLOGIN" </dev/null
+              printf 'Created missing disposable role: %s\n' "$role"
+            fi
+          done
+          local_psql -d postgres -Atc "SELECT rolname FROM pg_roles WHERE rolname !~ '^pg_' ORDER BY rolname" </dev/null > "$capture/local-roles.txt"
+          LC_ALL=C sort -u "$capture/roles.txt" > "$capture/source-sorted.txt"
+          LC_ALL=C sort -u "$capture/local-roles.txt" > "$capture/local-sorted.txt"
+          LC_ALL=C comm -23 "$capture/source-sorted.txt" "$capture/local-sorted.txt" > "$capture/missing-roles.txt"
+          if [[ -s "$capture/missing-roles.txt" ]]; then
+            echo 'Disposable role prerequisites incomplete'; cat "$capture/missing-roles.txt"; exit 1
+          fi
+          printf 'Verified all %s source role names exist in isolated cluster\n' "${#source_roles[@]}"
+          # Core RLS test identities must not gain privileges from the image.
+          local_psql -d postgres -qAtc "SELECT count(*)=3 AND bool_and(NOT rolsuper AND NOT rolcreaterole AND NOT rolcreatedb AND rolbypassrls=(rolname='service_role')) FROM pg_roles WHERE rolname IN ('anon','authenticated','service_role')" </dev/null | grep -qx t
+          local_psql -d postgres -qAtc "SELECT NOT EXISTS(SELECT 1 FROM pg_auth_members WHERE pg_get_userbyid(member) IN ('anon','authenticated','service_role'))" </dev/null | grep -qx t
+          echo 'Verified core RLS role attributes and absent memberships'
+          docker cp "$capture/schema.dump" "$REPLAY_CONTAINER:/tmp/rc-schema.dump"
+          docker exec --user root "$REPLAY_CONTAINER" pg_restore --list /tmp/rc-schema.dump > "$capture/schema.toc"
+          if grep -Eq ' SCHEMA - public ' "$capture/schema.toc"; then
+            local_psql -d "$REPLAY_DB" -q -c 'DROP SCHEMA public CASCADE'
+          fi
+          # All restore commands below target the local container, not a DB URL.
+          if ! docker exec --user root -e PGPASSWORD="$localpw" "$REPLAY_CONTAINER" \
+            pg_restore --exit-on-error -h 127.0.0.1 -U supabase_admin -d "$REPLAY_DB" /tmp/rc-schema.dump \
+            > "$capture/restore.log" 2>&1; then
+            # Do not emit SQL bodies/statement text from the production schema dump.
+            grep -E 'pg_restore: error:' "$capture/restore.log" | cut -c1-300 | tail -n 8 || true
+            echo 'Schema restore failed on disposable target; no production mutation' >&2
+            exit 1
+          fi
+          local_psql -d "$REPLAY_DB" -qAtc "SELECT e.extname||'|'||e.extversion||'|'||n.nspname FROM pg_extension e JOIN pg_namespace n ON n.oid=e.extnamespace ORDER BY e.extname::text COLLATE \"C\"" </dev/null > "$RUNNER_TEMP/rc-evidence/disposable_extensions.txt"
+          diff -u "$RUNNER_TEMP/rc-evidence/production_extensions.txt" "$RUNNER_TEMP/rc-evidence/disposable_extensions.txt"
+          echo 'Production and disposable extension versions/schemas match exactly'
+          local_psql -d "$REPLAY_DB" -q < "$capture/ledger.sql"
+          local_psql -d "$REPLAY_DB" -q < "$capture/buckets.sql"
+          local_psql -d "$REPLAY_DB" -Atc "SELECT current_database(),current_setting('server_version')" > "$RUNNER_TEMP/rc-evidence/disposable_server.txt"
+          echo 'Network-isolated schema clone restored; no production business rows copied'
+
+      - name: Seed representative synthetic legacy identities, machines and ticket numbers
+        run: |
+          set -euo pipefail
+          localpw="$(cat "$RUNNER_TEMP/rc-local-password")"
+          maxsuffix="$(cat "$RUNNER_TEMP/rc-capture/max-suffix.txt")"
+          [[ "$maxsuffix" =~ ^[0-9]+$ ]] && test "$maxsuffix" -ge 6
+          docker exec -i --user root -e PGPASSWORD="$localpw" "$REPLAY_CONTAINER" \
+            psql -X -h 127.0.0.1 -U supabase_admin -d "$REPLAY_DB" -v ON_ERROR_STOP=1 -v maxsuffix="$maxsuffix" <<'SQL'
+          BEGIN;
+          SELECT set_config('request.jwt.claim.role','service_role',true);
+          INSERT INTO auth.users (id,email,aud,role,raw_user_meta_data,raw_app_meta_data,created_at,updated_at)
+          SELECT ('00000000-0000-4000-8000-'||lpad(n::text,12,'0'))::uuid,
+            'rc-replay-'||n||'@example.invalid','authenticated','authenticated',
+            jsonb_build_object('full_name','Synthetic RC user '||n),
+            '{}'::jsonb,now(),now()
+          FROM generate_series(1,20) n;
+          UPDATE public.profiles SET role='support' WHERE id='00000000-0000-4000-8000-000000000003';
+          UPDATE public.profiles SET role='sales_rep' WHERE id='00000000-0000-4000-8000-000000000004';
+          UPDATE public.profiles SET role='admin' WHERE id='00000000-0000-4000-8000-000000000005';
+          UPDATE public.profiles SET role='technician' WHERE id='00000000-0000-4000-8000-000000000006';
+          INSERT INTO public.machines (id,name,model,serial_number,owner_id)
+          SELECT ('10000000-0000-4000-8000-'||lpad(n::text,12,'0'))::uuid,
+            'Synthetic RC machine '||n,'RC-TEST','RC-SERIAL-'||lpad(n::text,4,'0'),
+            '00000000-0000-4000-8000-000000000001'::uuid
+          FROM generate_series(1,13) n;
+          INSERT INTO public.service_tickets (id,ticket_number,user_id,title,type,priority,status)
+          SELECT ('20000000-0000-4000-8000-'||lpad(n::text,12,'0'))::uuid,
+            CASE WHEN n<=6 THEN 'TKT-2026-'||(:maxsuffix::bigint-6+n)::text ELSE 'LEGACY-RC-'||n END,
+            CASE WHEN n<=8 THEN '00000000-0000-4000-8000-000000000001'::uuid ELSE '00000000-0000-4000-8000-000000000002'::uuid END,
+            'Synthetic legacy ticket '||n,'technical'::ticket_type,'medium'::ticket_priority,'open'::ticket_status
+          FROM generate_series(1,15) n;
+          COMMIT;
+          DO $$
+          BEGIN
+            IF (SELECT count(*) FROM auth.users) <> 20 OR
+               (SELECT count(*) FROM public.machines) <> 13 OR
+               (SELECT count(*) FROM public.service_tickets) <> 15 OR
+               (SELECT count(*) FROM public.service_tickets WHERE ticket_number ~ '^TKT-[0-9]{4}-[0-9]+$') <> 6
+            THEN RAISE EXCEPTION 'Synthetic pre-cutover fixture mismatch'; END IF;
+          END $$;
+          SQL
+          echo 'Seeded synthetic production-shaped distribution: 20 users, 13 machines, 15 tickets, 6 formatted legacy numbers'
+
+      - name: Apply 54 exact reviewed steps on disposable PostgreSQL ONLY
+        run: |
+          set -euo pipefail
+          test "$(docker inspect --format '{{.HostConfig.NetworkMode}}' "$REPLAY_CONTAINER")" = none
+          localpw="$(cat "$RUNNER_TEMP/rc-local-password")"
+          out="$RUNNER_TEMP/rc-evidence/ordered_replay.log"
+          local_psql() { docker exec -i --user root -e PGPASSWORD="$localpw" "$REPLAY_CONTAINER" psql -X -q -h 127.0.0.1 -U supabase_admin -d "$REPLAY_DB" -v ON_ERROR_STOP=1 -v VERBOSITY=terse "$@"; }
+          test "$(local_psql -Atc 'SELECT current_database()')" = "$REPLAY_DB"
+          baseline="$(local_psql -Atc 'SELECT count(*) FROM supabase_migrations.schema_migrations')"
+          while IFS=$'\t' read -r order version digest file verify <&3; do
+            printf 'STEP %s %s %s\n' "$order" "$version" "$file" | tee -a "$out"
+            if ! local_psql < "$file" > "$RUNNER_TEMP/rc-step.log" 2>&1; then
+              grep -E 'ERROR:|FATAL:' "$RUNNER_TEMP/rc-step.log" | cut -c1-400 | tail -n 10 | tee -a "$out" || true
+              echo "FAIL $order $version" | tee -a "$out"
+              exit 1
+            fi
+            if ! result="$(local_psql -Atc "$verify" </dev/null)" || [[ "$result" != t ]]; then
+              echo "FAIL catalog effect $order $version (expected t; got ${result:-query-error})" | tee -a "$out"
+              exit 1
+            fi
+            echo "VERIFIED catalog effect $order $version" | tee -a "$out"
+            if [ "$version" != OPS-B ]; then
+              name="$(basename "$file" .sql | cut -c16-)"
+              [[ "$version" =~ ^[0-9]{14}$ ]] && [[ "$name" =~ ^[A-Za-z0-9_]+$ ]]
+              local_psql -c "INSERT INTO supabase_migrations.schema_migrations(version,statements,name) VALUES ('$version',ARRAY[]::text[],'$name')" </dev/null
+            fi
+            echo "PASS $order $version" | tee -a "$out"
+          done 3< "$RUNNER_TEMP/rc-manifest.tsv"
+          test "$(grep -c '^PASS ' "$out")" -eq 54
+          post="$(local_psql -Atc 'SELECT count(*) FROM supabase_migrations.schema_migrations')"
+          test "$post" -eq "$((baseline+53))"
+          echo "FULL_CHAIN pass=54 fail=0 ledger_baseline=$baseline ledger_final=$post" | tee -a "$out"
+
+      - name: Assert restored workflow, security boundaries and disabled scheduler
+        run: |
+          set -euo pipefail
+          localpw="$(cat "$RUNNER_TEMP/rc-local-password")"
+          maxsuffix="$(cat "$RUNNER_TEMP/rc-capture/max-suffix.txt")"
+          docker exec -i --user root -e PGPASSWORD="$localpw" "$REPLAY_CONTAINER" \
+            psql -X -h 127.0.0.1 -U supabase_admin -d "$REPLAY_DB" -v ON_ERROR_STOP=1 -v maxsuffix="$maxsuffix" 2>&1 <<'SQL' | tee "$RUNNER_TEMP/rc-evidence/post_replay_assertions.log"
+          CREATE FUNCTION public.rc_replay_assert(n text, ok boolean) RETURNS void LANGUAGE plpgsql AS $$
+          BEGIN
+            IF ok IS DISTINCT FROM true THEN RAISE EXCEPTION 'FAIL %', n; END IF;
+            RAISE NOTICE 'PASS %', n;
+          END $$;
+          GRANT EXECUTE ON FUNCTION public.rc_replay_assert(text,boolean) TO authenticated;
+          SELECT public.rc_replay_assert('legacy synthetic tickets preserved', (SELECT count(*)=15 FROM public.service_tickets));
+          SELECT public.rc_replay_assert('synthetic machines preserved', (SELECT count(*)=13 FROM public.machines));
+          SELECT public.rc_replay_assert('synthetic Auth users preserved', (SELECT count(*)=20 FROM auth.users));
+          SELECT public.rc_replay_assert('ticket number sequence synchronized', (SELECT last_value>=:maxsuffix::bigint FROM public.service_ticket_number_seq));
+          SELECT public.rc_replay_assert('governed workflow helpers present',
+            to_regprocedure('admin_private.workflow_resolve_actor(uuid)') IS NOT NULL AND
+            to_regprocedure('public.govern_ticket_transition(uuid,text,text,text,uuid)') IS NOT NULL AND
+            to_regprocedure('public.govern_ticket_assign(uuid,uuid,text,uuid)') IS NOT NULL AND
+            to_regclass('public.ticket_governance_audit') IS NOT NULL AND
+            to_regclass('public.service_jobs') IS NOT NULL AND to_regclass('public.service_job_visits') IS NOT NULL);
+          SELECT public.rc_replay_assert('scheduler remains disabled', (SELECT count(*)=1 AND bool_and(NOT enabled AND execution_actor_id IS NULL) FROM public.service_coverage_scheduler_settings));
+          SELECT public.rc_replay_assert('cron not installed', NOT EXISTS(SELECT 1 FROM pg_extension WHERE extname='pg_cron'));
+          SELECT public.rc_replay_assert('three sensitive buckets private', (SELECT count(*)=3 AND bool_and(NOT public) FROM storage.buckets WHERE id IN ('machine-photos','ticket-attachments','service-visit-photos')));
+          SELECT public.rc_replay_assert('anon quote and notes grants closed', NOT has_any_column_privilege('anon','public.quotes','SELECT') AND
+            NOT has_column_privilege('authenticated','public.quotes','internal_notes','SELECT') AND
+            NOT has_column_privilege('authenticated','public.quotes','internal_notes','INSERT') AND
+            NOT has_column_privilege('authenticated','public.quotes','internal_notes','UPDATE') AND
+            NOT has_function_privilege('anon','public.portal_quote_lookup(text)','EXECUTE'));
+          BEGIN;
+          INSERT INTO public.quotes(id,quote_number,user_id,status,internal_notes) VALUES
+            ('30000000-0000-4000-8000-000000000001','RC-QT-A','00000000-0000-4000-8000-000000000001','sent','SYNTHETIC RC INTERNAL'),
+            ('30000000-0000-4000-8000-000000000002','RC-QT-B','00000000-0000-4000-8000-000000000002','sent',NULL);
+          INSERT INTO public.ticket_messages(ticket_id,author_id,message,message_type,is_internal_note) VALUES
+            ('20000000-0000-4000-8000-000000000001','00000000-0000-4000-8000-000000000003','RC public','message',false),
+            ('20000000-0000-4000-8000-000000000001','00000000-0000-4000-8000-000000000003','RC private','internal_note',true);
+          SET LOCAL ROLE authenticated;
+          SET LOCAL request.jwt.claim.role='authenticated';
+          SET LOCAL request.jwt.claim.sub='00000000-0000-4000-8000-000000000001';
+          SET LOCAL request.jwt.claims='{"sub":"00000000-0000-4000-8000-000000000001","role":"authenticated"}';
+          SELECT public.rc_replay_assert('customer sees own quotes only', (SELECT count(*)=1 AND min(quote_number)='RC-QT-A' FROM public.quotes));
+          SELECT public.rc_replay_assert('customer lookup is owner scoped and projected', (SELECT count(*)=1 AND min(quote_number)='RC-QT-A' AND bool_and(NOT (to_jsonb(q) ? 'internal_notes')) FROM public.portal_quote_lookup('RC-QT') q));
+          SELECT public.rc_replay_assert('customer sees public ticket message only', (SELECT count(*)=1 AND min(message)='RC public' FROM public.ticket_messages WHERE ticket_id='20000000-0000-4000-8000-000000000001'));
+          SELECT public.rc_replay_assert('customer ticket isolation', NOT EXISTS(SELECT 1 FROM public.service_tickets WHERE user_id='00000000-0000-4000-8000-000000000002'));
+          SELECT public.rc_replay_assert('customer cannot read own commercial internal notes', public.get_quote_internal_notes('30000000-0000-4000-8000-000000000001') IS NULL);
+          SET LOCAL request.jwt.claim.sub='00000000-0000-4000-8000-000000000003';
+          SET LOCAL request.jwt.claims='{"sub":"00000000-0000-4000-8000-000000000003","role":"authenticated"}';
+          SELECT public.rc_replay_assert('support can read both ticket messages', (SELECT count(*)=2 FROM public.ticket_messages WHERE ticket_id='20000000-0000-4000-8000-000000000001'));
+          SELECT public.rc_replay_assert('support cannot read commercial internal notes', public.get_quote_internal_notes('30000000-0000-4000-8000-000000000001') IS NULL);
+          SELECT public.rc_replay_assert('governed assignment works with production enum', (public.govern_ticket_assign('20000000-0000-4000-8000-000000000001','00000000-0000-4000-8000-000000000006','Synthetic replay',NULL)).status::text='assigned');
+          SELECT public.rc_replay_assert('governed status transition works with production enum', (public.govern_ticket_transition('20000000-0000-4000-8000-000000000001','in_progress','Synthetic replay',NULL,NULL)).status::text='in_progress');
+          SET LOCAL request.jwt.claim.sub='00000000-0000-4000-8000-000000000004';
+          SET LOCAL request.jwt.claims='{"sub":"00000000-0000-4000-8000-000000000004","role":"authenticated"}';
+          SELECT public.rc_replay_assert('sales_rep notes accessor positive', public.get_quote_internal_notes('30000000-0000-4000-8000-000000000001')='SYNTHETIC RC INTERNAL');
+          RESET ROLE;
+          SET LOCAL request.jwt.claim.role='service_role';
+          SET LOCAL request.jwt.claim.sub='';
+          SET LOCAL request.jwt.claims='{"role":"service_role"}';
+          INSERT INTO public.service_tickets(id,user_id,title,type,priority,status) VALUES
+            ('20000000-0000-4000-8000-000000000099','00000000-0000-4000-8000-000000000001','RC numbering probe','technical','medium','open');
+          SELECT public.rc_replay_assert('new ticket receives unique nonempty number', (SELECT ticket_number IS NOT NULL AND ticket_number<>'' FROM public.service_tickets WHERE id='20000000-0000-4000-8000-000000000099'));
+          SELECT public.rc_replay_assert('new ticket number has no duplicate', (SELECT count(*)=count(DISTINCT ticket_number) FROM public.service_tickets));
+          SELECT public.rc_replay_assert('new ticket preserves full sequence width', (SELECT (regexp_match(ticket_number,'^TKT-[0-9]{4}-([0-9]+)$'))[1]::bigint=:maxsuffix::bigint+1 FROM public.service_tickets WHERE id='20000000-0000-4000-8000-000000000099'));
+          INSERT INTO public.service_tickets(id,user_id,title,type,priority,status) VALUES
+            ('20000000-0000-4000-8000-000000000098','00000000-0000-4000-8000-000000000001','RC numbering probe 2','technical','medium','open');
+          SELECT public.rc_replay_assert('second new ticket number is consecutive', (SELECT (regexp_match(ticket_number,'^TKT-[0-9]{4}-([0-9]+)$'))[1]::bigint=:maxsuffix::bigint+2 FROM public.service_tickets WHERE id='20000000-0000-4000-8000-000000000098'));
+          SELECT 'numbering_probe_suffix='||COALESCE((regexp_match(ticket_number,'^TKT-[0-9]{4}-([0-9]+)$'))[1],'unmatched')||'; legacy_max_suffix='||:maxsuffix::text FROM public.service_tickets WHERE id='20000000-0000-4000-8000-000000000099';
+          ROLLBACK;
+          SQL
+          echo 'Post-replay assertion block completed'
+
+      - name: Concurrent ticket numbering on full restored schema (16 independent sessions)
+        run: |
+          set -euo pipefail
+          RC_LOCAL_PASSWORD="$(cat "$RUNNER_TEMP/rc-local-password")" \
+            RC_NUMBERING_DIR="$RUNNER_TEMP/rc-numbering" \
+            RC_NUMBERING_EVIDENCE_DIR="$RUNNER_TEMP/rc-evidence" \
+            bash scripts/service-workflow/as001r-concurrent-numbering.sh
+
+      - name: Dispose of local container and private capture, even on failure
+        if: always()
+        run: |
+          docker rm -f "$REPLAY_CONTAINER" >/dev/null 2>&1 || true
+          rm -rf "$RUNNER_TEMP/rc-capture" "$RUNNER_TEMP/rc-local-password" "$RUNNER_TEMP/rc-step.log" "$RUNNER_TEMP/rc-numbering"
+
+      - name: Upload sanitized full-chain rehearsal evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: as001r-full-rc-rehearsal-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/rc-evidence/
+          if-no-files-found: error
+          retention-days: 30
