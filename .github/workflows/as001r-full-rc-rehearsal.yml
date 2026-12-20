@@ -24,7 +24,12 @@ jobs:
     outputs:
       image: ${{ steps.contract.outputs.image }}
     steps:
-      - name: Validate production-matched PostgreSQL and extensions with no secrets
+      - name: Checkout immutable candidate for credential-free catalog contract test
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Validate production-matched PostgreSQL, extensions and policy verifiers with no secrets
         id: contract
         env:
           BASE_IMAGE: supabase/postgres:17.4.1.075
@@ -83,6 +88,65 @@ jobs:
           probe_sql -d rc_contract_restore -c "$version_sql" </dev/null > "$RUNNER_TEMP/rc-restored-extensions.txt"
           diff -u "$RUNNER_TEMP/rc-expected-extensions.txt" "$RUNNER_TEMP/rc-restored-extensions.txt"
           probe_sql -d rc_contract_restore -c "SELECT to_regprocedure('extensions._quote_ident_like(text,text)') IS NOT NULL AND has_function_privilege('authenticated','extensions._quote_ident_like(text,text)','EXECUTE')" </dev/null | grep -qx t
+          # Test the actual six policy queries from the pinned manifest against
+          # the exact CREATE POLICY statements from their migrations, with and
+          # without auth/admin_private visible on the SQL search_path.
+          fixture="$RUNNER_TEMP/rc-policy-contract"
+          mkdir -p "$fixture"
+          python3 - "$fixture" <<'PY'
+          import hashlib,pathlib,re,sys
+          p=pathlib.Path(sys.argv[1]); m=pathlib.Path('scripts/service-workflow/as001r-full-rc-manifest.tsv').read_bytes().replace(b'\r\n',b'\n')
+          assert hashlib.sha256(m).hexdigest()=='02725851690687fadac58f94935f9d662f6a9bde2119bd55d501db8559d27edd', 'manifest digest mismatch at image gate'
+          for line in m.decode().splitlines():
+              order,version,digest,path,verify=line.split('\t')
+              if order not in {'2','9','10','11','21','51'}: continue
+              body=pathlib.Path(path).read_bytes().replace(b'\r\n',b'\n')
+              assert hashlib.sha256(body).hexdigest()==digest
+              stmt=re.search(r'(?im)^\s*CREATE POLICY\b[\s\S]*?;',body.decode())
+              assert stmt, f'missing policy statement {order}'
+              (p/f'{order}.sql').write_text(stmt.group()+'\n')
+              (p/f'{order}.check').write_text(verify)
+          PY
+          probe_sql -d postgres -c 'CREATE DATABASE rc_policy_contract TEMPLATE template0 OWNER postgres' </dev/null
+          probe_sql -d rc_policy_contract <<'SQL'
+          CREATE SCHEMA auth;
+          CREATE SCHEMA admin_private;
+          CREATE SCHEMA extensions;
+          CREATE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql STABLE AS $$ SELECT NULL::uuid $$;
+          CREATE FUNCTION admin_private.caller_role() RETURNS text LANGUAGE sql STABLE AS $$ SELECT 'customer'::text $$;
+          CREATE FUNCTION admin_private.caller_uid() RETURNS uuid LANGUAGE sql STABLE AS $$ SELECT auth.uid() $$;
+          CREATE TABLE public.profiles(id uuid, role text);
+          CREATE TABLE public.service_tickets(id uuid,user_id uuid,assigned_to uuid);
+          CREATE TABLE public.quotes(id uuid,user_id uuid);
+          CREATE TABLE public.service_report_reviews(id uuid,revision_id uuid,decision text);
+          CREATE TABLE public.service_report_revisions(id uuid,report_id uuid,submitted_by uuid);
+          CREATE TABLE public.service_reports(id uuid,visit_id uuid);
+          CREATE TABLE public.service_job_visits(id uuid,job_id uuid,attending_technician_id uuid);
+          CREATE TABLE public.service_jobs(id uuid,ticket_id uuid);
+          SQL
+          for order in 2 9 10 11 21 51; do
+            if [[ "$order" = 9 ]]; then
+              probe_sql -d rc_policy_contract -c 'DROP POLICY service_tickets_select_own_or_staff ON public.service_tickets' </dev/null
+            fi
+            probe_sql -d rc_policy_contract < "$fixture/$order.sql"
+            verify="$(cat "$fixture/$order.check")"
+            for path in 'public,auth,admin_private,extensions' 'pg_catalog' 'public'; do
+              actual="$(probe_sql -d rc_policy_contract -c "SET search_path TO $path; $verify" </dev/null)"
+              if [[ "$actual" != t ]]; then
+                echo "Policy catalog contract failed: step $order search_path=$path result=$actual"
+                exit 1
+              fi
+            done
+            echo "POLICY_CONTRACT step=$order pass=3"
+          done
+          verify="$(cat "$fixture/10.check")"
+          probe_sql -d rc_policy_contract -c "CREATE FUNCTION public.uid() RETURNS uuid LANGUAGE sql STABLE AS \$\$ SELECT NULL::uuid \$\$; DROP POLICY profiles_select_own ON public.profiles; CREATE POLICY profiles_select_own ON public.profiles FOR SELECT TO authenticated USING(id=public.uid())" </dev/null
+          probe_sql -d rc_policy_contract -c "SET search_path TO public,auth; $verify" </dev/null | grep -qx f
+          probe_sql -d rc_policy_contract -c "DROP POLICY profiles_select_own ON public.profiles; CREATE POLICY profiles_select_own ON public.profiles FOR SELECT TO authenticated USING(id=auth.uid() OR true)" </dev/null
+          probe_sql -d rc_policy_contract -c "SET search_path TO public,auth; $verify" </dev/null | grep -qx f
+          probe_sql -d rc_policy_contract -c "DROP POLICY profiles_select_own ON public.profiles; CREATE POLICY profiles_select_own ON public.profiles FOR SELECT TO PUBLIC USING(id=auth.uid())" </dev/null
+          probe_sql -d rc_policy_contract -c "SET search_path TO public,auth; $verify" </dev/null | grep -qx f
+          echo 'POLICY_CONTRACT pass=18 negative_rejections=3 fail=0'
           echo "image=$image" >> "$GITHUB_OUTPUT"
           echo "Image contract PASS: PG17.4, eight matching extension versions, schema archive and pgTAP ACL restored; immutable image $image"
 
@@ -125,7 +189,7 @@ jobs:
           root = pathlib.Path.cwd()
           manifest=pathlib.Path(os.environ['RUNNER_TEMP'])/'rc-manifest.tsv'
           m=manifest.read_bytes().replace(b'\r\n',b'\n')
-          assert hashlib.sha256(m).hexdigest() == '6a1108ce77eef26d17fd4ffefcbee7e91d3977e3c81a8daf35d00d4dc48d45e5', 'manifest digest mismatch'
+          assert hashlib.sha256(m).hexdigest() == '02725851690687fadac58f94935f9d662f6a9bde2119bd55d501db8559d27edd', 'manifest digest mismatch'
           manifest.write_bytes(m)
           rows=[s.split('\t') for s in m.decode().splitlines()]
           assert len(rows)==54 and all(len(r)==5 for r in rows)
@@ -345,8 +409,8 @@ jobs:
               echo "FAIL $order $version" | tee -a "$out"
               exit 1
             fi
-            if ! local_psql -Atc "$verify" </dev/null | grep -qx t; then
-              echo "FAIL catalog effect $order $version" | tee -a "$out"
+            if ! result="$(local_psql -Atc "$verify" </dev/null)" || [[ "$result" != t ]]; then
+              echo "FAIL catalog effect $order $version (expected t; got ${result:-query-error})" | tee -a "$out"
               exit 1
             fi
             echo "VERIFIED catalog effect $order $version" | tee -a "$out"
