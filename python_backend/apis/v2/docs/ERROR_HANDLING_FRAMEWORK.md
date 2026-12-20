@@ -321,32 +321,36 @@ def create_quote(
 
 ### Ticket Router Example
 
+> **Authentication contract (AS-002B1, effective for the six create endpoints):**
+> the ticket **create** endpoints authenticate via a **Supabase access token**
+> (validated by `get_supabase_user`, producing a user-scoped client) and require
+> a stable **`Idempotency-Key`** header. The legacy custom-JWT (`get_current_user`)
+> + service-role direct INSERT is no longer used for creation, and service-role
+> customer impersonation is not supported. Read/assign/message endpoints retain
+> the prior service-role access-control service.
+
 ```python
 @router.post("/support", response_model=TicketResponse, responses=COMMON_ERROR_RESPONSES)
 def create_support_ticket(
     request: Request,
     ticket: SupportTicketCreate,
-    supabase: Client = Depends(get_supabase),
-    current_user: Dict[str, Any] = Depends(get_current_user),
+    auth: Dict[str, Any] = Depends(get_supabase_user),
+    idempotency_key: str = Depends(_require_idempotency_key),
 ):
     try:
-        svc = TicketService(supabase)
-        return svc.create_ticket(
+        svc = TicketService(auth["client"])  # user-scoped client (auth.uid())
+        return svc.create_ticket_canonical(
             category=ticket.category,
             payload=ticket.payload,
-            user_id=_user_uuid(current_user),
+            idempotency_key=idempotency_key,
         )
     except (TicketValidationError, TicketPermissionError):
-        # Re-raise our custom errors directly
         raise
     except Exception as e:
         context = create_error_context(
             request=request,
-            user_id=str(_user_uuid(current_user)),
+            user_id=str(auth["id"]),
             operation="create_support_ticket",
-            additional_data={
-                "category": ticket.category.value
-            }
         )
         raise handle_supabase_error(e, "create_ticket", context)
 ```

@@ -188,6 +188,79 @@ class TicketService:
                 original_error=e
             )
 
+    def create_ticket_canonical(
+        self,
+        category: TicketCategory,
+        payload: UnifiedTicketBase | Dict[str, Any],
+        idempotency_key: Optional[str] = None,
+        **extra: Any,
+    ) -> TicketResponse:
+        """Create via the canonical create_service_ticket RPC (user-scoped client).
+
+        The service must be constructed with a user-scoped Supabase client so the
+        RPC derives the actor from auth.uid() (no service-role impersonation).
+        """
+        payload_data = self._payload_dict(payload)
+        title = payload_data.get("title")
+        if not title:
+            raise TicketValidationError(
+                message="Ticket title is required",
+                field="title",
+            )
+
+        priority = payload_data.get("priority")
+        priority_value = (
+            priority.value
+            if isinstance(priority, TicketPriority)
+            else str(priority or TicketPriority.MEDIUM.value)
+        )
+
+        # Resolve previously-dropped extras into the validated context contract
+        # (MEDIUM-2): severity / scheduled_for / maintenance_metadata have no
+        # service_tickets column; persist them inside p_context rather than
+        # silently dropping accepted request data.
+        context: Dict[str, Any] = {}
+        if extra.get("severity") is not None:
+            context["severity"] = extra["severity"]
+        if extra.get("scheduled_for") is not None:
+            context["scheduled_for"] = extra["scheduled_for"]
+        if extra.get("maintenance_metadata") is not None:
+            context["maintenance_metadata"] = extra["maintenance_metadata"]
+
+        rpc_args: Dict[str, Any] = {
+            "p_title": title,
+            "p_description": payload_data.get("description"),
+            "p_type": "general",
+            "p_priority": priority_value,
+            "p_category": category.value,
+            "p_preferred_contact_method": "email",
+            "p_contact_phone": None,
+            "p_contact_email": None,
+            "p_site_location": None,
+            "p_machine_id": payload_data.get("machine_id"),
+            "p_machine_serial_number": payload_data.get("machine_serial_number"),
+            "p_machine_model": payload_data.get("machine_model"),
+            "p_source": "api",
+            "p_context": context or None,
+            "p_related_product_id": extra.get("related_product_id"),
+            "p_related_quote_id": extra.get("related_quote_id"),
+            "p_related_order_id": extra.get("related_order_id"),
+            "p_maintenance_type": extra.get("maintenance_type"),
+            # Required: the HTTP Idempotency-Key is propagated verbatim; the RPC
+            # rejects a missing key rather than minting a fresh one per retry.
+            "p_idempotency_key": idempotency_key,
+        }
+
+        try:
+            row = self._repo.create_ticket_via_rpc(rpc_args)
+        except Exception as e:
+            raise SupabaseError(
+                message="Failed to create ticket",
+                operation="create_ticket_via_rpc",
+                original_error=e,
+            )
+        return self._to_response(row)
+
     def _role_for(self, user_id: UUID) -> Optional[str]:
         return self._repo.get_user_role(user_id)
 

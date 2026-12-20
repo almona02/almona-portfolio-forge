@@ -1,4 +1,4 @@
-﻿// Enhanced offline synchronization with push notifications
+// Enhanced offline synchronization with push notifications
 // Handles offline ticket storage and synchronization when connection is restored
 
 import React from 'react';
@@ -35,15 +35,80 @@ export interface PushNotificationPayload {
 }
 
 class OfflineSyncService {
-  private readonly STORAGE_KEY = 'offline_tickets';
+  private readonly LEGACY_STORAGE_KEY = 'offline_tickets';
+  private readonly QUARANTINE_KEY = 'offline_tickets_quarantine';
   private readonly SYNC_INTERVAL = 30000; // 30 seconds
   private syncInterval: number | null = null;
   private isOnline = navigator.onLine;
   private registration: ServiceWorkerRegistration | null = null;
+  private currentUid: string | null = null;
 
   constructor() {
+    this.migrateLegacy();
     this.initializeService();
     this.setupEventListeners();
+    void this.refreshCurrentUser();
+  }
+
+  private storageKeyFor(userId: string): string {
+    return `offline_tickets:${userId}`;
+  }
+
+  private read(key: string): OfflineTicket[] {
+    try {
+      const raw = localStorage.getItem(key);
+      return raw ? (JSON.parse(raw) as OfflineTicket[]) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  private write(key: string, list: OfflineTicket[]): void {
+    localStorage.setItem(key, JSON.stringify(list));
+  }
+
+  private async refreshCurrentUser(): Promise<void> {
+    try {
+      const { data } = await supabase.auth.getUser();
+      this.currentUid = data.user?.id ?? null;
+    } catch {
+      this.currentUid = null;
+    }
+  }
+
+  private async currentUserId(): Promise<string | null> {
+    await this.refreshCurrentUser();
+    return this.currentUid;
+  }
+
+  // One-time migration of the legacy global queue: attribute each entry by its
+  // STORED user_id (provable ownership), never by the currently signed-in user.
+  // Entries without a provable user_id are quarantined, not replayed.
+  private migrateLegacy(): void {
+    try {
+      const legacy = this.read(this.LEGACY_STORAGE_KEY);
+      if (legacy.length === 0) return;
+      const quarantine: OfflineTicket[] = [];
+      const byUser = new Map<string, OfflineTicket[]>();
+      for (const e of legacy) {
+        if (e && e.user_id) {
+          const list = byUser.get(e.user_id) ?? [];
+          list.push(e);
+          byUser.set(e.user_id, list);
+        } else {
+          quarantine.push(e);
+        }
+      }
+      for (const [uid, list] of byUser) {
+        this.write(this.storageKeyFor(uid), [...this.read(this.storageKeyFor(uid)), ...list]);
+      }
+      if (quarantine.length) {
+        this.write(this.QUARANTINE_KEY, [...this.read(this.QUARANTINE_KEY), ...quarantine]);
+      }
+      localStorage.removeItem(this.LEGACY_STORAGE_KEY);
+    } catch {
+      // best-effort migration; never destroy pending service evidence
+    }
   }
 
   private initializeService() {
@@ -87,19 +152,25 @@ class OfflineSyncService {
     });
   }
 
-  // Store ticket offline
+  // Store ticket offline, bound to its authenticated creator's queue.
   public storeOfflineTicket(ticket: Omit<OfflineTicket, 'id' | 'offline_timestamp'>): Promise<string> {
+    const uid = ticket.user_id;
+    if (!uid) {
+      return Promise.reject(new Error('فشل في حفظ الطلب محلياً: لا يوجد حساب'));
+    }
     const offlineTicket: OfflineTicket = {
       ...ticket,
+      user_id: uid,
       id: `offline_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`,
       offline_timestamp: new Date().toISOString()
     };
 
     try {
-      const stored = this.getStoredTickets();
+      const key = this.storageKeyFor(uid);
+      const stored = this.read(key);
       stored.push(offlineTicket);
-      localStorage.setItem(this.STORAGE_KEY, JSON.stringify(stored));
-      
+      this.write(key, stored);
+
       // Show offline confirmation
       toast.info('تم حفظ الطلب محلياً - سيتم إرساله عند توفر الإنترنت', {
         duration: 5000,
@@ -116,61 +187,78 @@ class OfflineSyncService {
     }
   }
 
-  // Get stored offline tickets
-  public getStoredTickets(): OfflineTicket[] {
-    try {
-      const stored = localStorage.getItem(this.STORAGE_KEY);
-      return stored ? JSON.parse(stored) : [];
-    } catch (error) {
-      console.error('Failed to retrieve offline tickets:', error);
-      return [];
-    }
+  // Get stored offline tickets for the current (or explicitly named) account.
+  public getStoredTickets(userId?: string): OfflineTicket[] {
+    const uid = userId ?? this.currentUid;
+    if (!uid) return [];
+    return this.read(this.storageKeyFor(uid));
   }
 
-  // Sync offline tickets when connection is restored
+  // Sync offline tickets for the CURRENT authenticated account only.
   public async syncOfflineTickets(): Promise<void> {
-    const offlineTickets = this.getStoredTickets();
-    
-    if (offlineTickets.length === 0 || !this.isOnline) {
+    const uid = await this.currentUserId();
+    if (!uid || !this.isOnline) return;
+
+    const key = this.storageKeyFor(uid);
+    const all = this.read(key);
+    const mine = all.filter((t) => t.user_id === uid);
+    const foreignOrOrphan = all.filter((t) => !t.user_id || t.user_id !== uid);
+    if (foreignOrOrphan.length > 0) {
+      this.write(this.QUARANTINE_KEY, [...this.read(this.QUARANTINE_KEY), ...foreignOrOrphan]);
+      this.write(key, mine);
+    }
+    const offlineTickets = mine;
+
+    if (offlineTickets.length === 0) {
       return;
     }
 
     console.log(`Syncing ${offlineTickets.length} offline tickets...`);
     
+    let attachmentsUnsupported = false;
     const syncPromises = offlineTickets.map(async (ticket) => {
       try {
-        // Prepare ticket data for submission
-        const submissionData = {
-          title: ticket.title,
-          description: ticket.description,
-          category: ticket.category,
-          priority: ticket.priority,
-          user_id: ticket.user_id,
-          machine_id: ticket.machine_id,
-          status: ticket.status,
-          source: ticket.source,
-          location: ticket.location,
-          created_at: ticket.offline_timestamp
-        };
-
-        // Submit to Supabase
-        const { data, error } = await supabase
-          .from('service_tickets')
-          .insert(submissionData)
-          .select()
-          .single();
+        // Canonical create_service_ticket RPC. The offline ticket id is the
+        // durable, actor-scoped idempotency key, so replaying a sync never
+        // creates a duplicate ticket.
+        const { data, error } = await supabase.rpc('create_service_ticket', {
+          p_title: ticket.title,
+          p_description: ticket.description,
+          p_type: 'general',
+          p_priority: ticket.priority,
+          p_category: ticket.category,
+          p_preferred_contact_method: 'email',
+          p_contact_phone: null,
+          p_contact_email: null,
+          p_site_location:
+            ticket.location?.address ??
+            (ticket.location ? `${ticket.location.latitude},${ticket.location.longitude}` : null),
+          p_machine_id: ticket.machine_id ?? null,
+          p_machine_serial_number: null,
+          p_machine_model: null,
+          p_source: ticket.source,
+          p_context: null,
+          p_related_product_id: null,
+          p_related_quote_id: null,
+          p_related_order_id: null,
+          p_maintenance_type: null,
+          p_idempotency_key: `offline:${ticket.id}`,
+        });
 
         if (error) {
           throw error;
         }
 
-        // Upload files if any (simplified - in real implementation would upload to storage)
-        if (ticket.images && ticket.images.length > 0) {
-          await this.uploadTicketFiles(data.id, ticket.images, 'images');
-        }
-
-        if (ticket.audio_notes && ticket.audio_notes.length > 0) {
-          await this.uploadTicketFiles(data.id, ticket.audio_notes, 'audio');
+        // Attachment upload is NOT implemented in this release. Do not claim
+        // success; surface the unsupported operation explicitly rather than
+        // silently discarding the captured media.
+        const hasAttachments = (ticket.images?.length ?? 0) > 0 || (ticket.audio_notes?.length ?? 0) > 0;
+        if (hasAttachments) {
+          attachmentsUnsupported = true;
+          console.warn(
+            `[OfflineSync] ticket ${data.id} created; attachment upload unsupported ` +
+            `(${ticket.images?.length ?? 0} images, ${ticket.audio_notes?.length ?? 0} audio)`,
+          );
         }
 
         console.log(`Successfully synced offline ticket: ${ticket.id} -> ${data.id}`);
@@ -185,25 +273,21 @@ class OfflineSyncService {
     try {
       const syncedIds = await Promise.all(syncPromises);
       
-      // Remove successfully synced tickets from local storage
+      // Remove successfully synced tickets from the current account's queue
       const remaining = offlineTickets.filter(ticket => !syncedIds.includes(ticket.id));
-      localStorage.setItem(this.STORAGE_KEY, JSON.stringify(remaining));
+      this.write(key, remaining);
       
       // Show success notification
       this.showSyncSuccessNotification(syncedIds.length);
+
+      if (attachmentsUnsupported) {
+        toast.warning('تم إنشاء الطلبات، لكن رفع المرفقات غير مدعوم في هذا الإصدار', { duration: 6000 });
+      }
       
     } catch (error) {
       console.error('Sync failed for some tickets:', error);
       toast.error('فشل في مزامنة بعض الطلبات - سيتم المحاولة مرة أخرى');
     }
-  }
-
-  // Upload ticket files (placeholder implementation)
-  private uploadTicketFiles(ticketId: string, files: File[], type: 'images' | 'audio'): Promise<void> {
-    // In a real implementation, this would upload files to Supabase Storage
-    // For now, we'll just log the action
-    console.log(`Uploading ${files.length} ${type} files for ticket ${ticketId}`);
-    return Promise.resolve();
   }
 
   // Handle connection restored
@@ -332,9 +416,12 @@ class OfflineSyncService {
     return this.getStoredTickets().length;
   }
 
-  // Clear all offline data (use with caution)
+  // Clear the CURRENT account's offline queue only (never another account's).
   public clearOfflineData(): void {
-    localStorage.removeItem(this.STORAGE_KEY);
+    const uid = this.currentUid;
+    if (uid) {
+      localStorage.removeItem(this.storageKeyFor(uid));
+    }
     toast.info('تم مسح البيانات المحفوظة محلياً');
   }
 }

@@ -166,7 +166,7 @@ const SELECT_COLUMNS =
 
 export type AssignmentCreateOutcome =
   | { status: 'assigned'; assignedTo: string }
-  | { status: 'unassigned'; reason: 'no_candidate' | 'not_authorized' | 'assign_denied'; detail?: string };
+  | { status: 'unassigned'; reason: 'no_candidate' | 'not_authorized' | 'assign_denied' | 'assign_failed'; detail?: string };
 
 export type MachineLinkCreateOutcome =
   | { status: 'linked'; machineId: string }
@@ -292,70 +292,72 @@ export async function retryLinkTicketMachine(
   };
 }
 
+/** Generate a stable idempotency key when the caller does not supply one. */
+export function newIdempotencyKey(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `${Date.now()}-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`;
+}
+
 /**
  * Canonical ticket creation — ALL production create paths MUST use this.
- * V2 API create is NOT an alternative authority; route through here or disable V2 create.
+ * Routes through the authoritative create_service_ticket RPC (server-side
+ * validation, SLA, ticket numbering, idempotency, machine link, audit).
+ * V2 API create is NOT an alternative authority.
  */
 export async function governedCreateTicket(
   ticketData: CreateTicketData,
   userId: string,
   currentUserId?: string,
+  idempotencyKey?: string,
 ): Promise<GovernedCreateResult> {
   const ticketType = ticketData.type || 'general';
   const ticketPriority = ticketData.priority || 'medium';
-  const createdAt = new Date();
-  const slaFields = computeSlaFields(ticketPriority, ticketType, createdAt);
   const actorId = currentUserId ?? userId;
+  const requestedMachineId = ticketData.machine_id?.trim();
+  const key = idempotencyKey || newIdempotencyKey();
+  // Explicit on-behalf owner: only when the intended owner differs from the
+  // authenticated actor. Never silently ignore a mismatched userId — it is
+  // transmitted to the RPC, which restricts it to admin/support.
+  const onBehalfOf = currentUserId && userId && userId !== currentUserId ? userId : null;
 
-  // ticket_number is intentionally omitted: DB BEFORE INSERT trigger
-  // service_tickets_assign_ticket_number allocates a unique server-side value.
-  // Do not invent collision-prone client numbers; do not swallow insert errors.
-  const insertPayload = {
-    title: ticketData.title?.toString().slice(0, 200) || 'Support Ticket',
-    description: ticketData.description || 'Support ticket created via services page',
-    type: ticketType,
-    priority: ticketPriority,
-    status: 'open' as const,
-    preferred_contact_method: ticketData.preferred_contact_method || 'email',
-    user_id: currentUserId,
-    sla_response_due: slaFields.sla_response_due,
-    sla_resolution_due: slaFields.sla_resolution_due,
-    sla_breached: slaFields.sla_breached,
-    contact_phone: ticketData.contact_phone || null,
-    contact_email: ticketData.contact_email || null,
-    site_location: ticketData.site_location || null,
-    // machine_id linked via RPC after insert (server-side authz). Free-text serial remains optional.
-    machine_serial_number: ticketData.machine_serial_number || null,
-    machine_model: (ticketData as { machine_model?: string }).machine_model || null,
+  // ticket_number and SLA are intentionally server-side. Do not invent
+  // collision-prone client numbers or client SLA; do not swallow RPC errors.
+  const args: Record<string, unknown> = {
+    p_title: ticketData.title?.toString().slice(0, 200) || 'Support Ticket',
+    p_description: ticketData.description || 'Support ticket created via services page',
+    p_type: ticketType,
+    p_priority: ticketPriority,
+    p_category: (ticketData as { category?: string }).category ?? null,
+    p_preferred_contact_method: ticketData.preferred_contact_method || 'email',
+    p_contact_phone: ticketData.contact_phone ?? null,
+    p_contact_email: ticketData.contact_email ?? null,
+    p_site_location: ticketData.site_location ?? null,
+    p_machine_id: requestedMachineId || null,
+    p_machine_serial_number: ticketData.machine_serial_number ?? null,
+    p_machine_model: (ticketData as { machine_model?: string }).machine_model ?? null,
+    p_source: (ticketData as { source?: string }).source ?? null,
+    p_context: (ticketData as { context?: Record<string, unknown> }).context ?? null,
+    p_related_product_id: ticketData.related_product_id ?? null,
+    p_related_quote_id: ticketData.related_quote_id ?? null,
+    p_related_order_id: ticketData.related_order_id ?? null,
+    p_maintenance_type: ticketData.maintenance_type ?? null,
+    p_on_behalf_of_customer_id: onBehalfOf,
+    p_idempotency_key: key,
   };
 
-  const { data, error } = await supabase
-    .from('service_tickets')
-    .insert([insertPayload])
-    .select(SELECT_COLUMNS)
-    .single();
-
+  const { data, error } = await supabase.rpc('create_service_ticket', args);
   if (error) throw new Error(error.message);
 
-  let created = data as Record<string, unknown>;
-  let machineLink: MachineLinkCreateOutcome = { status: 'unlinked', reason: 'not_requested' };
-  const requestedMachineId = ticketData.machine_id?.trim();
-  if (requestedMachineId) {
-    const linkOutcome = await attemptLinkTicketMachine(String(created.id), requestedMachineId);
-    if (linkOutcome.ok) {
-      created = linkOutcome.row;
-      machineLink = { status: 'linked', machineId: requestedMachineId };
-    } else {
-      // Ticket identity is preserved; do not throw as a create failure.
-      machineLink = {
-        status: 'unlinked',
-        reason: linkOutcome.denied ? 'link_denied' : 'link_failed',
-        machineId: requestedMachineId,
-        warning: linkOutcome.denied ? SAFE_LINK_DENY_WARNING : SAFE_LINK_FAIL_WARNING,
-        retryable: true,
-      };
-    }
-  }
+  const created = data as Record<string, unknown>;
+  const linkedMachineId = (created as { machine_id?: string | null }).machine_id;
+  // Atomic link inside the RPC: a machine_id that is present but not authorized
+  // rejects the whole create (no partial ticket). A missing machine_id is a
+  // legitimate ticket without a machine.
+  const machineLink: MachineLinkCreateOutcome = linkedMachineId
+    ? { status: 'linked', machineId: linkedMachineId }
+    : { status: 'unlinked', reason: 'not_requested' };
 
   const ticketId = String(created.id);
   const createdEvent = await recordServiceEvent({
@@ -366,11 +368,11 @@ export async function governedCreateTicket(
       ticket_number: created.ticket_number,
       type: ticketType,
       priority: ticketPriority,
-      machine_id: created.machine_id ?? null,
+      machine_id: linkedMachineId ?? null,
       machine_link_status: machineLink.status,
-      machine_link_reason: 'reason' in machineLink ? machineLink.reason : undefined,
-      sla_response_due: slaFields.sla_response_due,
-      sla_resolution_due: slaFields.sla_resolution_due,
+      idempotency_key: key,
+      sla_response_due: created.sla_response_due ?? null,
+      sla_resolution_due: created.sla_resolution_due ?? null,
     },
     verifiedBy: actorId,
     correlationId: `create-${ticketId}`,
@@ -449,7 +451,21 @@ export async function governedCreateTicket(
         eventResults,
       };
     }
-    throw err;
+    // Ticket creation already succeeded; a non-authorization assignment error
+    // must never be surfaced as a failed create or trigger a new ticket.
+    return {
+      row: createdRow,
+      ticketType,
+      ticketPriority,
+      actorId,
+      assignment: {
+        status: 'unassigned',
+        reason: 'assign_failed',
+        detail: err instanceof Error ? err.message : String(err),
+      },
+      machineLink,
+      eventResults,
+    };
   }
 }
 

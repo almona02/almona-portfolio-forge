@@ -19,6 +19,22 @@ class TicketsRepository:
             raise RuntimeError("Failed to create ticket")
         return rows[0]
 
+    def create_ticket_via_rpc(self, rpc_args: Dict[str, Any]) -> Dict[str, Any]:
+        """Create a ticket through the canonical create_service_ticket RPC.
+
+        The client MUST be user-scoped (authenticated as the caller) so the RPC
+        derives the actor from auth.uid() and enforces ownership/boundaries.
+        Never call this with a service-role client (no actor, and the RPC
+        rejects anonymous/service-role requests).
+        """
+        resp = self._db.rpc("create_service_ticket", rpc_args).execute()
+        data = getattr(resp, "data", None)
+        if isinstance(data, list):
+            data = data[0] if data else None
+        if not data:
+            raise RuntimeError("Failed to create ticket")
+        return data
+
     # Retrieval
     def get_ticket_by_id(self, ticket_id: UUID) -> Optional[Dict[str, Any]]:
         resp = (

@@ -85,10 +85,11 @@ export type CreateTicketOutcome = {
 export const createTicket = async (
   ticketData: CreateTicketData,
   userId: string,
+  idempotencyKey?: string,
 ): Promise<CreateTicketOutcome> => {
   const currentUser = (await supabase.auth.getUser()).data.user;
   const currentUserId = currentUser?.id || undefined;
-  const result = await governedCreateTicket(ticketData, userId, currentUserId);
+  const result = await governedCreateTicket(ticketData, userId, currentUserId, idempotencyKey);
   return {
     ticket: mapTicket(result.row as DBServiceTicketRow),
     machineLink: result.machineLink,

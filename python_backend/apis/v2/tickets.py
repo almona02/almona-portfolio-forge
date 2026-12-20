@@ -5,7 +5,7 @@ These endpoints build on the UnifiedTicketService abstraction.
 """
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, status, Body, Request
+from fastapi import APIRouter, Depends, Header, HTTPException, status, Body, Request
 from typing import List, Optional, Dict, Any
 from uuid import UUID
 
@@ -34,7 +34,7 @@ from apis.v2.core.errors import (
 )
 
 # Dependency providers
-from apis.v2.deps import get_supabase, get_current_user
+from apis.v2.deps import get_supabase, get_current_user, get_supabase_user
 
 
 def _user_uuid(current_user: Dict[str, Any]) -> UUID:
@@ -60,6 +60,23 @@ async def tickets_health_check() -> Dict[str, str]:
 
 def _service(supabase: Client) -> TicketService:
     return TicketService(supabase)
+
+
+def _require_idempotency_key(
+    idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key"),
+) -> str:
+    """Require a stable, client-supplied Idempotency-Key for create endpoints.
+
+    The key is propagated verbatim to the canonical create_service_ticket RPC so
+    repeated HTTP requests (retries) replay the same ticket instead of minting a
+    new one. A missing key is rejected rather than synthesized server-side.
+    """
+    if not idempotency_key or not idempotency_key.strip():
+        raise HTTPException(
+            status_code=400,
+            detail="Idempotency-Key header is required",
+        )
+    return idempotency_key
 
 
 @router.post(
@@ -90,16 +107,16 @@ def _service(supabase: Client) -> TicketService:
 def create_support_ticket(
     request: Request,
     ticket: SupportTicketCreate,
-    supabase: Client = Depends(get_supabase),
-    current_user: Dict[str, Any] = Depends(get_current_user),
+    auth: Dict[str, Any] = Depends(get_supabase_user),
+    idempotency_key: str = Depends(_require_idempotency_key),
 ):
     """Create a new support ticket."""
     try:
-        svc = _service(supabase)
-        return svc.create_ticket(
+        svc = _service(auth["client"])
+        return svc.create_ticket_canonical(
             category=ticket.category,
             payload=ticket.payload,
-            user_id=_user_uuid(current_user),
+            idempotency_key=idempotency_key,
         )
     except (TicketValidationError, TicketPermissionError):
         # Re-raise our custom errors directly
@@ -107,7 +124,7 @@ def create_support_ticket(
     except Exception as e:
         context = create_error_context(
             request=request,
-            user_id=str(_user_uuid(current_user)),
+            user_id=str(auth["id"]),
             operation="create_support_ticket",
             additional_data={
                 "category": (
@@ -127,17 +144,15 @@ def create_support_ticket(
 )
 def create_preventive_maintenance_ticket(
     ticket: PreventiveMaintenanceTicketCreate,
-    supabase: Client = Depends(get_supabase),
-    current_user: Dict[str, Any] = Depends(get_current_user),
+    auth: Dict[str, Any] = Depends(get_supabase_user),
+    idempotency_key: str = Depends(_require_idempotency_key),
 ):
-    svc = _service(supabase)
-    return svc.create_ticket(
+    svc = _service(auth["client"])
+    return svc.create_ticket_canonical(
         category=ticket.category,
         payload=ticket.payload,
-        user_id=_user_uuid(current_user),
-        maintenance_metadata=ticket.maintenance_metadata.dict(
-            exclude_unset=True
-        ),
+        idempotency_key=idempotency_key,
+        maintenance_metadata=ticket.maintenance_metadata,
     )
 
 
@@ -148,18 +163,20 @@ def create_preventive_maintenance_ticket(
 )
 def create_scheduled_maintenance_ticket(
     ticket: ScheduledMaintenanceTicketCreate,
-    supabase: Client = Depends(get_supabase),
-    current_user: Dict[str, Any] = Depends(get_current_user),
+    auth: Dict[str, Any] = Depends(get_supabase_user),
+    idempotency_key: str = Depends(_require_idempotency_key),
 ):
-    svc = _service(supabase)
-    return svc.create_ticket(
+    svc = _service(auth["client"])
+    return svc.create_ticket_canonical(
         category=ticket.category,
         payload=ticket.payload,
-        user_id=_user_uuid(current_user),
-        scheduled_for=ticket.scheduled_for.isoformat(),
-        maintenance_metadata=ticket.maintenance_metadata.dict(
-            exclude_unset=True
+        idempotency_key=idempotency_key,
+        scheduled_for=(
+            ticket.scheduled_for.isoformat()
+            if hasattr(ticket.scheduled_for, "isoformat")
+            else ticket.scheduled_for
         ),
+        maintenance_metadata=ticket.maintenance_metadata,
     )
 
 
@@ -170,14 +187,14 @@ def create_scheduled_maintenance_ticket(
 )
 def create_emergency_ticket(
     ticket: EmergencyServiceTicketCreate,
-    supabase: Client = Depends(get_supabase),
-    current_user: Dict[str, Any] = Depends(get_current_user),
+    auth: Dict[str, Any] = Depends(get_supabase_user),
+    idempotency_key: str = Depends(_require_idempotency_key),
 ):
-    svc = _service(supabase)
-    return svc.create_ticket(
+    svc = _service(auth["client"])
+    return svc.create_ticket_canonical(
         category=ticket.category,
         payload=ticket.payload,
-        user_id=_user_uuid(current_user),
+        idempotency_key=idempotency_key,
         severity=(
             ticket.severity.value
             if hasattr(ticket.severity, "value")
@@ -193,14 +210,14 @@ def create_emergency_ticket(
 )
 def create_product_quote_ticket(
     ticket: ProductQuoteTicketCreate,
-    supabase: Client = Depends(get_supabase),
-    current_user: Dict[str, Any] = Depends(get_current_user),
+    auth: Dict[str, Any] = Depends(get_supabase_user),
+    idempotency_key: str = Depends(_require_idempotency_key),
 ):
-    svc = _service(supabase)
-    return svc.create_ticket(
+    svc = _service(auth["client"])
+    return svc.create_ticket_canonical(
         category=ticket.category,
         payload=ticket.payload,
-        user_id=_user_uuid(current_user),
+        idempotency_key=idempotency_key,
         related_product_id=ticket.related_product_id,
     )
 
@@ -212,14 +229,14 @@ def create_product_quote_ticket(
 )
 def create_add_to_quote_ticket(
     ticket: AddToQuoteTicketCreate,
-    supabase: Client = Depends(get_supabase),
-    current_user: Dict[str, Any] = Depends(get_current_user),
+    auth: Dict[str, Any] = Depends(get_supabase_user),
+    idempotency_key: str = Depends(_require_idempotency_key),
 ):
-    svc = _service(supabase)
-    return svc.create_ticket(
+    svc = _service(auth["client"])
+    return svc.create_ticket_canonical(
         category=ticket.category,
         payload=ticket.payload,
-        user_id=_user_uuid(current_user),
+        idempotency_key=idempotency_key,
         related_quote_id=ticket.related_quote_id,
     )
 
@@ -397,4 +414,3 @@ def list_messages(
     if not svc.get_ticket(ticket_id, viewer):
         raise HTTPException(status_code=404, detail="Ticket not found")
     return svc.list_messages(ticket_id, viewer)
-

@@ -1,10 +1,11 @@
-﻿import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useForm, Controller, type Resolver } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { createTicketZodSchema, UnifiedTicketFormData, UnifiedTicketFormInput } from '@/lib/validation/ticket';
 import { useAuth } from '@/context/AuthContext';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { createTicket, retryTicketMachineLink, type CreateTicketOutcome } from '@/lib/ticketApi';
+import { acquireSubmissionKey, clearSubmissionKey } from '@/lib/ticketing/pendingSubmission';
 import { api } from '@/lib/api';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -130,6 +131,8 @@ export const TicketForm: React.FC<TicketFormProps> = ({
   const mutation = useMutation({
     mutationFn: async (data: UnifiedTicketFormData): Promise<CreateTicketOutcome> => {
       if (!user) throw new Error('Not authenticated');
+      // One key per logical submission; retained across reload/retry, cleared on success.
+      const idempotencyKey = acquireSubmissionKey(user.id);
       // Map to existing createTicket API shape
       const machineId = data.machine_id?.trim() || undefined;
       const selected = machineId
@@ -154,9 +157,10 @@ export const TicketForm: React.FC<TicketFormProps> = ({
         related_product_id: undefined,
         related_quote_id: undefined,
         related_order_id: undefined,
-      }, user.id);
+      }, user.id, idempotencyKey);
     },
     onSuccess: (outcome) => {
+      clearSubmissionKey(user!.id);
       const link = outcome.machineLink;
       if (link.status === 'unlinked' && link.reason !== 'not_requested' && 'retryable' in link) {
         setPendingLink({
