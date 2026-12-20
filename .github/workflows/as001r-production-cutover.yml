@@ -72,7 +72,7 @@ jobs:
           d=pathlib.Path(sys.argv[1])
           with zipfile.ZipFile(d/'rehearsal.zip') as z:
               manifest=z.read('manifest.tsv')
-              assert hashlib.sha256(manifest).hexdigest()=='02725851690687fadac58f94935f9d662f6a9bde2119bd55d501db8559d27edd', 'qualified manifest digest mismatch'
+              assert hashlib.sha256(manifest).hexdigest()=='16aaaa29f7cfee75c5e17c48991f202be279d1e4abbe93dda8dd1d46f40d7c32', 'qualified manifest digest mismatch'
               ledger=z.read('production_baseline_versions.txt')
               assert len(ledger.decode().splitlines())==91
               replay=z.read('ordered_replay.log').decode().splitlines()
@@ -195,7 +195,7 @@ jobs:
           root = pathlib.Path.cwd()
           manifest=pathlib.Path(os.environ['RUNNER_TEMP'])/'rc-manifest.tsv'
           m=manifest.read_bytes().replace(b'\r\n',b'\n')
-          assert hashlib.sha256(m).hexdigest() == '02725851690687fadac58f94935f9d662f6a9bde2119bd55d501db8559d27edd', 'manifest digest mismatch'
+          assert hashlib.sha256(m).hexdigest() == '16aaaa29f7cfee75c5e17c48991f202be279d1e4abbe93dda8dd1d46f40d7c32', 'manifest digest mismatch'
           manifest.write_bytes(m)
           rows=[s.split('\t') for s in m.decode().splitlines()]
           assert len(rows)==54 and all(len(r)==5 for r in rows)

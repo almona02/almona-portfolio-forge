@@ -96,7 +96,7 @@ jobs:
           python3 - "$fixture" <<'PY'
           import hashlib,pathlib,re,sys
           p=pathlib.Path(sys.argv[1]); m=pathlib.Path('scripts/service-workflow/as001r-full-rc-manifest.tsv').read_bytes().replace(b'\r\n',b'\n')
-          assert hashlib.sha256(m).hexdigest()=='02725851690687fadac58f94935f9d662f6a9bde2119bd55d501db8559d27edd', 'manifest digest mismatch at image gate'
+          assert hashlib.sha256(m).hexdigest()=='16aaaa29f7cfee75c5e17c48991f202be279d1e4abbe93dda8dd1d46f40d7c32', 'manifest digest mismatch at image gate'
           for line in m.decode().splitlines():
               order,version,digest,path,verify=line.split('\t')
               if order not in {'2','9','10','11','21','51'}: continue
@@ -147,6 +147,77 @@ jobs:
           probe_sql -d rc_policy_contract -c "DROP POLICY profiles_select_own ON public.profiles; CREATE POLICY profiles_select_own ON public.profiles FOR SELECT TO PUBLIC USING(id=auth.uid())" </dev/null
           probe_sql -d rc_policy_contract -c "SET search_path TO public,auth; $verify" </dev/null | grep -qx f
           echo 'POLICY_CONTRACT pass=18 negative_rejections=3 fail=0'
+          # Validate the remaining catalog oracles without production metadata.
+          # This is a DDL/body-hash fixture, not a replacement for the full replay.
+          tail="$RUNNER_TEMP/rc-tail-contract"
+          mkdir -p "$tail"
+          python3 - "$tail" <<'PY'
+          import hashlib,pathlib,re,sys
+          d=pathlib.Path(sys.argv[1])
+          m=pathlib.Path('scripts/service-workflow/as001r-full-rc-manifest.tsv').read_bytes().replace(b'\r\n',b'\n')
+          assert hashlib.sha256(m).hexdigest()=='16aaaa29f7cfee75c5e17c48991f202be279d1e4abbe93dda8dd1d46f40d7c32'
+          funcs={46:'admin_private.as001_actor',47:'admin_private.as001_visit_photo_access',49:'public.set_quote_digital_twin_code',50:'public.portal_quote_lookup',52:'public.get_quote_internal_notes',53:'public.get_quote_internal_notes'}
+          for line in m.decode().splitlines():
+              order,version,digest,path,verify=line.split('\t')
+              n=int(order)
+              if n<45: continue
+              body=pathlib.Path(path).read_bytes().replace(b'\r\n',b'\n')
+              assert hashlib.sha256(body).hexdigest()==digest
+              src=body.decode()
+              if n==45:
+                  ddl=re.search(r'DO \$\$\nDECLARE\n  v_status_type text;[\s\S]*?END \$\$;',src).group()
+              elif n in (48,54):
+                  ddl=src
+              elif n==51:
+                  ddl=re.search(r'(?im)^\s*CREATE POLICY\b[\s\S]*?;',src).group()
+              else:
+                  pattern=r'CREATE(?: OR REPLACE)? FUNCTION\s+'+re.escape(funcs[n])+r'\s*\([\s\S]*?\bAS\s+(\$[A-Za-z0-9_]*\$)[\s\S]*?\1(?:\s+LANGUAGE\s+\w+)?\s*;'
+                  ddl=re.search(pattern,src,re.I).group()
+              (d/f'{n}.sql').write_text(ddl+'\n')
+              (d/f'{n}.check').write_text(verify)
+          PY
+          probe_sql -d postgres -c 'CREATE DATABASE rc_tail_contract TEMPLATE template0 OWNER postgres' </dev/null
+          probe_sql -d rc_tail_contract <<'SQL'
+          CREATE SCHEMA auth;
+          CREATE SCHEMA admin_private;
+          CREATE SCHEMA extensions;
+          CREATE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql STABLE AS $$ SELECT NULL::uuid $$;
+          CREATE TYPE public.ticket_status AS ENUM ('open','assigned','closed','cancelled');
+          CREATE TYPE public.ticket_priority AS ENUM ('low','medium','high','urgent','critical');
+          CREATE TABLE public.service_tickets(id uuid,status text,priority text,ticket_number text);
+          CREATE TABLE public.quotes(id uuid,user_id uuid);
+          CREATE TABLE public.warranty_registrations(id uuid);
+          CREATE TABLE public.warranty_plans(id uuid);
+          CREATE SEQUENCE public.service_ticket_number_seq;
+          CREATE FUNCTION public.service_tickets_assign_ticket_number() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$;
+          CREATE TRIGGER service_tickets_assign_ticket_number_bi BEFORE INSERT ON public.service_tickets FOR EACH ROW EXECUTE FUNCTION public.service_tickets_assign_ticket_number();
+          SQL
+          verify="$(cat "$tail/45.check")"
+          probe_sql -d rc_tail_contract -c 'SET check_function_bodies=off; SET search_path TO public,auth,admin_private' -f - < "$tail/45.sql"
+          probe_sql -d rc_tail_contract -c "$verify" </dev/null | grep -qx t
+          probe_sql -d rc_tail_contract -c 'ALTER TABLE public.service_tickets ALTER COLUMN status TYPE public.ticket_status USING status::public.ticket_status, ALTER COLUMN priority TYPE public.ticket_priority USING priority::public.ticket_priority' </dev/null
+          probe_sql -d rc_tail_contract -c 'SET check_function_bodies=off; SET search_path TO public,auth,admin_private' -f - < "$tail/45.sql"
+          probe_sql -d rc_tail_contract -c "$verify" </dev/null | grep -qx t
+          probe_sql -d rc_tail_contract -c 'SET check_function_bodies=off; SET search_path TO pg_catalog' -f - < "$tail/45.sql"
+          probe_sql -d rc_tail_contract -c "SET search_path TO pg_catalog; $verify" </dev/null | grep -qx t
+          probe_sql -d rc_tail_contract -c "SET search_path TO public,auth,admin_private; $verify" </dev/null | grep -qx t
+          probe_sql -d rc_tail_contract -c 'ALTER FUNCTION public.govern_ticket_assign(uuid,uuid,text,uuid) SECURITY INVOKER' </dev/null
+          probe_sql -d rc_tail_contract -c "$verify" </dev/null | grep -qx f
+          probe_sql -d rc_tail_contract -c 'ALTER FUNCTION public.govern_ticket_assign(uuid,uuid,text,uuid) SECURITY DEFINER; CREATE TRIGGER handle_new_ticket_trigger BEFORE INSERT ON public.service_tickets FOR EACH ROW EXECUTE FUNCTION public.service_tickets_assign_ticket_number()' </dev/null
+          probe_sql -d rc_tail_contract -c "$verify" </dev/null | grep -qx f
+          probe_sql -d rc_tail_contract -c 'DROP TRIGGER handle_new_ticket_trigger ON public.service_tickets' </dev/null
+          echo 'TAIL_CATALOG step=45 text_and_enum_variants=pass negative_rejections=2'
+          for order in $(seq 46 54); do
+            probe_sql -d rc_tail_contract -c 'SET check_function_bodies=off; SET search_path TO public,auth,admin_private' -f - < "$tail/$order.sql"
+            verify="$(cat "$tail/$order.check")"
+            actual="$(probe_sql -d rc_tail_contract -c "$verify" </dev/null)"
+            if [[ "$actual" != t ]]; then
+              echo "Tail catalog fixture failed at step $order (expected t; got $actual)"
+              exit 1
+            fi
+            echo "TAIL_CATALOG step=$order pass=1"
+          done
+          echo 'TAIL_CATALOG pass=10 fail=0'
           echo "image=$image" >> "$GITHUB_OUTPUT"
           echo "Image contract PASS: PG17.4, eight matching extension versions, schema archive and pgTAP ACL restored; immutable image $image"
 
@@ -189,7 +260,7 @@ jobs:
           root = pathlib.Path.cwd()
           manifest=pathlib.Path(os.environ['RUNNER_TEMP'])/'rc-manifest.tsv'
           m=manifest.read_bytes().replace(b'\r\n',b'\n')
-          assert hashlib.sha256(m).hexdigest() == '02725851690687fadac58f94935f9d662f6a9bde2119bd55d501db8559d27edd', 'manifest digest mismatch'
+          assert hashlib.sha256(m).hexdigest() == '16aaaa29f7cfee75c5e17c48991f202be279d1e4abbe93dda8dd1d46f40d7c32', 'manifest digest mismatch'
           manifest.write_bytes(m)
           rows=[s.split('\t') for s in m.decode().splitlines()]
           assert len(rows)==54 and all(len(r)==5 for r in rows)
