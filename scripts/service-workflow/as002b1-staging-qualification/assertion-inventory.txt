@@ -1,0 +1,58 @@
+# AS-002B1 managed acceptance assertion inventory (single shared source).
+# One assertion per line. Lines prefixed with '@' are optional: they may be
+# PASS or UNVERIFIED (a managed Auth capability may be unavailable). Every
+# other line is mandatory and must be PASS. Used by run-managed-tests.mjs and
+# produce-packet.sh to reconcile the exact executed assertion inventory.
+auth.create 6 synthetic users
+auth.signin 6 synthetic users
+profiles.role provisioned (6)
+profiles.role read-back (6 roles)
+seed machines A + B
+machines.owner read-back
+rpc.anon denied (42501)
+@rpc.anon-auth session denied (42501)
+rpc.missing key rejected (22023)
+rpc.blank title rejected (22023)
+rpc.invalid priority rejected (22023)
+rpc.customer self-service create
+rpc.customer owner = A (no spoofing)
+rpc.customer self audit actor = A (ticket_created)
+rpc.full-width ticket numbering
+rpc.server-side SLA set
+rpc.admin on-behalf of A (owner = A)
+rpc.support on-behalf of A (owner = A)
+rpc.admin on-behalf audit actor = admin
+rpc.support on-behalf audit actor = support
+rpc.customer on-behalf denied (42501)
+rpc.technician on-behalf denied (42501)
+rpc.sales_rep on-behalf denied (42501)
+rpc.customer A reads own ticket (positive)
+rpc.customer B reads own ticket (positive)
+rpc.customer A cannot read B ticket (isolation)
+rpc.customer B cannot read A ticket (isolation)
+rpc.customer links own machine
+rpc.customer cross-customer machine denied (42501)
+rpc.cross-customer machine atomic rollback (no partial ticket)
+rpc.admin on-behalf own-machine linkage
+rpc.staff on-behalf cross-customer machine denied (42501)
+rpc.support on-behalf own-machine linkage
+rpc.support on-behalf cross-customer machine denied (42501)
+rpc.governance audit persisted
+rpc.SLA high/technical response=4h
+rpc.SLA high/technical resolution=24h
+rpc.identical retry returns original
+rpc.changed payload rejects same key (23505)
+rpc.changed context rejects same key (23505)
+rpc.changed owner-only rejects same key (23505)
+rpc.concurrent duplicate both succeed + same id
+rpc.concurrent duplicate creates exactly one ticket
+rpc.different actors same key independent (distinct tickets)
+rpc.different actors same key count = 2
+rpc.different keys unique numbers
+rpc.cross-customer machine rollback leaves no audit
+cleanup.synthetic tickets verified
+cleanup.synthetic machines verified
+cleanup.synthetic profiles verified
+cleanup.auth users verified
+cleanup.audit rows verified
+cleanup.machine identity events verified

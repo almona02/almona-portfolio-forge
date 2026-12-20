@@ -21,23 +21,18 @@ vi.mock('@/lib/ticketGovernanceApi', () => ({
 import { governedCreateTicket, retryLinkTicketMachine } from './TicketGovernanceService'
 import { governTicketAssign } from '@/lib/ticketGovernanceApi'
 
-function ticketInsertMock(ticketId: string) {
+function createdRow(ticketId: string, extra: Record<string, unknown> = {}) {
   return {
-    insert: vi.fn().mockReturnValue({
-      select: vi.fn().mockReturnValue({
-        single: vi.fn().mockResolvedValue({
-          data: {
-            id: ticketId,
-            ticket_number: 'TKT-1',
-            status: 'open',
-            assigned_to: null,
-            type: 'general',
-            priority: 'medium',
-          },
-          error: null,
-        }),
-      }),
-    }),
+    id: ticketId,
+    ticket_number: 'TKT-2026-000001',
+    status: 'open',
+    assigned_to: null,
+    type: 'general',
+    priority: 'medium',
+    machine_id: null,
+    sla_response_due: '2026-12-20T00:00:00.000Z',
+    sla_resolution_due: '2026-12-23T00:00:00.000Z',
+    ...extra,
   }
 }
 
@@ -82,38 +77,52 @@ beforeEach(() => {
   rpc.mockResolvedValue({ data: null, error: null })
 })
 
-describe('governedCreateTicket auto-assignment', () => {
-  it('omits client ticket_number so the DB trigger allocates server-side', async () => {
-    const insert = ticketInsertMock('cust-ticket')
-    from.mockImplementation((table: string) => {
-      if (table === 'service_tickets') return insert
-      if (table === 'profiles') {
-        return profilesMock({ actorRole: 'customer', candidateIds: ['tech-1'] })
-      }
-      return activeCountsMock()
-    })
+function mockProfilesOnly(actorRole: string | null, candidateIds: string[] = []) {
+  from.mockImplementation((table: string) => {
+    if (table === 'profiles') return profilesMock({ actorRole, candidateIds })
+    return activeCountsMock()
+  })
+}
+
+describe('governedCreateTicket (canonical create_service_ticket RPC)', () => {
+  it('creates via the RPC and never supplies a client ticket_number or SLA', async () => {
+    mockProfilesOnly('customer')
+    rpc.mockResolvedValue({ data: createdRow('cust-ticket'), error: null })
 
     await governedCreateTicket(
       { title: 'Issue', description: 'enough text here', type: 'general', priority: 'medium' } as never,
       'cust-1',
       'cust-1',
+      'key-1',
     )
 
-    expect(insert.insert).toHaveBeenCalledTimes(1)
-    const payload = insert.insert.mock.calls[0][0][0] as Record<string, unknown>
-    expect(payload).not.toHaveProperty('ticket_number')
-    expect(payload.title).toBe('Issue')
+    expect(rpc).toHaveBeenCalledTimes(1)
+    const [fn, args] = rpc.mock.calls[0] as [string, Record<string, unknown>]
+    expect(fn).toBe('create_service_ticket')
+    expect(args).not.toHaveProperty('ticket_number')
+    expect(args).not.toHaveProperty('sla_response_due')
+    expect(args.p_title).toBe('Issue')
+    expect(args.p_idempotency_key).toBe('key-1')
   })
 
-  it('returns created ticket unassigned when customer cannot assign (even if staff profiles are visible)', async () => {
-    const insert = ticketInsertMock('cust-ticket')
-    from.mockImplementation((table: string) => {
-      if (table === 'service_tickets') return insert
-      if (table === 'profiles') {
-        return profilesMock({ actorRole: 'customer', candidateIds: ['tech-1', 'tech-2'] })
-      }
-      return activeCountsMock()
-    })
+  it('generates an idempotency key when the caller does not supply one', async () => {
+    mockProfilesOnly('customer')
+    rpc.mockResolvedValue({ data: createdRow('cust-ticket'), error: null })
+
+    await governedCreateTicket(
+      { title: 'Issue', description: 'd', type: 'general', priority: 'medium' } as never,
+      'cust-1',
+      'cust-1',
+    )
+
+    const [, args] = rpc.mock.calls[0] as [string, Record<string, unknown>]
+    expect(typeof args.p_idempotency_key).toBe('string')
+    expect((args.p_idempotency_key as string).length).toBeGreaterThan(0)
+  })
+
+  it('returns created ticket unassigned when customer cannot assign', async () => {
+    mockProfilesOnly('customer', ['tech-1', 'tech-2'])
+    rpc.mockResolvedValue({ data: createdRow('cust-ticket'), error: null })
 
     const result = await governedCreateTicket(
       { title: 'Issue', description: 'd', type: 'general', priority: 'medium' } as never,
@@ -127,18 +136,8 @@ describe('governedCreateTicket auto-assignment', () => {
   })
 
   it('returns created ticket unassigned on assign authorization denial without failing create', async () => {
-    const insert = ticketInsertMock('admin-ticket')
-    from.mockImplementation((table: string) => {
-      if (table === 'service_tickets') {
-        // insert path first; later active-count queries also hit service_tickets
-        if (insert.insert.mock.calls.length === 0) return insert
-        return activeCountsMock()
-      }
-      if (table === 'profiles') {
-        return profilesMock({ actorRole: 'admin', candidateIds: ['tech-1'] })
-      }
-      return activeCountsMock()
-    })
+    mockProfilesOnly('admin', ['tech-1'])
+    rpc.mockResolvedValue({ data: createdRow('admin-ticket'), error: null })
     vi.mocked(governTicketAssign).mockRejectedValue(
       new Error('42501: Only admin/support may assign tickets'),
     )
@@ -156,138 +155,74 @@ describe('governedCreateTicket auto-assignment', () => {
     }
   })
 
-  it('rethrows unexpected assignment errors after successful insert', async () => {
-    const insert = ticketInsertMock('admin-ticket-2')
-    from.mockImplementation((table: string) => {
-      if (table === 'service_tickets') {
-        if (insert.insert.mock.calls.length === 0) return insert
-        return activeCountsMock()
-      }
-      if (table === 'profiles') {
-        return profilesMock({ actorRole: 'admin', candidateIds: ['tech-1'] })
-      }
-      return activeCountsMock()
-    })
+  it('preserves the created ticket on unexpected assignment failure', async () => {
+    mockProfilesOnly('admin', ['tech-1'])
+    rpc.mockResolvedValue({ data: createdRow('admin-ticket-2'), error: null })
     vi.mocked(governTicketAssign).mockRejectedValue(new Error('connection reset'))
 
-    await expect(
-      governedCreateTicket(
-        { title: 'Issue', description: 'd', type: 'general', priority: 'medium' } as never,
-        'admin-1',
-        'admin-1',
-      ),
-    ).rejects.toThrow(/connection reset/)
-  })
-})
+    const result = await governedCreateTicket(
+      { title: 'Issue', description: 'd', type: 'general', priority: 'medium' } as never,
+      'admin-1',
+      'admin-1',
+    )
 
-describe('governedCreateTicket machine_id link', () => {
-  it('links via link_ticket_machine RPC after create', async () => {
-    const insert = ticketInsertMock('link-ticket')
-    from.mockImplementation((table: string) => {
-      if (table === 'service_tickets') return insert
-      if (table === 'profiles') return profilesMock({ actorRole: 'customer' })
-      return activeCountsMock()
-    })
+    expect(result.row.id).toBe('admin-ticket-2')
+    expect(result.assignment.status).toBe('unassigned')
+    if (result.assignment.status === 'unassigned') {
+      expect(result.assignment.reason).toBe('assign_failed')
+    }
+  })
+
+  it('transmits p_on_behalf_of_customer_id when the intended owner differs from the actor', async () => {
+    mockProfilesOnly('customer')
+    rpc.mockResolvedValue({ data: createdRow('ob-ticket'), error: null })
+
+    await governedCreateTicket(
+      { title: 'Issue', description: 'd', type: 'general', priority: 'medium' } as never,
+      'cust-999',
+      'admin-1',
+      'key-ob',
+    )
+
+    const [, args] = rpc.mock.calls[0] as [string, Record<string, unknown>]
+    expect(args.p_on_behalf_of_customer_id).toBe('cust-999')
+  })
+
+  it('does not transmit on-behalf when the owner equals the actor', async () => {
+    mockProfilesOnly('customer')
+    rpc.mockResolvedValue({ data: createdRow('self-ticket'), error: null })
+
+    await governedCreateTicket(
+      { title: 'Issue', description: 'd', type: 'general', priority: 'medium' } as never,
+      'cust-1',
+      'cust-1',
+      'key-self',
+    )
+
+    const [, args] = rpc.mock.calls[0] as [string, Record<string, unknown>]
+    expect(args.p_on_behalf_of_customer_id).toBeNull()
+  })
+
+  it('reports a linked outcome when the RPC returns a machine_id', async () => {
+    mockProfilesOnly('customer')
     rpc.mockResolvedValue({
-      data: { id: 'link-ticket', machine_id: 'mach-1', ticket_number: 'TKT-1' },
+      data: createdRow('link-ticket', { machine_id: 'mach-1' }),
       error: null,
     })
 
     const result = await governedCreateTicket(
-      {
-        title: 'Issue',
-        description: 'enough text here',
-        type: 'general',
-        priority: 'medium',
-        machine_id: 'mach-1',
-      } as never,
+      { title: 'Issue', description: 'enough text here', type: 'general', priority: 'medium', machine_id: 'mach-1' } as never,
       'cust-1',
       'cust-1',
     )
 
-    expect(rpc).toHaveBeenCalledWith('link_ticket_machine', {
-      p_ticket_id: 'link-ticket',
-      p_machine_id: 'mach-1',
-    })
     expect(result.row.machine_id).toBe('mach-1')
     expect(result.machineLink).toEqual({ status: 'linked', machineId: 'mach-1' })
   })
 
-  it('keeps created ticket identity when machine link is denied (no unauthorized link)', async () => {
-    const insert = ticketInsertMock('deny-ticket')
-    from.mockImplementation((table: string) => {
-      if (table === 'service_tickets') return insert
-      if (table === 'profiles') return profilesMock({ actorRole: 'customer' })
-      return activeCountsMock()
-    })
-    rpc.mockResolvedValue({
-      data: null,
-      error: { message: 'Not authorized for machine' },
-    })
-
-    const result = await governedCreateTicket(
-      {
-        title: 'Issue',
-        description: 'enough text here',
-        type: 'general',
-        priority: 'medium',
-        machine_id: 'foreign-mach',
-      } as never,
-      'cust-1',
-      'cust-1',
-    )
-
-    expect(result.row.id).toBe('deny-ticket')
-    expect(result.row.machine_id).toBeUndefined()
-    expect(result.machineLink.status).toBe('unlinked')
-    if (result.machineLink.status === 'unlinked' && result.machineLink.reason !== 'not_requested') {
-      expect(result.machineLink.reason).toBe('link_denied')
-      expect(result.machineLink.retryable).toBe(true)
-      expect(result.machineLink.machineId).toBe('foreign-mach')
-      expect(result.machineLink.warning).toMatch(/Ticket was created/)
-    }
-    expect(insert.insert).toHaveBeenCalledTimes(1)
-  })
-
-  it('keeps created ticket identity on unexpected link failure', async () => {
-    const insert = ticketInsertMock('fail-ticket')
-    from.mockImplementation((table: string) => {
-      if (table === 'service_tickets') return insert
-      if (table === 'profiles') return profilesMock({ actorRole: 'customer' })
-      return activeCountsMock()
-    })
-    rpc.mockResolvedValue({
-      data: null,
-      error: { message: 'connection reset' },
-    })
-
-    const result = await governedCreateTicket(
-      {
-        title: 'Issue',
-        description: 'enough text here',
-        type: 'general',
-        priority: 'medium',
-        machine_id: 'mach-2',
-      } as never,
-      'cust-1',
-      'cust-1',
-    )
-
-    expect(result.row.id).toBe('fail-ticket')
-    expect(result.machineLink.status).toBe('unlinked')
-    if (result.machineLink.status === 'unlinked' && result.machineLink.reason !== 'not_requested') {
-      expect(result.machineLink.reason).toBe('link_failed')
-      expect(result.machineLink.retryable).toBe(true)
-    }
-  })
-
-  it('allows legacy free-text tickets without machine_id', async () => {
-    const insert = ticketInsertMock('legacy-ticket')
-    from.mockImplementation((table: string) => {
-      if (table === 'service_tickets') return insert
-      if (table === 'profiles') return profilesMock({ actorRole: 'customer' })
-      return activeCountsMock()
-    })
+  it('allows tickets without a machine_id (not_requested)', async () => {
+    mockProfilesOnly('customer')
+    rpc.mockResolvedValue({ data: createdRow('legacy-ticket'), error: null })
 
     const result = await governedCreateTicket(
       {
@@ -301,9 +236,21 @@ describe('governedCreateTicket machine_id link', () => {
       'cust-1',
     )
 
-    expect(rpc).not.toHaveBeenCalled()
     expect(result.row.id).toBe('legacy-ticket')
     expect(result.machineLink).toEqual({ status: 'unlinked', reason: 'not_requested' })
+  })
+
+  it('rejects create when the RPC denies the request (no partial ticket)', async () => {
+    mockProfilesOnly('customer')
+    rpc.mockResolvedValue({ data: null, error: { message: 'Not authorized for machine' } })
+
+    await expect(
+      governedCreateTicket(
+        { title: 'Issue', description: 'd', type: 'general', priority: 'medium', machine_id: 'foreign-mach' } as never,
+        'cust-1',
+        'cust-1',
+      ),
+    ).rejects.toThrow(/Not authorized for machine/)
   })
 })
 

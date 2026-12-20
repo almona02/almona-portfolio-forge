@@ -5,6 +5,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { useAuth } from '@/context/AuthContext';
 import { api } from '@/lib/api';
 import { createTicket, type CreateTicketOutcome } from '@/lib/ticketApi';
+import { acquireSubmissionKey, clearSubmissionKey } from '@/lib/ticketing/pendingSubmission';
 import { getPresignedUrl, uploadFile } from '@/lib/uploads/ticketAttachments';
 import { UnifiedTicketFormData, UnifiedTicketFormInput, createTicketZodSchema } from '@/lib/validation/ticket';
 import { TicketPriority, TicketType } from '@/types/tickets';
@@ -257,6 +258,8 @@ export const TicketWizardDialog: React.FC<TicketWizardDialogProps> = ({ open, on
   const mutation = useMutation({
     mutationFn: async (data: UnifiedTicketFormData) => {
       if (!user) throw new Error('Not authenticated');
+      // One key per logical submission; retained across reload/retry, cleared on success.
+      const idempotencyKey = acquireSubmissionKey(user.id);
       return createTicket({
         title: data.title,
         description: data.description,
@@ -272,9 +275,10 @@ export const TicketWizardDialog: React.FC<TicketWizardDialogProps> = ({ open, on
         related_product_id: undefined,
         related_quote_id: undefined,
         related_order_id: undefined,
-      }, user.id);
+      }, user.id, idempotencyKey);
     },
     onSuccess: (outcome: CreateTicketOutcome) => {
+      clearSubmissionKey(user!.id);
       const ticket = outcome.ticket;
       console.log('[TicketWizardDialog] Ticket created successfully:', ticket);
       console.log('[TicketWizardDialog] Digital twin code:', ticket.digital_twin_code);

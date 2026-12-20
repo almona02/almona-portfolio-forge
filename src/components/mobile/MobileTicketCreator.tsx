@@ -24,7 +24,9 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { useAuth } from '@/context/AuthContext';
-import { supabase } from '@/lib/supabase';
+import { createTicket } from '@/lib/ticketApi';
+import { acquireSubmissionKey, clearSubmissionKey } from '@/lib/ticketing/pendingSubmission';
+import type { CreateTicketData } from '@/types/tickets';
 import { offlineSyncService, type OfflineTicket } from '@/lib/offline-sync';
 
 // Mobile-optimized ticket creation with offline support
@@ -253,28 +255,31 @@ export const MobileTicketCreator: React.FC<{
       };
 
       if (isOnline) {
-        // Online submission
-        const { data, error } = await supabase
-          .from('service_tickets')
-          .insert({
+        // Online submission — canonical create_service_ticket RPC (idempotent).
+        // One key per logical submission, retained across retries, cleared only
+        // on confirmed success so a subsequent ticket receives a NEW key.
+        const key = acquireSubmissionKey(user.id);
+        const result = await createTicket(
+          {
             title: submission.title,
             description: submission.description,
-            category: submission.category,
+            type: 'general',
             priority: submission.priority,
-            user_id: submission.user_id,
-            status: submission.status,
+            site_location:
+              location?.address ??
+              (location ? `${location.latitude},${location.longitude}` : undefined),
+            category: submission.category,
             source: submission.source,
-            location: submission.location
-          })
-          .select()
-          .single();
-
-        if (error) throw error;
+          } as CreateTicketData,
+          user.id,
+          key,
+        );
+        clearSubmissionKey(user.id);
 
         // TODO: Upload images and audio files to Supabase Storage
-        
+
         toast.success('تم إرسال الطلب بنجاح ✅');
-        onTicketCreated?.(data.id);
+        onTicketCreated?.(result.ticket.id);
       } else {
         // Offline - use enhanced offline sync service
         const offlineId = await offlineSyncService.storeOfflineTicket(submission as Omit<OfflineTicket, 'id' | 'offline_timestamp'>);

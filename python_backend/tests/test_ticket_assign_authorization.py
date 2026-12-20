@@ -84,6 +84,11 @@ def tickets_mod(monkeypatch):
     deps = stubs["apis.v2.deps"]
     deps.get_supabase = MagicMock()
     deps.get_current_user = MagicMock()
+    deps.get_supabase_user = MagicMock(
+        side_effect=AssertionError(
+            "Create-ticket authentication must not run in assignment tests"
+        )
+    )
 
     stubs["supabase"].Client = object
 
