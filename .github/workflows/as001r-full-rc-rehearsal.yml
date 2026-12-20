@@ -12,7 +12,82 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  image-contract:
+    if: >-
+      github.event.pull_request.number == 193 &&
+      github.event.label.name == 'rc-dependency-rehearsal' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.head.ref == 'feat/as001r-cutover-qualification' &&
+      github.event.pull_request.base.ref == 'main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      image: ${{ steps.contract.outputs.image }}
+    steps:
+      - name: Validate production-matched PostgreSQL and extensions with no secrets
+        id: contract
+        env:
+          BASE_IMAGE: supabase/postgres:17.4.1.075
+          PROBE: as001r-image-contract
+        run: |
+          set -euo pipefail
+          localpw="$(openssl rand -hex 24)"
+          echo "::add-mask::$localpw"
+          trap 'docker rm -f "$PROBE" >/dev/null 2>&1 || true' EXIT
+          docker pull "$BASE_IMAGE"
+          image="$(docker image inspect --format '{{index .RepoDigests 0}}' "$BASE_IMAGE")"
+          [[ "$image" =~ ^supabase/postgres@sha256:[a-f0-9]{64}$ ]]
+          docker run -d --name "$PROBE" --network none \
+            -e POSTGRES_USER=supabase_admin -e POSTGRES_PASSWORD="$localpw" -e POSTGRES_DB=postgres "$image" >/dev/null
+          probe_sql() { docker exec -i --user root -e PGPASSWORD="$localpw" "$PROBE" psql -X -qAt -h 127.0.0.1 -U supabase_admin -v ON_ERROR_STOP=1 "$@"; }
+          ready=false
+          for n in $(seq 1 90); do
+            if probe_sql -d postgres -c 'SELECT 1' </dev/null 2>/dev/null | grep -qx 1; then ready=true; break; fi
+            sleep 2
+          done
+          test "$ready" = true
+          probe_sql -d postgres -c 'CREATE DATABASE rc_contract TEMPLATE template0 OWNER postgres' </dev/null
+          probe_sql -d rc_contract <<'SQL'
+          CREATE SCHEMA extensions AUTHORIZATION supabase_admin;
+          CREATE SCHEMA vault AUTHORIZATION supabase_admin;
+          CREATE EXTENSION pg_stat_statements WITH SCHEMA extensions;
+          CREATE EXTENSION pg_trgm WITH SCHEMA extensions;
+          CREATE EXTENSION pgcrypto WITH SCHEMA extensions;
+          CREATE EXTENSION pgtap WITH SCHEMA extensions;
+          CREATE EXTENSION supabase_vault WITH SCHEMA vault;
+          CREATE EXTENSION "uuid-ossp" WITH SCHEMA extensions;
+          CREATE EXTENSION vector WITH SCHEMA extensions;
+          GRANT EXECUTE ON FUNCTION extensions._quote_ident_like(text,text) TO authenticated;
+          SQL
+          version_sql="SELECT e.extname||'|'||e.extversion||'|'||n.nspname FROM pg_extension e JOIN pg_namespace n ON n.oid=e.extnamespace ORDER BY e.extname::text COLLATE \"C\""
+          cat > "$RUNNER_TEMP/rc-expected-extensions.txt" <<'EXTENSIONS'
+          pg_stat_statements|1.11|extensions
+          pg_trgm|1.6|extensions
+          pgcrypto|1.3|extensions
+          pgtap|1.2.0|extensions
+          plpgsql|1.0|pg_catalog
+          supabase_vault|0.3.1|vault
+          uuid-ossp|1.1|extensions
+          vector|0.8.0|extensions
+          EXTENSIONS
+          probe_sql -d rc_contract -c "$version_sql" </dev/null > "$RUNNER_TEMP/rc-actual-extensions.txt"
+          diff -u "$RUNNER_TEMP/rc-expected-extensions.txt" "$RUNNER_TEMP/rc-actual-extensions.txt"
+          probe_sql -d rc_contract -c "SELECT current_setting('server_version_num')::integer = 170004" </dev/null | grep -qx t
+          docker exec --user root -e PGPASSWORD="$localpw" "$PROBE" pg_dump -h 127.0.0.1 -U supabase_admin --schema-only --format=custom -d rc_contract -f /tmp/rc-contract.dump
+          probe_sql -d postgres -c 'CREATE DATABASE rc_contract_restore TEMPLATE template0 OWNER postgres' </dev/null
+          docker exec --user root "$PROBE" pg_restore --list /tmp/rc-contract.dump > "$RUNNER_TEMP/rc-contract.toc"
+          if grep -Eq ' SCHEMA - public ' "$RUNNER_TEMP/rc-contract.toc"; then
+            probe_sql -d rc_contract_restore -c 'DROP SCHEMA public CASCADE' </dev/null
+          fi
+          docker exec --user root -e PGPASSWORD="$localpw" "$PROBE" pg_restore --exit-on-error -h 127.0.0.1 -U supabase_admin -d rc_contract_restore /tmp/rc-contract.dump
+          probe_sql -d rc_contract_restore -c "$version_sql" </dev/null > "$RUNNER_TEMP/rc-restored-extensions.txt"
+          diff -u "$RUNNER_TEMP/rc-expected-extensions.txt" "$RUNNER_TEMP/rc-restored-extensions.txt"
+          probe_sql -d rc_contract_restore -c "SELECT to_regprocedure('extensions._quote_ident_like(text,text)') IS NOT NULL AND has_function_privilege('authenticated','extensions._quote_ident_like(text,text)','EXECUTE')" </dev/null | grep -qx t
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+          echo "Image contract PASS: PG17.4, eight matching extension versions, schema archive and pgTAP ACL restored; immutable image $image"
+
   replay:
+    needs: image-contract
     if: >-
       github.event.pull_request.number == 193 &&
       github.event.label.name == 'rc-dependency-rehearsal' &&
@@ -30,7 +105,7 @@ jobs:
       STAGING_PROJECT_REF: apnmoevmvihfzcnttctx
       REPLAY_CONTAINER: as001r-rc-replay
       REPLAY_DB: rc_replay
-      REPLAY_IMAGE: supabase/postgres:17.6.1.136@sha256:f371b5f3f2ac0a05703f33d6e6134515fb2498cab708fb948a0aeb7481467c00
+      REPLAY_IMAGE: ${{ needs.image-contract.outputs.image }}
 
     steps:
       - name: Checkout immutable qualified source
@@ -169,6 +244,7 @@ jobs:
           # Never upload the schema archive or raw restore output.
           # pg_dump starts a REPEATABLE READ, READ ONLY transaction by default.
           pg_dump --schema-only --format=custom --lock-wait-timeout=15s "$PROD_DB_URL" > "$capture/schema.dump"
+          ro_sql "SELECT e.extname||'|'||e.extversion||'|'||n.nspname FROM pg_extension e JOIN pg_namespace n ON n.oid=e.extnamespace ORDER BY e.extname::text COLLATE \"C\"" > "$RUNNER_TEMP/rc-evidence/production_extensions.txt"
           ro_sql \
             "SELECT name FROM (SELECT rolname::text AS name FROM pg_catalog.pg_roles UNION SELECT pg_get_userbyid(refobjid)::text FROM pg_catalog.pg_shdepend WHERE refclassid='pg_catalog.pg_authid'::regclass AND (dbid=0 OR dbid=(SELECT oid FROM pg_database WHERE datname=current_database()))) r WHERE name !~ '^pg_' ORDER BY name" > "$capture/roles.txt"
           ro_sql \
@@ -252,6 +328,9 @@ jobs:
             echo 'Schema restore failed on disposable target; no production mutation' >&2
             exit 1
           fi
+          local_psql -d "$REPLAY_DB" -qAtc "SELECT e.extname||'|'||e.extversion||'|'||n.nspname FROM pg_extension e JOIN pg_namespace n ON n.oid=e.extnamespace ORDER BY e.extname::text COLLATE \"C\"" </dev/null > "$RUNNER_TEMP/rc-evidence/disposable_extensions.txt"
+          diff -u "$RUNNER_TEMP/rc-evidence/production_extensions.txt" "$RUNNER_TEMP/rc-evidence/disposable_extensions.txt"
+          echo 'Production and disposable extension versions/schemas match exactly'
           local_psql -d "$REPLAY_DB" -q < "$capture/ledger.sql"
           local_psql -d "$REPLAY_DB" -q < "$capture/buckets.sql"
           local_psql -d "$REPLAY_DB" -Atc "SELECT current_database(),current_setting('server_version')" > "$RUNNER_TEMP/rc-evidence/disposable_server.txt"
