@@ -30,7 +30,7 @@ jobs:
       STAGING_PROJECT_REF: apnmoevmvihfzcnttctx
       REPLAY_CONTAINER: as001r-rc-replay
       REPLAY_DB: rc_replay
-      REPLAY_IMAGE: supabase/postgres:17.6.1.136
+      REPLAY_IMAGE: supabase/postgres:17.6.1.136@sha256:f371b5f3f2ac0a05703f33d6e6134515fb2498cab708fb948a0aeb7481467c00
 
     steps:
       - name: Checkout immutable qualified source
@@ -167,10 +167,10 @@ jobs:
           # Schema-only: never copy actual application rows, Auth users, object
           # bytes, tokens, password hashes, or secrets to the disposable DB.
           # Never upload the schema archive or raw restore output.
-          # pg_dump starts its own read-only transaction; explicit deferrable snapshot.
-          pg_dump --schema-only --serializable-deferrable --format=custom --lock-wait-timeout=15s "$PROD_DB_URL" > "$capture/schema.dump"
+          # pg_dump starts a REPEATABLE READ, READ ONLY transaction by default.
+          pg_dump --schema-only --format=custom --lock-wait-timeout=15s "$PROD_DB_URL" > "$capture/schema.dump"
           ro_sql \
-            "SELECT rolname FROM pg_roles WHERE rolname !~ '^pg_' ORDER BY rolname" > "$capture/roles.txt"
+            "SELECT name FROM (SELECT rolname::text AS name FROM pg_catalog.pg_roles UNION SELECT pg_get_userbyid(refobjid)::text FROM pg_catalog.pg_shdepend WHERE refclassid='pg_catalog.pg_authid'::regclass AND (dbid=0 OR dbid=(SELECT oid FROM pg_database WHERE datname=current_database()))) r WHERE name !~ '^pg_' ORDER BY name" > "$capture/roles.txt"
           ro_sql \
             "SELECT version FROM supabase_migrations.schema_migrations ORDER BY version" > "$capture/ledger.txt"
           ro_sql \
@@ -215,12 +215,29 @@ jobs:
           local_psql -d postgres -c 'CREATE DATABASE rc_replay TEMPLATE template0 OWNER postgres'
           # Restore ownership/grants. Add any missing source role names as NOLOGIN
           # roles on the isolated server; standard Supabase roles are image-provided.
-          while IFS= read -r role; do
+          # Never give docker exec -i the role-list input stream. Read the
+          # complete source role catalog before invoking any subprocess.
+          mapfile -t source_roles < "$capture/roles.txt"
+          test "${#source_roles[@]}" -gt 0
+          for role in "${source_roles[@]}"; do
             [[ "$role" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || { echo 'Unexpected role shape'; exit 1; }
-            if ! local_psql -d postgres -Atc "SELECT 1 FROM pg_roles WHERE rolname='$role'" | grep -qx 1; then
-              local_psql -d postgres -q -c "CREATE ROLE \"$role\" NOLOGIN"
+            if ! local_psql -d postgres -Atc "SELECT 1 FROM pg_roles WHERE rolname='$role'" </dev/null | grep -qx 1; then
+              local_psql -d postgres -q -c "CREATE ROLE \"$role\" NOLOGIN" </dev/null
+              printf 'Created missing disposable role: %s\n' "$role"
             fi
-          done < "$capture/roles.txt"
+          done
+          local_psql -d postgres -Atc "SELECT rolname FROM pg_roles WHERE rolname !~ '^pg_' ORDER BY rolname" </dev/null > "$capture/local-roles.txt"
+          LC_ALL=C sort -u "$capture/roles.txt" > "$capture/source-sorted.txt"
+          LC_ALL=C sort -u "$capture/local-roles.txt" > "$capture/local-sorted.txt"
+          LC_ALL=C comm -23 "$capture/source-sorted.txt" "$capture/local-sorted.txt" > "$capture/missing-roles.txt"
+          if [[ -s "$capture/missing-roles.txt" ]]; then
+            echo 'Disposable role prerequisites incomplete'; cat "$capture/missing-roles.txt"; exit 1
+          fi
+          printf 'Verified all %s source role names exist in isolated cluster\n' "${#source_roles[@]}"
+          # Core RLS test identities must not gain privileges from the image.
+          local_psql -d postgres -qAtc "SELECT count(*)=3 AND bool_and(NOT rolsuper AND NOT rolcreaterole AND NOT rolcreatedb AND rolbypassrls=(rolname='service_role')) FROM pg_roles WHERE rolname IN ('anon','authenticated','service_role')" </dev/null | grep -qx t
+          local_psql -d postgres -qAtc "SELECT NOT EXISTS(SELECT 1 FROM pg_auth_members WHERE pg_get_userbyid(member) IN ('anon','authenticated','service_role'))" </dev/null | grep -qx t
+          echo 'Verified core RLS role attributes and absent memberships'
           docker cp "$capture/schema.dump" "$REPLAY_CONTAINER:/tmp/rc-schema.dump"
           docker exec --user root "$REPLAY_CONTAINER" pg_restore --list /tmp/rc-schema.dump > "$capture/schema.toc"
           if grep -Eq ' SCHEMA - public ' "$capture/schema.toc"; then
@@ -292,7 +309,7 @@ jobs:
           local_psql() { docker exec -i --user root -e PGPASSWORD="$localpw" "$REPLAY_CONTAINER" psql -X -q -h 127.0.0.1 -U supabase_admin -d "$REPLAY_DB" -v ON_ERROR_STOP=1 -v VERBOSITY=terse "$@"; }
           test "$(local_psql -Atc 'SELECT current_database()')" = "$REPLAY_DB"
           baseline="$(local_psql -Atc 'SELECT count(*) FROM supabase_migrations.schema_migrations')"
-          while IFS=$'\t' read -r order version digest file; do
+          while IFS=$'\t' read -r order version digest file <&3; do
             printf 'STEP %s %s %s\n' "$order" "$version" "$file" | tee -a "$out"
             if ! local_psql < "$file" > "$RUNNER_TEMP/rc-step.log" 2>&1; then
               grep -E 'ERROR:|FATAL:' "$RUNNER_TEMP/rc-step.log" | cut -c1-400 | tail -n 10 | tee -a "$out" || true
@@ -302,10 +319,10 @@ jobs:
             if [ "$version" != OPS-B ]; then
               name="$(basename "$file" .sql | cut -c16-)"
               [[ "$version" =~ ^[0-9]{14}$ ]] && [[ "$name" =~ ^[A-Za-z0-9_]+$ ]]
-              local_psql -c "INSERT INTO supabase_migrations.schema_migrations(version,statements,name) VALUES ('$version',ARRAY[]::text[],'$name')"
+              local_psql -c "INSERT INTO supabase_migrations.schema_migrations(version,statements,name) VALUES ('$version',ARRAY[]::text[],'$name')" </dev/null
             fi
             echo "PASS $order $version" | tee -a "$out"
-          done < "$RUNNER_TEMP/rc-manifest.tsv"
+          done 3< "$RUNNER_TEMP/rc-manifest.tsv"
           test "$(grep -c '^PASS ' "$out")" -eq 53
           post="$(local_psql -Atc 'SELECT count(*) FROM supabase_migrations.schema_migrations')"
           test "$post" -eq "$((baseline+52))"
