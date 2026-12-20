@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# AS-001R staging rehearsal — apply the seven reviewed migrations in runner order.
+# AS-001R staging rehearsal — apply the ten reviewed migrations in runner order.
 #
 # Preserves canonical version identities (exact version from filename) and never
 # marks a migration applied until its execution is verified with a targeted
@@ -23,6 +23,7 @@ MIGRATIONS=(
   "20261218010000|as001r_quotes_rls_owner_scoped|SELECT relrowsecurity FROM pg_class WHERE oid='public.quotes'::regclass"
   "20261219000000|as001r_quote_lookup_projection_and_notes|SELECT NOT has_column_privilege('authenticated','public.quotes','internal_notes','SELECT')"
   "20261219010000|as001r_quote_notes_staff_boundary|SELECT to_regprocedure('public.get_quote_internal_notes(uuid)') IS NOT NULL"
+  "20261220003333|as001r_ticket_number_full_width|SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='public' AND p.proname='service_tickets_assign_ticket_number' AND md5(p.prosrc)='3d219146b63b7fbbf585f49e957e236f') AND EXISTS(SELECT 1 FROM pg_trigger WHERE tgrelid='public.service_tickets'::regclass AND tgname='service_tickets_assign_ticket_number_bi' AND tgenabled <> 'D')"
 )
 
 verify_effect() {
