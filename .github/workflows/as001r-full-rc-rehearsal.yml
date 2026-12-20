@@ -149,25 +149,37 @@ jobs:
           if not good:
               raise SystemExit('Production read-only capture target rejected')
           PY
-          psql "$PROD_DB_URL" -X -v ON_ERROR_STOP=1 -Atc "SHOW transaction_read_only" | grep -qx on
-          echo 'Production connection positively verified read-only'
+          echo 'Production connection target validated (credentials not displayed)'
+          # Supavisor may not forward PGOPTIONS. Never rely on that default:
+          # explicitly start READ ONLY in the same session as every SQL query.
+          ro_sql() {
+            psql "$PROD_DB_URL" -X -qAt -v ON_ERROR_STOP=1 \
+              -c 'BEGIN TRANSACTION READ ONLY' -c "$1" -c 'COMMIT'
+          }
+          readonly_mode="$(ro_sql 'SHOW transaction_read_only')"
+          if [[ "$readonly_mode" != on ]]; then
+            echo 'Explicit transaction failed to confirm read-only mode; capture aborted'
+            exit 1
+          fi
+          echo 'Production connection positively verified with explicit READ ONLY transaction'
           capture="$RUNNER_TEMP/rc-capture"
           mkdir -p "$capture"
           # Schema-only: never copy actual application rows, Auth users, object
           # bytes, tokens, password hashes, or secrets to the disposable DB.
           # Never upload the schema archive or raw restore output.
-          pg_dump --schema-only --format=custom "$PROD_DB_URL" > "$capture/schema.dump"
-          psql "$PROD_DB_URL" -X -v ON_ERROR_STOP=1 -Atc \
+          # pg_dump starts its own read-only transaction; explicit deferrable snapshot.
+          pg_dump --schema-only --serializable-deferrable --format=custom --lock-wait-timeout=15s "$PROD_DB_URL" > "$capture/schema.dump"
+          ro_sql \
             "SELECT rolname FROM pg_roles WHERE rolname !~ '^pg_' ORDER BY rolname" > "$capture/roles.txt"
-          psql "$PROD_DB_URL" -X -v ON_ERROR_STOP=1 -Atc \
+          ro_sql \
             "SELECT version FROM supabase_migrations.schema_migrations ORDER BY version" > "$capture/ledger.txt"
-          psql "$PROD_DB_URL" -X -v ON_ERROR_STOP=1 -Atc \
+          ro_sql \
             "SELECT format('INSERT INTO supabase_migrations.schema_migrations(version,name,statements) VALUES (%L,%L,ARRAY[]::text[]);',version,name) FROM supabase_migrations.schema_migrations ORDER BY version" > "$capture/ledger.sql"
-          psql "$PROD_DB_URL" -X -v ON_ERROR_STOP=1 -Atc \
+          ro_sql \
             "SELECT format('INSERT INTO storage.buckets(id,name,public,file_size_limit,allowed_mime_types) VALUES (%L,%L,%L,%L,%L) ON CONFLICT(id) DO NOTHING;',id,name,public,file_size_limit,allowed_mime_types) FROM storage.buckets WHERE id IN ('ticket-attachments','machine-photos','service-visit-photos','profile-thumbnails','layout-thumbnails') ORDER BY id" > "$capture/buckets.sql"
-          psql "$PROD_DB_URL" -X -v ON_ERROR_STOP=1 -Atc \
+          ro_sql \
             "SELECT COALESCE(max((regexp_match(ticket_number,'^TKT-[0-9]{4}-([0-9]+)$'))[1]::bigint),0) FROM public.service_tickets" > "$capture/max-suffix.txt"
-          psql "$PROD_DB_URL" -X -v ON_ERROR_STOP=1 -Atc \
+          ro_sql \
             "SELECT current_setting('server_version'); SELECT 'ledger_count='||count(*) FROM supabase_migrations.schema_migrations; SELECT 'auth_count='||count(*) FROM auth.users; SELECT 'ticket_count='||count(*) FROM public.service_tickets; SELECT 'machine_count='||count(*) FROM public.machines;" > "$RUNNER_TEMP/rc-evidence/production_baseline_counts.txt"
           # Assert live production still has no versions from this release, before replay.
           python3 - <<'PY'
