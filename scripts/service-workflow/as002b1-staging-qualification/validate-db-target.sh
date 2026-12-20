@@ -23,6 +23,35 @@ fail() { echo "::error::db-target: $1"; exit 1; }
 [ -n "$REF" ] || fail "STAGING_PROJECT_REF is empty"
 [ -n "$PROD" ] || fail "PROD_PROJECT_REF is empty"
 
+# Test-only loopback mode: SKIP_DB_TARGET_VALIDATION=1 restricts the target to an
+# exact disposable loopback connection — no query parameters, no encoded values,
+# no multiple hosts, no ambiguous authority — and rejects staging/production
+# URLs before any connection attempt.
+if [ "${SKIP_DB_TARGET_VALIDATION:-0}" = "1" ]; then
+  case "$DB_URL" in
+    *\?*|*%*) fail "loopback mode rejects query parameters/encoded values" ;;
+  esac
+  lscheme="${DB_URL%%://*}"
+  case "$lscheme" in postgresql|postgres) : ;; *) fail "unsupported scheme: $lscheme" ;; esac
+  lrest="${DB_URL#*://}"
+  case "$lrest" in
+    *@*) luserinfo="${lrest%%@*}"; lhostport="${lrest#*@}" ;;
+    *) fail "malformed URL (missing @)" ;;
+  esac
+  [ -n "$luserinfo" ] || fail "malformed URL (empty userinfo)"
+  [ -n "$lhostport" ] || fail "malformed URL (empty host)"
+  lauthority="${lhostport%%/*}"
+  case "$lauthority" in *,*) fail "multiple hosts not allowed" ;; esac
+  lhost="${lauthority%%:*}"
+  case "$lhost" in
+    127.0.0.1|localhost) : ;;
+    *.supabase.co|*.supabase.com|*.pooler.supabase.com) fail "loopback mode rejects staging/production host: $lhost" ;;
+    *) fail "loopback mode requires 127.0.0.1 (got $lhost)" ;;
+  esac
+  echo "target confirmed: loopback (host=$lhost)"
+  exit 0
+fi
+
 # 1) Scheme must be PostgreSQL.
 scheme="${DB_URL%%://*}"
 case "$scheme" in
