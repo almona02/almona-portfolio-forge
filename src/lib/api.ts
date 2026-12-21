@@ -318,34 +318,10 @@ export const api = {
   },
 
   // Create a new support ticket
-  createTicket: async (ticketData: TicketInsert & { attachments?: File[]; source?: string; context?: Record<string, unknown> }): Promise<Ticket> => {
-    // Legacy helper — prefer ticketApi.createTicket / governedCreateTicket for machine_id linking.
-    const payload = {
-      user_id: ticketData.user_id,
-      title: ticketData.title,
-      description: ticketData.description,
-      type: ticketData.type,
-      priority: ticketData.priority,
-      machine_serial_number: ticketData.machine_serial_number ?? null,
-      maintenance_type: ticketData.maintenance_type ?? null,
-      status: ticketData.status,
-      source: ticketData.source || 'api',
-      context: ticketData.context || null,
-      created_at: new Date().toISOString(),
-      updated_at: new Date().toISOString()
-    } as const;
-     
-    const { data, error } = await (supabase as unknown as { from: (table: string) => any })
-      .from('service_tickets')
-      .insert([payload])
-      .select()
-      .single();
-    
-    if (error) {
-      console.error('Error creating ticket:', error);
-      throw new Error(error.message || 'Failed to create ticket');
-    }
-    return data;
+  createTicket: async (_ticketData: TicketInsert & { attachments?: File[]; source?: string; context?: Record<string, unknown> }): Promise<Ticket> => {
+    // Direct service_tickets INSERT retired by the AS-002B1 closure migration.
+    // Route all intake through the canonical create_service_ticket RPC.
+    throw new Error('Direct ticket insert retired; use ticketApi.createTicket (create_service_ticket RPC)');
   },
 
   // Post a ticket message

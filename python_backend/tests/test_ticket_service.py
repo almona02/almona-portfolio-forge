@@ -152,37 +152,45 @@ def build_payload():
     })()
 
 
-def test_ticket_service_create_and_list():
+def test_ticket_service_has_no_direct_insert_create():
     supabase = DummySupabase()
     svc = TicketService(supabase)  # type: ignore
-    user_id = uuid4()
-
-    created = svc.create_ticket(TicketCategory.SUPPORT, build_payload(), user_id)
-    assert created.id is not None
-    assert created.status == TicketStatus.OPEN
-
-    tickets = svc.get_user_tickets(user_id)
-    assert len(tickets) == 1
-    assert tickets[0].id == created.id
+    # AS-002B1: the direct-INSERT create_ticket path is retired; creation must
+    # go through the canonical user-scoped create_service_ticket RPC.
+    assert not hasattr(svc, "create_ticket")
+    assert hasattr(svc, "create_ticket_canonical")
 
 
 def test_ticket_service_update_and_assign():
     supabase = DummySupabase()
     svc = TicketService(supabase)  # type: ignore
     user_id = uuid4()
-    t = svc.create_ticket(TicketCategory.SUPPORT, build_payload(), user_id)
+    ticket_id = uuid4()
+    supabase._client.store["service_tickets"] = [{
+        "id": str(ticket_id),
+        "ticket_number": "TKT-2026-000001",
+        "user_id": str(user_id),
+        "title": "Issue",
+        "description": "Desc",
+        "priority": "medium",
+        "category": "support",
+        "type": "general",
+        "status": "open",
+        "created_at": utcnow_iso(),
+        "updated_at": utcnow_iso(),
+    }]
 
-    assigned = svc.assign_ticket(t.id, uuid4(), user_id)
+    assigned = svc.assign_ticket(ticket_id, uuid4(), user_id)
     assert assigned is not None
     assert assigned.status == TicketStatus.ASSIGNED
 
     updated = svc.update_ticket_status(
-        t.id, TicketStatus.IN_PROGRESS, actor_id=user_id
+        ticket_id, TicketStatus.IN_PROGRESS, actor_id=user_id
     )
     assert updated is not None
     assert updated.status == TicketStatus.IN_PROGRESS
 
-    reassigned = svc.assign_ticket(t.id, uuid4(), user_id)
+    reassigned = svc.assign_ticket(ticket_id, uuid4(), user_id)
     assert reassigned is not None
     assert reassigned.status == TicketStatus.IN_PROGRESS
 

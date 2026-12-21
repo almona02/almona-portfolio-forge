@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from typing import Any, Dict, List, Optional
-from uuid import UUID, uuid4
+from uuid import UUID
 from datetime import datetime, timezone
 
 from supabase import Client  # type: ignore
@@ -28,7 +28,6 @@ from models.api_v2_models import (
     TicketStatus,
     UnifiedTicketBase,
 )
-from services.sla_calculator import calculate_sla_deadlines
 from services.ticket_lifecycle import validate_transition
 
 
@@ -98,96 +97,7 @@ class TicketService:
             payload=payload,
         )
 
-    # Creation
-    def create_ticket(
-        self,
-        category: TicketCategory,
-        payload: UnifiedTicketBase | Dict[str, Any],
-        user_id: UUID,
-        **extra: Any,
-    ) -> TicketResponse:
-        """Create a ticket with comprehensive error handling."""
-        try:
-            payload_data = self._payload_dict(payload)
-            title = payload_data.get("title")
-            if not title:
-                raise TicketValidationError(
-                    message="Ticket title is required",
-                    field="title"
-                )
-
-            priority = payload_data.get("priority")
-            if isinstance(priority, TicketPriority):
-                priority_value = priority.value
-            else:
-                priority_value = str(priority or TicketPriority.MEDIUM.value)
-
-            created = datetime.now(timezone.utc)
-            sla = calculate_sla_deadlines(priority_value, category.value, created)
-
-            # ticket_number is NOT NULL with no DB default
-            ticket_number = (
-                payload_data.get("ticket_number")
-                or f"API-{datetime.now(timezone.utc).strftime('%Y%m%d')}-{uuid4().hex[:8].upper()}"
-            )
-
-            # Only columns that exist on public.service_tickets
-            data: Dict[str, Any] = {
-                "ticket_number": ticket_number,
-                "category": category.value,
-                "title": title,
-                "description": payload_data.get("description"),
-                "priority": priority_value,
-                "machine_serial_number": payload_data.get("machine_serial_number"),
-                "user_id": str(user_id),
-                "status": TicketStatus.OPEN.value,
-                "type": category.value if category.value in {"technical", "general"} else "general",
-                "sla_response_due": sla.response_due.isoformat().replace("+00:00", "Z"),
-                "sla_resolution_due": sla.resolution_due.isoformat().replace("+00:00", "Z"),
-                "sla_breached": False,
-                "escalated": False,
-                "created_at": utcnow_iso(),
-                "updated_at": utcnow_iso(),
-            }
-
-            allowed_extras = {
-                "scheduled_for",
-                "maintenance_metadata",
-                "severity",
-                "related_product_id",
-                "related_quote_id",
-                "related_service_ticket_id",
-                "maintenance_type",
-            }
-            for k, v in extra.items():
-                if k in allowed_extras and v is not None:
-                    data[k] = v
-
-            # Strip None values to avoid PostgREST column errors
-            data = {k: v for k, v in data.items() if v is not None}
-
-            try:
-                row = self._repo.insert_ticket(data)
-            except Exception as e:
-                raise SupabaseError(
-                    message="Failed to create ticket",
-                    operation="insert_ticket",
-                    original_error=e
-                )
-
-            return self._to_response(row)
-        
-        except (TicketValidationError, SupabaseError):
-            # Re-raise our custom errors
-            raise
-        except Exception as e:
-            # Convert unexpected errors to SupabaseError
-            raise SupabaseError(
-                message="Unexpected error in ticket creation",
-                operation="create_ticket",
-                original_error=e
-            )
-
+    # Creation (canonical user-scoped RPC only)
     def create_ticket_canonical(
         self,
         category: TicketCategory,

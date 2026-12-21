@@ -75,13 +75,17 @@ def test_message_post_is_scoped(service_api, actor, status):
         assert len(db.store["ticket_messages"]) == 2
 
 
-def test_ticket_intake_binds_authenticated_owner(service_api):
-    client, base, _, authenticate, db, users = service_api
-    payload = {"category": "support", "payload": {"title": "Machine service request", "description": "Synthetic intake"}}
+def test_ticket_intake_requires_supabase_user_scope(service_api):
+    """AS-002B1: intake is gated by a user-scoped Supabase session.
+
+    The legacy app-signed-JWT intake contract is retired; owner binding is now
+    derived server-side by public.create_service_ticket from auth.uid(). The full
+    authenticated intake + Idempotency-Key contract is covered by
+    test_as002b1_create_ticket.py; this test only asserts the auth gate remains.
+    """
+    client, base, _, _, _, _ = service_api
+    payload = {"category": "support", "payload": {"title": "Machine service request"}}
     assert client.post(f"{base}/support", json=payload).status_code == 401
-    response = client.post(f"{base}/support", json=payload, headers=authenticate("owner"))
-    assert response.status_code == 201
-    assert db.store["service_tickets"][-1]["user_id"] == users["owner"]
 
 
 @pytest.mark.parametrize("classification", [{"is_internal": True}, {"message_type": "internal_note"}])
