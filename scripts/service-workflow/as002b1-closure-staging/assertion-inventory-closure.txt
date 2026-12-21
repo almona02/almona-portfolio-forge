@@ -1,0 +1,23 @@
+# AS-002B1 closure staging — connected closure assertion inventory (single shared
+# source). One assertion per line. Every line is mandatory and must be PASS.
+# Used by run-closure-assertions.mjs and produce-closure-packet.sh to reconcile the
+# exact executed assertion inventory.
+closure.auth.create 2 synthetic users
+closure.auth.signin 2 synthetic users
+closure.profiles.role provisioned (2)
+closure.profiles.role read-back (2)
+insert.anon denied (42501)
+insert.customer denied (42501)
+insert.staff denied (42501)
+insert.service_role denied (42501)
+rpc.customer create still works
+lifecycle.support open->assigned
+lifecycle.support assigned->in_progress
+lifecycle.support in_progress->resolved
+lifecycle.audit status_transition persisted
+feedback.owner resolved update 1 row
+cleanup.synthetic tickets verified
+cleanup.governance audit verified
+cleanup.admin audit verified
+cleanup.synthetic profiles verified
+cleanup.auth users verified

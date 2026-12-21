@@ -11,14 +11,7 @@ class TicketsRepository:
     def __init__(self, supabase: Client):
         self._db = supabase
 
-    # Creation
-    def insert_ticket(self, data: Dict[str, Any]) -> Dict[str, Any]:
-        resp = self._db.table("service_tickets").insert(data).execute()
-        rows = getattr(resp, "data", []) or []
-        if not rows:
-            raise RuntimeError("Failed to create ticket")
-        return rows[0]
-
+    # Creation (canonical RPC only)
     def create_ticket_via_rpc(self, rpc_args: Dict[str, Any]) -> Dict[str, Any]:
         """Create a ticket through the canonical create_service_ticket RPC.
 

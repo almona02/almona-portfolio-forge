@@ -13,7 +13,6 @@ from datetime import datetime, timezone
 from supabase import Client
 
 from models.api_v2_models import (
-    UnifiedTicketBase,
     TicketResponse,
     TicketCategory,
     TicketPriority,
@@ -152,65 +151,6 @@ class UnifiedTicketService:
             if value is not None:
                 query = query.eq(key, value)
         return query
-
-    # ------------------------------------------------------------------
-    # Creation
-    # ------------------------------------------------------------------
-    def create_ticket(
-        self,
-        category: TicketCategory,
-        payload: UnifiedTicketBase,
-        user_id: UUID,
-        **extra: Any,
-    ) -> TicketResponse:
-        """Create a new unified ticket.
-
-        Args:
-            category: TicketCategory enum identifying ticket type.
-            payload: Core ticket data (title, description, priority, machine
-                refs).
-            user_id: UUID of the creating user.
-            extra: Additional category specific fields (e.g. scheduled_for,
-                metadata).
-        """
-        if isinstance(payload.priority, TicketPriority):
-            priority_value = payload.priority.value
-        else:
-            priority_value = str(payload.priority)
-
-        data = {
-            "category": category.value,
-            "title": payload.title,
-            "description": payload.description,
-            "priority": priority_value,
-            "machine_id": payload.machine_id,
-            "machine_serial_number": payload.machine_serial_number,
-            "user_id": str(user_id),
-            "status": TicketStatus.open.value,
-            "created_at": utcnow_iso(),
-            "updated_at": utcnow_iso(),
-        }
-
-        # Merge allowed extra fields
-        allowed_extras = {
-            "scheduled_for",
-            "maintenance_metadata",
-            "severity",
-            "related_product_id",
-            "related_quote_id",
-            "related_service_ticket_id",
-            "maintenance_type",
-        }
-        for k, v in extra.items():
-            if k in allowed_extras and v is not None:
-                data[k] = v
-
-        response = (
-            self.supabase.table("service_tickets").insert(data).execute()
-        )
-        if not getattr(response, "data", None):
-            raise ValueError("Failed to create ticket")
-        return TicketResponse(**response.data[0])
 
     # ------------------------------------------------------------------
     # Retrieval
