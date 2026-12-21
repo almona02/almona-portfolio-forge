@@ -22,7 +22,7 @@ mk_evidence() {  # mk_evidence <managed-json-mode> <closure-json-mode>
   { echo "sha-256 verified"; echo "apply complete"; echo "recorded"; } > "$CLO/01_apply.log"
   printf "20261221010000 as002b1_enforce_canonical_intake\n20261221020000 as002b1_closure_privilege_remediation\n" > "$CLO/post_ledger.txt"
   echo "MANAGED_TESTS pass=53 fail=0 unverified=0 total=53" > "$QOUT/02_tests.log"
-  echo "CLOSURE_TESTS pass=18 fail=0 unverified=0 total=18" > "$CLO/02_tests.log"
+  echo "CLOSURE_TESTS pass=19 fail=0 unverified=0 total=19" > "$CLO/02_tests.log"
   printf 'ok\n' > "$QOUT/02_success.marker"
   printf 'ok\n' > "$CLO/02_success.marker"
 

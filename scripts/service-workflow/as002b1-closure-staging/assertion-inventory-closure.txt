@@ -18,5 +18,6 @@ lifecycle.audit status_transition persisted
 feedback.owner resolved update 1 row
 cleanup.synthetic tickets verified
 cleanup.governance audit verified
+cleanup.admin audit verified
 cleanup.synthetic profiles verified
 cleanup.auth users verified

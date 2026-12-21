@@ -161,29 +161,62 @@ try {
     if (auditLeft.error) throw new Error('audit verify failed: ' + auditLeft.error.message);
     rec('cleanup.governance audit verified', (auditLeft.data ?? []).length === 0, `rows=${(auditLeft.data ?? []).length}`);
 
-    // Profiles absence.
-    let profOk = true;
-    for (const uid of created.userIds) {
-      const { error } = await admin.from('profiles').delete().eq('id', uid);
-      if (error) { profOk = false; break; }
+    // admin_audit_log: governed transitions write actor-keyed audit rows whose
+    // actor_id FK (admin_audit_log_actor_id_fkey) would block Auth-user deletion.
+    // Identify synthetic rows with a single INTERSECTION predicate (actor_id AND
+    // entity_id AND entity_type='ticket'), delete only those IDs, verify absence.
+    // If either captured ID set is empty, issue NO delete (never a broad delete).
+    const actorIds = created.userIds;
+    let adminAuditOk = true;
+    let removedCount = 0;
+    if (actorIds.length > 0 && allTicketIds.length > 0) {
+      const aRes = await admin.from('admin_audit_log')
+        .select('id')
+        .in('actor_id', actorIds)
+        .in('entity_id', allTicketIds)
+        .eq('entity_type', 'ticket');
+      if (aRes.error) throw new Error('admin_audit_log capture failed: ' + aRes.error.message);
+      const adminAuditIds = (aRes.data ?? []).map((r) => r.id);
+      console.log('SYNTHETIC ADMIN AUDIT ROWS', JSON.stringify({ actorIds, ticketIds: allTicketIds, auditIds: adminAuditIds }));
+      if (adminAuditIds.length) {
+        const delAudit = await admin.from('admin_audit_log').delete().in('id', adminAuditIds);
+        if (delAudit.error) adminAuditOk = false;
+      }
+      const adminAuditLeft = await admin.from('admin_audit_log').select('id').in('id', adminAuditIds.length ? adminAuditIds : ['00000000-0000-0000-0000-000000000000']);
+      if (adminAuditLeft.error) adminAuditOk = false;
+      if ((adminAuditLeft.data ?? []).length > 0) adminAuditOk = false;
+      removedCount = adminAuditIds.length;
+    } else {
+      console.log('SYNTHETIC ADMIN AUDIT ROWS', JSON.stringify({ actorIds, ticketIds: allTicketIds, auditIds: [], skipped: true }));
     }
-    const profLeft = await admin.from('profiles').select('id').in('id', created.userIds.length ? created.userIds : ['00000000-0000-0000-0000-000000000000']);
-    if (profLeft.error) profOk = false;
-    if ((profLeft.data ?? []).length > 0) profOk = false;
-    rec('cleanup.synthetic profiles verified', profOk);
+    rec('cleanup.admin audit verified', adminAuditOk, `rows=${removedCount}`);
 
-    // Auth users absence: absence must be an expected not-found result, never an
-    // arbitrary lookup error (network/permission) or a still-present user.
+    // Profiles absence: continue across all identities and report every failure.
+    let profOk = true;
+    const profFailures = [];
+    for (const uid of actorIds) {
+      const { error } = await admin.from('profiles').delete().eq('id', uid);
+      if (error) { profOk = false; profFailures.push(uid); }
+    }
+    const profLeft = await admin.from('profiles').select('id').in('id', actorIds.length ? actorIds : ['00000000-0000-0000-0000-000000000000']);
+    if (profLeft.error) { profOk = false; profFailures.push('readback'); }
+    if ((profLeft.data ?? []).length > 0) { profOk = false; profFailures.push('left=' + (profLeft.data ?? []).length); }
+    rec('cleanup.synthetic profiles verified', profOk, profFailures.length ? profFailures.join(',') : '');
+
+    // Auth users absence: continue across all identities; absence must be an
+    // expected not-found result, never an arbitrary lookup error or a still-present
+    // user (including the FK-blocked 23503 from admin_audit_log).
     let userOk = true;
-    for (const uid of created.userIds) {
+    const userFailures = [];
+    for (const uid of actorIds) {
       const { error } = await admin.auth.admin.deleteUser(uid);
-      if (error) { userOk = false; break; }
+      if (error) { userOk = false; userFailures.push(`${uid}:delete:${error.code ?? error.message}`); continue; }
       const { data: got, error: getErr } = await admin.auth.admin.getUserById(uid);
       const absent = !getErr && (got?.user == null);                 // expected not-found
       const notFound = !!getErr && /not found|does not exist|not found in/i.test(getErr?.message ?? '');
-      if (!absent && !notFound) { userOk = false; break; }          // still present OR arbitrary error
+      if (!absent && !notFound) { userOk = false; userFailures.push(`${uid}:verify`); }
     }
-    rec('cleanup.auth users verified', userOk);
+    rec('cleanup.auth users verified', userOk, userFailures.length ? userFailures.join(';') : '');
   } catch (cleanupErr) {
     rec('cleanup.unexpected-error', false, cleanupErr?.message ?? String(cleanupErr));
   }

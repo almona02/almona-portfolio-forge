@@ -121,4 +121,55 @@ else
   echo "RERUN CLOSURE-CATALOG-VERIFY: FAIL"; cat "$LOGFILE"; exit 1
 fi
 
+echo "== admin_audit_log intersection + FK cleanup regression =="
+"${PSQL[@]}" -v ON_ERROR_STOP=1 <<'SQL' >/dev/null 2>&1
+CREATE TABLE IF NOT EXISTS public.admin_audit_log (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  actor_id uuid REFERENCES auth.users(id),
+  actor_name text,
+  action text NOT NULL,
+  entity_type text NOT NULL,
+  entity_id text,
+  details jsonb NOT NULL DEFAULT '{}',
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+INSERT INTO auth.users (id) VALUES
+  ('99999999-9999-9999-9999-999999999999'),
+  ('88888888-8888-8888-8888-888888888888')
+ON CONFLICT DO NOTHING;
+-- Matching synthetic actor + synthetic ticket (must be removed).
+INSERT INTO public.admin_audit_log (actor_id, action, entity_type, entity_id)
+VALUES ('99999999-9999-9999-9999-999999999999', 'ticket_status', 'ticket', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa');
+-- Different actor, same ticket (must survive).
+INSERT INTO public.admin_audit_log (actor_id, action, entity_type, entity_id)
+VALUES ('88888888-8888-8888-8888-888888888888', 'ticket_status', 'ticket', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa');
+-- Same actor, unrelated ticket (must survive).
+INSERT INTO public.admin_audit_log (actor_id, action, entity_type, entity_id)
+VALUES ('99999999-9999-9999-9999-999999999999', 'ticket_status', 'ticket', 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb');
+SQL
+
+# Intersection delete: actor_id AND entity_id AND entity_type='ticket'.
+"${PSQL[@]}" -v ON_ERROR_STOP=1 -Atc \
+  "DELETE FROM public.admin_audit_log WHERE actor_id IN ('99999999-9999-9999-9999-999999999999') AND entity_id IN ('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa') AND entity_type='ticket'" >/dev/null 2>&1
+
+survive="$("${PSQL[@]}" -Atc "SELECT count(*) FROM public.admin_audit_log")"
+if [ "$survive" = "2" ]; then echo "ok: intersection removed exactly the matching row (2 survivors)"; else echo "FAIL: expected 2 survivors, got $survive"; exit 1; fi
+diff_actor="$("${PSQL[@]}" -Atc "SELECT count(*) FROM public.admin_audit_log WHERE actor_id='88888888-8888-8888-8888-888888888888' AND entity_id='aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'")"
+unrel="$("${PSQL[@]}" -Atc "SELECT count(*) FROM public.admin_audit_log WHERE actor_id='99999999-9999-9999-9999-999999999999' AND entity_id='bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb'")"
+if [ "$diff_actor" = "1" ] && [ "$unrel" = "1" ]; then echo "ok: different-actor and unrelated-ticket rows survive"; else echo "FAIL: survivors wrong (diff_actor=$diff_actor unrel=$unrel)"; exit 1; fi
+
+# FK still blocks Auth-user deletion while any audit row references it.
+set +e
+"${PSQL[@]}" -Atc "DELETE FROM auth.users WHERE id='99999999-9999-9999-9999-999999999999'" >/dev/null 2>&1
+rc=$?
+set -e
+if [ "$rc" -eq 0 ]; then echo "FAIL: auth.user delete unexpectedly succeeded (FK not enforced)"; exit 1; fi
+echo "ok: auth.user delete blocked by surviving admin_audit_log FK (rc=$rc)"
+
+# Remove remaining synthetic audit rows, then Auth users.
+"${PSQL[@]}" -v ON_ERROR_STOP=1 -Atc "DELETE FROM public.admin_audit_log" >/dev/null 2>&1
+"${PSQL[@]}" -v ON_ERROR_STOP=1 -Atc "DELETE FROM auth.users WHERE id IN ('99999999-9999-9999-9999-999999999999','88888888-8888-8888-8888-888888888888')" >/dev/null 2>&1
+left="$("${PSQL[@]}" -Atc "SELECT count(*) FROM auth.users WHERE id IN ('99999999-9999-9999-9999-999999999999','88888888-8888-8888-8888-888888888888')")"
+if [ "$left" = "0" ]; then echo "ok: audit-then-auth-user deletion succeeds after intended removal"; else echo "FAIL: auth.users not deleted"; exit 1; fi
+
 echo "CLOSURE STAGING LOCAL TEST: PASS"
