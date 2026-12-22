@@ -55,11 +55,14 @@ jobs:
             'scripts/service-workflow/as002b2-production-qualification/test-prod-runner.mjs',
             'scripts/service-workflow/as002b2-production-qualification/ci_evidence.py',
             'scripts/service-workflow/as002b2-production-qualification/test-ci-evidence.py',
+            '.github/workflows/full-pipeline.yml',
+            'scripts/security/pillow_exception.py',
+            'scripts/security/test_pillow_exception.py',
           }
           actual = set(subprocess.check_output(['git', 'diff', '--name-only', staging, candidate], text=True).splitlines())
           if actual != expected:
-              raise SystemExit('Production delta mismatch: expected exactly 11 files, got ' + repr(sorted(actual)))
-          print('Delta contains exactly the eleven approved production qualification files')
+              raise SystemExit('Production delta mismatch: expected exactly 14 files, got ' + repr(sorted(actual)))
+          print('Delta contains exactly the fourteen approved production + security qualification files')
           PY
           curl -fsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github+json' \
             "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/runs/$STAGING_RUN" > "$RUNNER_TEMP/staging_run.json"
