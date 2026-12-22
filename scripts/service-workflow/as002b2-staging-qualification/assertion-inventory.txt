@@ -1,0 +1,68 @@
+# AS-002B2 managed acceptance assertion inventory (single shared source).
+# One assertion per line. Lines prefixed with '@' are optional: they may be
+# PASS or UNVERIFIED (a managed Auth capability may be unavailable). Every
+# other line is mandatory and must be PASS. Used by run-managed-tests.mjs and
+# produce-packet.sh to reconcile the exact executed assertion inventory.
+auth.create 5 synthetic users
+auth.signin 5 synthetic users
+profiles.role provisioned (5)
+profiles.role read-back (5 roles)
+rpc.admin creates center A
+rpc.admin creates center B
+rpc.non-admin create center denied (42501)
+rpc.admin provisions memberships (3)
+rpc.non-admin provision denied (42501)
+membership.grant history persisted
+rpc.list centers returns A+B (sales)
+rpc.admin creates party (member)
+rpc.sales creates party (member)
+rpc.support creates party (member)
+rpc.get party positive (own center)
+rpc.admin revokes membership
+membership.revoke history persisted
+rpc.revoked membership denied (42501)
+rpc.customer denied (42501)
+rpc.technician denied (42501)
+rpc.anon denied (42501)
+anon.settings fetch valid
+@rpc.anon-auth denied (42501)
+rpc.admin no-membership denied (42501)
+rpc.inactive center denied (42501)
+rpc.cross-center search denied (42501)
+rpc.cross-center retrieve denied (P0002)
+rpc.cross-center correct denied (P0002)
+table.anon direct read denied
+table.anon direct write denied
+table.authenticated direct read denied
+table.authenticated direct write denied
+table.service_role direct write denied
+table.denied write persists nothing
+table.effective privilege denied (inherited+PUBLIC)
+rpc.account-free persisted auth count unchanged
+rpc.party created_by = employee (no spoofing)
+rpc.party revision = 1
+rpc.party audit actor = employee (party_created)
+rpc.identical retry returns original
+rpc.changed payload rejects same key (23505)
+rpc.concurrent duplicate collapse to one
+rpc.concurrent persisted count = 1
+rpc.duplicate confirm unchanged set succeeds
+rpc.duplicate grown set stale confirm rejected (23505)
+rpc.duplicate shrunk set stale confirm rejected (23505)
+rpc.duplicate empty set stale confirm rejected (23505)
+rpc.committed retry returns original after match-set change
+rpc.correct governed (revision+1)
+rpc.correct stale revision rejected (PT409)
+rpc.correct stale conflict persists nothing
+rpc.correct clears optional fields
+rpc.correct audit actor = employee
+rpc.search arabic digits normalized
+rpc.search hard cap at 100
+cleanup.synthetic party audits verified
+cleanup.synthetic parties verified
+cleanup.synthetic membership events verified
+cleanup.synthetic memberships verified
+cleanup.synthetic centers verified
+cleanup.synthetic profiles verified
+cleanup.auth users verified
+cleanup.unrelated records preserved

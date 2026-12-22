@@ -1,0 +1,70 @@
+{
+  "title": "Service customers",
+  "subtitle": "Find or register a service customer at your center — no portal account required.",
+  "type": {
+    "individual": "Individual",
+    "company": "Company"
+  },
+  "consent": {
+    "unknown": "Not recorded",
+    "granted": "Contact allowed",
+    "declined": "Contact declined"
+  },
+  "search": {
+    "title": "Find an existing customer",
+    "placeholder": "Search by name or phone…",
+    "action": "Search",
+    "use": "Use this customer",
+    "empty": "No matching customers. Register a new customer below."
+  },
+  "selected": {
+    "title": "Selected customer",
+    "edit": "Edit",
+    "cancel": "Cancel"
+  },
+  "edit": {
+    "reason": "Correction via service desk",
+    "save": "Save changes",
+    "stale": "This customer was updated elsewhere. Reload and try again.",
+    "failed": "Correction failed."
+  },
+  "register": {
+    "title": "Register a new customer",
+    "action": "Register customer"
+  },
+  "form": {
+    "center": "Service center",
+    "name": "Customer name / company",
+    "namePlaceholder": "e.g. Ahmed Hassan or Hassan Fabrication",
+    "type": "Customer type",
+    "phone": "Mobile number",
+    "phonePlaceholder": "e.g. 010 1234 5678",
+    "email": "Email (optional)",
+    "emailPlaceholder": "name@example.com",
+    "governorate": "Governorate (optional)",
+    "governoratePlaceholder": "e.g. Cairo",
+    "consent": "Contact consent"
+  },
+  "duplicate": {
+    "title": "Possible duplicate customers found",
+    "explanation": "A customer with the same name or phone may already exist. Choose an existing customer, or confirm you are adding a separate customer.",
+    "reason": "Reason for a separate customer",
+    "confirmNew": "Confirm new customer",
+    "cancel": "Cancel",
+    "matchSetChanged": "The matching customers changed — review the list and confirm again."
+  },
+  "states": {
+    "loading": "Loading service centers…",
+    "centersUnavailable": "Service centers unavailable",
+    "staffOnly": "staff only",
+    "noCenters": "You have no assigned service center. Contact an administrator.",
+    "searchFailed": "Search failed. Check your connection.",
+    "notSaved": "Registration not saved — check your connection and retry.",
+    "outcomeUnknown": "The outcome is unknown — retry to confirm whether it was saved.",
+    "unresolvedTitle": "A previous registration is unresolved",
+    "unresolvedBody": "A previous registration has an unknown outcome. Retry the original submission to resolve it before starting a new registration.",
+    "unresolvedRetry": "Retry original",
+    "registerFailed": "Registration failed.",
+    "saved": "Saved"
+  }
+}

@@ -6,6 +6,7 @@ import {
   X, 
   ChevronDown, 
   User, 
+  Users,
   LogOut,
   Shield,
   Workflow,
@@ -40,6 +41,7 @@ interface NavItem {
 
 const Navbar: React.FC<NavbarProps> = ({ user: propUser, quoteItems: _quoteItems = [], onLogout }) => {
   const { t } = useTranslation('translation');
+  const { t: tServiceCustomers } = useTranslation('serviceCustomers') as unknown as { t: (key: string) => string };
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [activeDropdown, setActiveDropdown] = useState<string | null>(null);
   const [isScrolled, setIsScrolled] = useState(false);
@@ -495,6 +497,17 @@ const Navbar: React.FC<NavbarProps> = ({ user: propUser, quoteItems: _quoteItems
                             <span>Admin Panel</span>
                           </Link>
                         )}
+                        {['admin', 'sales_rep', 'support'].includes(user.role || '') && (
+                          <Link
+                            to="/support/customers"
+                            className="flex items-center gap-3 px-3 py-3 text-sm text-foreground hover:text-foreground hover:bg-gradient-to-r hover:from-amber-500/10 hover:to-red-500/10 rounded-xl transition-all duration-200"
+                            onClick={closeAllDropdowns}
+                            aria-label="Navigate to service customers"
+                          >
+                            <Users className="h-4 w-4" />
+                            <span>{tServiceCustomers('title')}</span>
+                          </Link>
+                        )}
                         <Link
                           to="/portal"
                           className="flex items-center gap-3 px-3 py-3 text-sm text-foreground hover:text-foreground hover:bg-gradient-to-r hover:from-amber-500/10 hover:to-red-500/10 rounded-xl transition-all duration-200"
@@ -667,6 +680,17 @@ const Navbar: React.FC<NavbarProps> = ({ user: propUser, quoteItems: _quoteItems
                         >
                           <Shield className="h-5 w-5" />
                           <span className="text-sm sm:text-base">Admin Panel</span>
+                        </Link>
+                      )}
+                      {['admin', 'sales_rep', 'support'].includes(user.role || '') && (
+                        <Link
+                          to="/support/customers"
+                          className="flex items-center gap-3 px-4 py-3 text-foreground hover:text-foreground hover:bg-foreground/5 rounded-xl transition-all duration-200"
+                          onClick={closeAllDropdowns}
+                          aria-label="Navigate to service customers"
+                        >
+                          <Users className="h-5 w-5" />
+                          <span className="text-sm sm:text-base">{tServiceCustomers('title')}</span>
                         </Link>
                       )}
                       <Link

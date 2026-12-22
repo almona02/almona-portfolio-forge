@@ -57,8 +57,14 @@ jobs:
   backend:
     name: Backend Tests & Security
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
       - name: Free Disk Space (Ubuntu)
         run: |
           echo "Freeing up disk space..."
@@ -90,9 +96,37 @@ jobs:
       - name: Bandit Scan
         working-directory: python_backend
         run: bandit -r . -q -lll
-      - name: Safety Vulnerability Check
+      - name: Safety Vulnerability Check (controlled exception)
         working-directory: python_backend
-        run: pip-audit -r requirements-ci.txt --ignore-vuln PYSEC-2026-1325
+        env:
+          SEC_PILLOW_02_APPROVAL: ${{ vars.SEC_PILLOW_02_APPROVAL }}
+          SEC_PILLOW_02_GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -uo pipefail
+          # Capture the raw audit report. The pre-existing PYSEC-2026-1325
+          # exception is preserved via --ignore-vuln. The unreleased Pillow
+          # finding (CVE-2026-137940 / GHSA-rr9w-vmjp-9cg9) is handled by the
+          # controlled, fail-closed exception script below, not by an
+          # unconditional ignore flag:
+          #   SEC-PILLOW-01 — PR #196 pull_request context only;
+          #   SEC-PILLOW-02 — release-specific, requires the independently
+          #     administered repository approval and GitHub PR/commit evidence.
+          #     The approved head and actual merge commit are distinct.
+          set +e
+          pip-audit -r requirements-ci.txt --ignore-vuln PYSEC-2026-1325 --format json -o pip-audit-report.json
+          AUDIT_RC=$?
+          set -e
+          python3 ../scripts/security/pillow_exception.py pip-audit-report.json "$AUDIT_RC" 2>&1 | tee security-exception-report.txt
+
+      - name: Upload security audit evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: security-audit-evidence
+          path: |
+            python_backend/pip-audit-report.json
+            python_backend/security-exception-report.txt
+          if-no-files-found: error
 
   docker-image:
     name: Build & Scan Docker Image
