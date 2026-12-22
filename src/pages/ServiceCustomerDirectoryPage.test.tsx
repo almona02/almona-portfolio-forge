@@ -145,7 +145,7 @@ describe('ServiceCustomerDirectoryPage (AS-002B2-R1)', () => {
   it('selects and edits an existing customer, surfacing stale-revision', async () => {
     searchServiceCustomerParties.mockResolvedValue([party])
     correctServiceCustomerParty.mockRejectedValue(
-      Object.assign(new Error('stale'), { code: '40001', details: 'stale_revision', detailCode: 'stale_revision', outcome: 'definite_rejection' }),
+      Object.assign(new Error('stale'), { code: 'PT409', details: 'stale_revision', detailCode: 'stale_revision', outcome: 'definite_rejection' }),
     )
     renderPage()
     await screen.findByTestId('scd-submit')

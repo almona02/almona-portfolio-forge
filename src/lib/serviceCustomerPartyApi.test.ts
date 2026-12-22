@@ -68,7 +68,7 @@ describe('serviceCustomerPartyApi (AS-002B2-R1)', () => {
   })
 
   it('maps stale-revision correction to 409 and forwards confirmation params', async () => {
-    rpc.mockResolvedValue({ data: null, error: { message: 'Stale revision', code: '40001', details: 'stale_revision', hint: '2' } })
+    rpc.mockResolvedValue({ data: null, error: { message: 'Stale revision', code: 'PT409', details: 'stale_revision', hint: '2' } })
     await expect(correctServiceCustomerParty({ partyId: 'p1', expectedRevision: 1, displayName: 'X' })).rejects.toMatchObject({
       status: 409, detailCode: 'stale_revision', outcome: 'definite_rejection',
     })

@@ -37,6 +37,7 @@ table.authenticated direct read denied
 table.authenticated direct write denied
 table.service_role direct write denied
 table.denied write persists nothing
+table.effective privilege denied (inherited+PUBLIC)
 rpc.account-free persisted auth count unchanged
 rpc.party created_by = employee (no spoofing)
 rpc.party revision = 1
@@ -51,7 +52,8 @@ rpc.duplicate shrunk set stale confirm rejected (23505)
 rpc.duplicate empty set stale confirm rejected (23505)
 rpc.committed retry returns original after match-set change
 rpc.correct governed (revision+1)
-rpc.correct stale revision rejected (40001)
+rpc.correct stale revision rejected (PT409)
+rpc.correct stale conflict persists nothing
 rpc.correct clears optional fields
 rpc.correct audit actor = employee
 rpc.search arabic digits normalized

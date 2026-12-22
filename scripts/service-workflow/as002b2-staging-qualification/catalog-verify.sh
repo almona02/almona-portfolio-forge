@@ -68,6 +68,19 @@ VERIFY_PRIVILEGES=(
   "no column privileges on five tables|SELECT NOT EXISTS (SELECT 1 FROM information_schema.column_privileges WHERE table_schema='public' AND table_name IN ('service_centers','service_center_memberships','service_center_membership_events','service_customer_parties','service_customer_party_audit') AND grantee IN ('anon','authenticated','service_role'))"
 )
 
+# Effective privileges (inherited + PUBLIC aware): no role may hold table- or
+# column-level privileges on any private table.
+VERIFY_EFFECTIVE=(
+  "no effective table privilege (inherited+PUBLIC)|SELECT NOT EXISTS (SELECT 1 FROM unnest(ARRAY['anon','authenticated','service_role']) r(role) CROSS JOIN unnest(ARRAY['service_centers','service_center_memberships','service_center_membership_events','service_customer_parties','service_customer_party_audit']) t(tbl) CROSS JOIN unnest(ARRAY['SELECT','INSERT','UPDATE','DELETE']) p(priv) WHERE has_table_privilege(r.role, 'public.' || t.tbl, p.priv))"
+  "no effective column privilege (inherited+PUBLIC)|SELECT NOT EXISTS (SELECT 1 FROM unnest(ARRAY['anon','authenticated','service_role']) r(role) CROSS JOIN information_schema.columns c CROSS JOIN unnest(ARRAY['SELECT','INSERT','UPDATE','REFERENCES']) p(priv) WHERE c.table_schema = 'public' AND c.table_name IN ('service_centers','service_center_memberships','service_center_membership_events','service_customer_parties','service_customer_party_audit') AND has_column_privilege(r.role, 'public.' || c.table_name, c.column_name, p.priv))"
+)
+
+# Forward remediation 20261222010000: the stale-revision conflict must raise
+# PT409 (not 40001) while preserving DETAIL = 'stale_revision'.
+VERIFY_REMEDIATION=(
+  "stale revision raises PT409 (no 40001)|SELECT EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='public' AND p.proname='correct_service_customer_party' AND position('PT409' in p.prosrc) > 0 AND position('40001' in p.prosrc) = 0 AND position('stale_revision' in p.prosrc) > 0)"
+)
+
 run_group() {  # run_group <label> <array-name> <logfile>
   local label="$1" arr="$2" logfile="${3:-/dev/null}"
   local -n entries="$arr"
@@ -93,7 +106,9 @@ verify_rpc_auth() { run_group rpc-auth VERIFY_RPC_AUTH "$1"; }
 verify_tables() { run_group tables VERIFY_TABLES "$1"; }
 verify_idempotency() { run_group idempotency VERIFY_IDEMPOTENCY "$1"; }
 verify_privileges() { run_group privileges VERIFY_PRIVILEGES "$1"; }
+verify_effective() { run_group effective VERIFY_EFFECTIVE "$1"; }
+verify_remediation() { run_group remediation VERIFY_REMEDIATION "$1"; }
 verify_catalog() {
   local logfile="${1:-/dev/null}"
-  verify_rpcs "$logfile" && verify_rpc_auth "$logfile" && verify_tables "$logfile" && verify_idempotency "$logfile" && verify_privileges "$logfile"
+  verify_rpcs "$logfile" && verify_rpc_auth "$logfile" && verify_tables "$logfile" && verify_idempotency "$logfile" && verify_privileges "$logfile" && verify_effective "$logfile"
 }

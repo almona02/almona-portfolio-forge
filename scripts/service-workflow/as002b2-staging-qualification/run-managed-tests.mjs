@@ -16,6 +16,7 @@ import { writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { classifyAnonymousAuth, mapAnonymousSignIn } from './anon-auth.mjs';
 import { validateTargets } from './target-validate.mjs';
+import { classifyDirectRead, classifyStaleRevision } from './direct-read.mjs';
 
 const url = process.env.SUPABASE_URL;
 const serviceKey = process.env.SERVICE_ROLE_KEY;
@@ -70,6 +71,45 @@ function psqlCount(sql) {
   return n;
 }
 
+// Bounded GET against the PostgREST REST endpoint (for direct-read denial probes).
+// Returns { status, body } where a timeout / transport failure yields status 0.
+async function boundedGet(path, headers) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 10000);
+  try {
+    const resp = await fetch(`${url}${path}`, { headers, signal: controller.signal });
+    const body = await resp.json().catch(() => null);
+    return { status: resp.status, body };
+  } catch {
+    return { status: 0, body: null };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+// A denial requires a bounded HTTP denial status AND the exact SQLSTATE 42501
+// (production predicate imported from direct-read.mjs).
+
+// Bounded POST against the PostgREST RPC endpoint (for the stale-revision HTTP
+// status + body). A timeout / transport failure yields status 0.
+async function boundedPost(path, body, token) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 10000);
+  try {
+    const resp = await fetch(`${url}${path}`, {
+      method: 'POST',
+      headers: { apikey: anonKey, Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      signal: controller.signal,
+    });
+    const b = await resp.json().catch(() => null);
+    return { status: resp.status, body: b };
+  } catch {
+    return { status: 0, body: null };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 const code = (error) => error?.code ?? '';
 const isCode = (error, c) => !!error && code(error) === c;
 const rpc = (client, fn, args) => client.rpc(fn, args);
@@ -90,10 +130,11 @@ const regArgs = (centerId, name, phone, key, overrides = {}) => ({
 const hintIds = (error) => (error?.hint ?? '').split(',').map((s) => s.trim()).filter(Boolean).sort();
 
 let fatalError = null;
+let base = null;
 
 try {
-  // --- Baseline persisted state (for unrelated-record preservation) ---
-  const base = {
+  // --- Baseline persisted state (must succeed; missing baseline -> NO-GO) ---
+  base = {
     parties: psqlCount('SELECT count(*) FROM public.service_customer_parties'),
     centers: psqlCount('SELECT count(*) FROM public.service_centers'),
     memberships: psqlCount('SELECT count(*) FROM public.service_center_memberships'),
@@ -262,13 +303,18 @@ try {
   const crossCorrect = await rpc(cAdmin, 'correct_service_customer_party', { p_party_id: partyInB.data?.id, p_expected_revision: 1, p_display_name: 'Hack', p_confirmed_match_ids: null, p_duplicate_reason: null });
   rec('rpc.cross-center correct denied (P0002)', isCode(crossCorrect.error, 'P0002'), `code=${code(crossCorrect.error)}`);
 
-  // --- Direct table access denied (five private tables; expected SQLSTATE 42501) ---
-  const directRead = await anon.from('service_customer_parties').select('id', { count: 'exact', head: true });
-  rec('table.anon direct read denied', directRead.error?.code === '42501', directRead.error?.code ?? 'no-error');
+  // --- Direct table access denied (five private tables) ---
+  // Bounded GET on a known synthetic party (no HEAD, no empty-result false-pass,
+  // no arbitrary transport failure): require SQLSTATE 42501 + HTTP denial status.
+  const readPath = `/rest/v1/service_customer_parties?id=eq.${partyAdmin.data.id}&select=id`;
+  const anonRead = await boundedGet(readPath, { apikey: anonKey });
+  rec('table.anon direct read denied', classifyDirectRead(anonRead), `status=${anonRead.status} code=${anonRead.body?.code ?? 'none'}`);
+  const authRead = await boundedGet(readPath, { apikey: anonKey, Authorization: `Bearer ${sAdmin.token}` });
+  rec('table.authenticated direct read denied', classifyDirectRead(authRead), `status=${authRead.status} code=${authRead.body?.code ?? 'none'}`);
+
+  // Direct-write denials (SQLSTATE 42501) + persisted-state absence.
   const directWrite = await anon.from('service_customer_parties').insert({ service_center_id: centerA.id, customer_type: 'individual', display_name: 'Direct', created_by_employee_id: uAdmin.id });
   rec('table.anon direct write denied', directWrite.error?.code === '42501', directWrite.error?.code ?? 'no-error');
-  const authRead = await cAdmin.from('service_customer_parties').select('id', { count: 'exact', head: true });
-  rec('table.authenticated direct read denied', authRead.error?.code === '42501', authRead.error?.code ?? 'no-error');
   const authWrite = await cAdmin.from('service_customer_parties').insert({ service_center_id: centerA.id, customer_type: 'individual', display_name: 'DirectAuth', created_by_employee_id: uAdmin.id });
   rec('table.authenticated direct write denied', authWrite.error?.code === '42501', authWrite.error?.code ?? 'no-error');
   const srWrite = await admin.from('service_customer_parties').insert({ service_center_id: centerA.id, customer_type: 'individual', display_name: 'DirectSR', created_by_employee_id: uAdmin.id });
@@ -276,6 +322,25 @@ try {
   // Persisted-state absence: no denied write may have materialized a row.
   const deniedPersisted = psqlCount(`SELECT count(*) FROM public.service_customer_parties WHERE service_center_id='${centerA.id}' AND display_name IN ('Direct','DirectAuth','DirectSR')`);
   rec('table.denied write persists nothing', deniedPersisted === 0, `rows=${deniedPersisted}`);
+
+  // Effective table + column privilege verification (inherited + PUBLIC).
+  const effPriv = psql(`SELECT (
+    NOT EXISTS (
+      SELECT 1 FROM unnest(ARRAY['anon','authenticated','service_role']) r(role)
+      CROSS JOIN unnest(ARRAY['service_centers','service_center_memberships','service_center_membership_events','service_customer_parties','service_customer_party_audit']) t(tbl)
+      CROSS JOIN unnest(ARRAY['SELECT','INSERT','UPDATE','DELETE']) p(priv)
+      WHERE has_table_privilege(r.role, 'public.' || t.tbl, p.priv)
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM unnest(ARRAY['anon','authenticated','service_role']) r(role)
+      CROSS JOIN information_schema.columns c
+      CROSS JOIN unnest(ARRAY['SELECT','INSERT','UPDATE','REFERENCES']) p(priv)
+      WHERE c.table_schema = 'public'
+        AND c.table_name IN ('service_centers','service_center_memberships','service_center_membership_events','service_customer_parties','service_customer_party_audit')
+        AND has_column_privilege(r.role, 'public.' || c.table_name, c.column_name, p.priv)
+    )
+  )`);
+  rec('table.effective privilege denied (inherited+PUBLIC)', effPriv === 't', `got=${effPriv}`);
 
   // --- Account-free: no Auth user created (total persisted count, incl. any
   // unexpected account outside the synthetic email prefix) ---
@@ -331,8 +396,23 @@ try {
   // --- Governed correction ---
   const corr = await rpc(cAdmin, 'correct_service_customer_party', { p_party_id: partyAdmin.data.id, p_expected_revision: 1, p_display_name: 'Admin Party Fixed', p_confirmed_match_ids: null, p_duplicate_reason: null });
   rec('rpc.correct governed (revision+1)', !corr.error && corr.data?.revision === 2 && corr.data?.display_name === 'Admin Party Fixed', `${corr.data?.revision} ${corr.data?.display_name}`);
-  const staleCorr = await rpc(cAdmin, 'correct_service_customer_party', { p_party_id: partyAdmin.data.id, p_expected_revision: 1, p_display_name: 'Stale', p_confirmed_match_ids: null, p_duplicate_reason: null });
-  rec('rpc.correct stale revision rejected (40001)', isCode(staleCorr.error, '40001'), `code=${code(staleCorr.error)}`);
+  const partyRowBefore = psql(`SELECT to_jsonb(p) FROM public.service_customer_parties p WHERE id='${partyAdmin.data.id}'`);
+  const auditTotalBefore = psqlCount(`SELECT count(*) FROM public.service_customer_party_audit WHERE party_id='${partyAdmin.data.id}'`);
+  const staleRpc = await boundedPost(
+    '/rest/v1/rpc/correct_service_customer_party',
+    { p_party_id: partyAdmin.data.id, p_expected_revision: 1, p_display_name: 'Stale' },
+    sAdmin.token,
+  );
+  rec(
+    'rpc.correct stale revision rejected (PT409)',
+    classifyStaleRevision(staleRpc, corr.data.revision),
+    `status=${staleRpc.status} code=${staleRpc.body?.code} detail=${staleRpc.body?.details} hint=${staleRpc.body?.hint}`,
+  );
+  // The PT409 conflict is a definite rejection: the entire party row is unchanged
+  // and no additional audit event is written.
+  const partyRowAfter = psql(`SELECT to_jsonb(p) FROM public.service_customer_parties p WHERE id='${partyAdmin.data.id}'`);
+  const auditTotalAfter = psqlCount(`SELECT count(*) FROM public.service_customer_party_audit WHERE party_id='${partyAdmin.data.id}'`);
+  rec('rpc.correct stale conflict persists nothing', partyRowBefore === partyRowAfter && auditTotalAfter === auditTotalBefore, `row-changed=${partyRowBefore !== partyRowAfter} audit=${auditTotalBefore}->${auditTotalAfter}`);
   const clearCorr = await rpc(cAdmin, 'correct_service_customer_party', { p_party_id: partyAdmin.data.id, p_expected_revision: 2, p_phone: '', p_email: '', p_governorate: '', p_confirmed_match_ids: null, p_duplicate_reason: null });
   rec('rpc.correct clears optional fields', !clearCorr.error && clearCorr.data?.phone === null && clearCorr.data?.email === null && clearCorr.data?.governorate === null, `phone=${clearCorr.data?.phone} email=${clearCorr.data?.email}`);
   const corrAudit = psqlCount(`SELECT count(*) FROM public.service_customer_party_audit WHERE party_id='${partyAdmin.data.id}' AND actor_id='${uAdmin.id}' AND action='party_corrected'`);
@@ -389,14 +469,18 @@ try {
     rec('cleanup.auth users verified', usersClean && usersLeft === 0, `left=${usersLeft}`);
 
     // Unrelated records preserved (counts restored to baseline).
-    const after = {
-      parties: psqlCount('SELECT count(*) FROM public.service_customer_parties'),
-      centers: psqlCount('SELECT count(*) FROM public.service_centers'),
-      memberships: psqlCount('SELECT count(*) FROM public.service_center_memberships'),
-      events: psqlCount('SELECT count(*) FROM public.service_center_membership_events'),
-      audits: psqlCount('SELECT count(*) FROM public.service_customer_party_audit'),
-    };
-    rec('cleanup.unrelated records preserved', JSON.stringify(base) === JSON.stringify(after), `base=${JSON.stringify(base)} after=${JSON.stringify(after)}`);
+    if (!base) {
+      rec('cleanup.unrelated records preserved', false, 'baseline missing');
+    } else {
+      const after = {
+        parties: psqlCount('SELECT count(*) FROM public.service_customer_parties'),
+        centers: psqlCount('SELECT count(*) FROM public.service_centers'),
+        memberships: psqlCount('SELECT count(*) FROM public.service_center_memberships'),
+        events: psqlCount('SELECT count(*) FROM public.service_center_membership_events'),
+        audits: psqlCount('SELECT count(*) FROM public.service_customer_party_audit'),
+      };
+      rec('cleanup.unrelated records preserved', JSON.stringify(base) === JSON.stringify(after), `base=${JSON.stringify(base)} after=${JSON.stringify(after)}`);
+    }
   } catch (cleanupErr) {
     rec('cleanup.unexpected-error', false, cleanupErr?.message ?? String(cleanupErr));
   }
