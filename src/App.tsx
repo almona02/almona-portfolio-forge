@@ -156,6 +156,7 @@ const BatchCutListDemo = lazyRetry(() => import("./pages/BatchCutListDemo.tsx"),
 const TicketDetailPage = lazy(() => import("./pages/TicketDetailPage.tsx"));
 const SupportDeskPage = lazy(() => import("./pages/SupportDeskPage.tsx"));
 const SupportRoutineReviewPage = lazy(() => import("./pages/SupportRoutineReviewPage.tsx"));
+const ServiceCustomerDirectoryPage = lazy(() => import("./pages/ServiceCustomerDirectoryPage.tsx"));
 
 // Role dashboards
 const TechnicianDashboard = lazy(() => import("./pages/technician/TechnicianDashboard.tsx"));
@@ -439,6 +440,7 @@ const App = memo(() => {
                                   <Route path="/support/tickets/:ticketId" element={<Suspense fallback={getLoadingComponent('/support')}><TicketDetailPage /></Suspense>} />
                                   <Route path="/support/desk" element={<Suspense fallback={getLoadingComponent('/support')}><ProtectedRoute requireRoles={['admin', 'support']}><SupportDeskPage /></ProtectedRoute></Suspense>} />
                                   <Route path="/support/routines" element={<Suspense fallback={getLoadingComponent('/support')}><ProtectedRoute requireRoles={['admin', 'support']}><SupportRoutineReviewPage /></ProtectedRoute></Suspense>} />
+                                  <Route path="/support/customers" element={<Suspense fallback={getLoadingComponent('/support')}><ProtectedRoute requireRoles={['admin', 'sales_rep', 'support']}><ServiceCustomerDirectoryPage /></ProtectedRoute></Suspense>} />
 
                                   {/* Workflows */}
                                   <Route path="/workflows/upvc-fabrication" element={<Suspense fallback={getLoadingComponent('/workflows')}><WorkflowDetail /></Suspense>} />

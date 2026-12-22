@@ -1,5 +1,6 @@
 import React from 'react'
 import { Navigate } from 'react-router-dom'
+import { useTranslation } from 'react-i18next'
 import { AdminTicketDashboard } from '@/components/support/AdminTicketDashboard'
 import { StaffDailyOpsStrip } from '@/components/support/StaffDailyOpsStrip'
 import { useAuth } from '@/context/AuthContext'
@@ -10,6 +11,7 @@ import { useAuth } from '@/context/AuthContext'
  */
 const SupportDeskPage: React.FC = () => {
   const { user, loading, isProfileResolved } = useAuth()
+  const { t } = useTranslation('serviceCustomers') as unknown as { t: (key: string) => string }
 
   if (loading || (user && !isProfileResolved)) {
     return (
@@ -32,12 +34,20 @@ const SupportDeskPage: React.FC = () => {
             Staff ticket queue — create and assign service jobs from each ticket.
           </p>
         </div>
-        <a
-          href="/support/routines"
-          className="text-sm font-medium text-primary underline-offset-4 hover:underline"
-        >
-          Service routine reviews
-        </a>
+        <div className="flex flex-wrap items-center gap-3">
+          <a
+            href="/support/customers"
+            className="text-sm font-medium text-primary underline-offset-4 hover:underline"
+          >
+            {t('title')}
+          </a>
+          <a
+            href="/support/routines"
+            className="text-sm font-medium text-primary underline-offset-4 hover:underline"
+          >
+            Service routine reviews
+          </a>
+        </div>
       </div>
       <StaffDailyOpsStrip />
       <AdminTicketDashboard

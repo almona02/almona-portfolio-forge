@@ -33,6 +33,7 @@ import {
 } from 'lucide-react'
 import React, { useEffect, useRef, useState } from 'react'
 import { Link, Navigate, useSearchParams } from 'react-router-dom'
+import { useTranslation } from 'react-i18next'
 // Dashboard components
 import { YDTPerformanceDashboard } from '@/components/admin/YDTPerformanceDashboard'
 import { GovernanceHealthMini } from '@/components/governance/GovernanceHealthMini'
@@ -75,6 +76,7 @@ type Notification = { id: string; title: string; message: string; created_at: st
 const AdminDashboard: React.FC = () => {
   const { user, signOut } = useAuth()
   const { toast } = useToast()
+  const { t } = useTranslation('serviceCustomers') as unknown as { t: (key: string) => string }
   const [sidebarOpen, setSidebarOpen] = useState(false)
   const [searchParams, setSearchParams] = useSearchParams()
   const requestedTab = searchParams.get('tab')
@@ -306,6 +308,11 @@ const AdminDashboard: React.FC = () => {
       case 'support':
         return (
           <div className="space-y-4">
+            <div className="flex justify-end">
+              <a href="/support/customers" className="text-sm font-medium text-primary underline-offset-4 hover:underline">
+                {t('title')}
+              </a>
+            </div>
             <StaffDailyOpsStrip />
             <AdminTicketDashboard currentUserId={user?.id || ''} userRole="admin" />
           </div>
