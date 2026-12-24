@@ -295,7 +295,7 @@ elif kind == "python3":
         if command == "curl":
             assert params == ["--disable", "--fail", "--silent", "--show-error",
                               "--max-time", "20", "--header", "@-",
-                              "https://api.github.com/repos/almona02/almona-portfolio-forge/pulls/196"]
+                              fixture["api"]]
             token = fixture["token"]
             assert isinstance(token, str) and token
             assert kwargs["input"] == "Authorization: Bearer " + token + chr(10) + "Accept: application/vnd.github+json" + chr(10)
@@ -338,7 +338,8 @@ else:
 
 def workflow_check(name, expected, approval=APPROVAL, event=EVENT, pr=PR, git=GIT,
                    rep=None, event_name="push", token="offline_fixture_token",
-                   expected_calls=None, **extras):
+                   expected_calls=None, approval03=None, scope03=None,
+                   ref="refs/heads/main", extra_env=None, expect_label=None, **extras):
     global pass_count, fail_count
     with tempfile.TemporaryDirectory(prefix="pillow_workflow_") as td:
         work=pathlib.Path(td)
@@ -354,18 +355,23 @@ def workflow_check(name, expected, approval=APPROVAL, event=EVENT, pr=PR, git=GI
             stub.write_text("#!/usr/bin/env bash\n"+body+"\n",encoding="utf-8",newline="\n")
             stub.chmod(0o755)
         ep=work/"event.json"; ep.write_text(json.dumps(event),encoding="utf-8")
-        env={k:v for k,v in os.environ.items() if not k.startswith(("GITHUB_","SEC_PILLOW_02_"))}
+        env={k:v for k,v in os.environ.items() if not k.startswith(("GITHUB_","SEC_PILLOW_02_","SEC_PILLOW_03_"))}
         env.update({"PATH":str(mock_dir)+os.pathsep+env.get("PATH",""),
                     "GITHUB_EVENT_NAME":event_name, "GITHUB_REPOSITORY":REPO,
-                    "GITHUB_REF":"refs/heads/main", "GITHUB_SHA":MERGE,
+                    "GITHUB_REF":ref, "GITHUB_SHA":MERGE,
                     "GITHUB_EVENT_PATH":str(ep),
                     "FIXTURE_TRACE":str(work/"calls.txt"),
                     "FIXTURE":json.dumps({"report":rep if rep is not None else report(PILLOW_VULN),
                         "pr":pr,"git":git,"merge":MERGE,
-                        "candidate":approval.get("candidate_sha",HEAD) if isinstance(approval,dict) else HEAD,
+                        "candidate":(approval03 if isinstance(approval03,dict) else approval).get("candidate_sha",HEAD) if isinstance(approval03,dict) or isinstance(approval,dict) else HEAD,
+                        "api":pe.PR03_API if event.get("number")==197 or event.get("before")==pe.PR03_BASE_SHA else pe.PR_API,
                         "token":token,**extras})})
         if approval is not None:
             env["SEC_PILLOW_02_APPROVAL"]=approval if isinstance(approval,str) else json.dumps(approval)
+        if scope03 is not None and approval03 is not None:
+            env[pe.PR03_CI_APPROVAL if scope03=="ci" else pe.PR03_RELEASE_APPROVAL]=approval03 if isinstance(approval03,str) else json.dumps(approval03)
+        if extra_env:
+            env.update(extra_env)
         if token is not None:
             env["SEC_PILLOW_02_GITHUB_TOKEN"]=token
         r=subprocess.run([bash,"-e","-c",step["run"]], cwd=work/step["working-directory"],
@@ -376,7 +382,7 @@ def workflow_check(name, expected, approval=APPROVAL, event=EVENT, pr=PR, git=GI
         calls=trace.read_text(encoding="utf-8").splitlines() if trace.exists() else []
         calls_ok = expected_calls is None or calls == expected_calls
         no_token_leak = not token or not any(token in x for x in (decision,r.stdout,r.stderr))
-        if r.returncode==expected and decision and calls_ok and no_token_leak and (
+        if r.returncode==expected and decision and calls_ok and no_token_leak and (expect_label is None or expect_label in decision) and (
             ("PASS" in decision and expected==0) or ("FAIL" in decision and expected!=0)
         ):
             pass_count+=1
@@ -419,6 +425,129 @@ workflow_check("manual dispatch",1,event_name="workflow_dispatch",expected_calls
 workflow_check("additional audit finding",1,rep=report(PILLOW_VULN,{"name":"requests","version":"1.0","vulns":[{"id":"CVE-9999-99999"}]}))
 workflow_check("clean audit no approval",0,approval=None,rep=report(PILLOW),audit_rc=0,expected_calls=[])
 workflow_check("audit error",1,audit_rc=2,expected_calls=[])
+
+# --- SEC-PILLOW-03: separate CI and release decisions, exact PR #197 ---
+BASE03 = pe.PR03_BASE_SHA
+PR03_HEAD = {"sha":HEAD,"ref":pe.PR03_HEAD_REF,"repo":{"full_name":REPO}}
+PR03_BASE = {"sha":BASE03,"ref":"main","repo":{"full_name":REPO}}
+PR03_CI = {"number":197,"state":"open","merged":False,"draft":True,"head":PR03_HEAD,"base":PR03_BASE}
+PR03_REL = dict(PR03_CI,state="closed",merged=True,draft=False,merge_commit_sha=MERGE)
+GIT03 = dict(GIT,parents=[BASE03,HEAD])
+CTX03_CI = dict(AUTH_CTX,event_name="pull_request",pr_number="197",ref="refs/pull/197/merge",
+                sha=MERGE,event_repo=REPO,event_pr_number=197,event_pr_inner_number=197,
+                event_pr_state="open",event_pr_merged=False,head_ref=pe.PR03_HEAD_REF,
+                pr_head_sha=HEAD,pr_base_sha=BASE03,verified_pr=PR03_CI,verified_git=GIT03)
+CTX03_REL = dict(CTX,before=BASE03,verified_pr=PR03_REL,verified_git=GIT03)
+EVENT03_CI = {"number":197,"pull_request":PR03_CI,"repository":{"full_name":REPO}}
+EVENT03_REL = dict(EVENT,before=BASE03)
+APP03_CI = dict(APPROVAL,scope="ci",repository=REPO,pr_number=197,base_sha=BASE03)
+APP03_REL = dict(APP03_CI,scope="release")
+assert step["env"][pe.PR03_CI_APPROVAL] == "${{ vars.SEC_PILLOW_03_CI_APPROVAL }}"
+assert step["env"][pe.PR03_RELEASE_APPROVAL] == "${{ vars.SEC_PILLOW_03_RELEASE_APPROVAL }}"
+
+def check03(name, expected, approval=APP03_CI, ctx=CTX03_CI, now=NOW_OK, rep=None, rc=1, label=None):
+    global pass_count, fail_count
+    ok, msg = pe.evaluate(rep if rep is not None else report(PILLOW_VULN),rc,ctx,now,APPROVAL,approval)
+    if ok == expected and (label is None or label in msg):
+        pass_count += 1
+        print(f"PASS SEC03 {name} (ok={ok})")
+    else:
+        fail_count += 1
+        print(f"FAIL SEC03 {name} (got {ok}, expected {expected}): {msg}")
+
+check03("exact CI",True,label="SEC-PILLOW-03/ci")
+check03("exact release",True,APP03_REL,CTX03_REL,label="SEC-PILLOW-03/release")
+check03("CI approval cannot release",False,APP03_CI,CTX03_REL)
+check03("release approval cannot authorize CI",False,APP03_REL)
+check03("missing approval, legacy approval cannot substitute",False,None)
+check03("missing release approval",False,None,CTX03_REL)
+check03("clean audit needs no exception",True,None,rep=report(PILLOW),rc=0)
+for key in APP03_CI:
+    check03("missing approval field "+key,False,{k:v for k,v in APP03_CI.items() if k!=key})
+for key,value in [
+    ("scope","all"),("repository","other/repo"),("pr_number",196),("pr_number","197"),
+    ("base_sha",BASE),("package","other"),("version","13.1.0"),
+    ("ids",["CVE-2026-137940"]),("ids",APP03_CI["ids"]+["CVE-9999-99999"]),
+    ("ids",["CVE-2026-137940"]*2),("ids",[None,{}]),("expiry","2099-01-01T00:00:00Z"),
+    ("candidate_sha","d"*40),("candidate_sha",MERGE),("candidate_sha",BASE03),
+    ("candidate_sha","invalid")
+]:
+    check03("wrong approval "+key+" "+repr(value),False,dict(APP03_CI,**{key:value}))
+check03("unknown approval key",False,dict(APP03_CI,extra=True))
+check03("exact expiry",False,now=pe.EXPIRY)
+check03("expired release",False,APP03_REL,CTX03_REL,now=NOW_EXPIRED)
+check03("before expiry",True,now=pe.EXPIRY-datetime.timedelta(seconds=1))
+for key,value in [
+    ("event_name","workflow_dispatch"),("pr_number","198"),("repository","other/repo"),
+    ("event_repo","other/repo"),("ref","refs/heads/main"),("event_pr_number",196),
+    ("event_pr_inner_number","197"),("event_pr_state","closed"),("event_pr_merged",True),
+    ("head_repo","fork/repo"),("base_repo","other/repo"),("head_ref","another"),
+    ("base_ref","develop"),("pr_head_sha","d"*40),("pr_base_sha","d"*40),
+    ("verified_pr",None),("verified_git",None)
+]:
+    check03("wrong CI context "+key,False,ctx=dict(CTX03_CI,**{key:value}))
+for key,value in [
+    ("number",198),("state","closed"),("merged",True),
+    ("head",dict(PR03_HEAD,sha="d"*40)),("head",dict(PR03_HEAD,repo={"full_name":"fork/repo"})),
+    ("base",dict(PR03_BASE,sha="d"*40)),("base",dict(PR03_BASE,ref="develop")),
+]:
+    check03("wrong API "+key,False,ctx=dict(CTX03_CI,verified_pr=dict(PR03_CI,**{key:value})))
+for key,value in [
+    ("head","d"*40),("parents",[BASE03,"d"*40]),("parents",[HEAD,BASE03]),
+    ("parents",[BASE03,HEAD,"d"*40]),("parents",[HEAD]),
+    ("merge_tree","d"*40),("candidate_tree","d"*40),
+]:
+    check03("wrong Git "+key,False,ctx=dict(CTX03_CI,verified_git=dict(GIT03,**{key:value})))
+for key,value in [
+    ("before","d"*40),("after","d"*40),("event_head_id","d"*40),
+    ("event_ref","refs/heads/other"),("ref","refs/heads/other"),("forced",True),
+    ("created",True),("deleted",True)
+]:
+    check03("wrong release event "+key,False,APP03_REL,dict(CTX03_REL,**{key:value}))
+for key,value in [("merged",False),("state","open"),("draft",True),("merge_commit_sha","d"*40)]:
+    check03("wrong release API "+key,False,APP03_REL,dict(CTX03_REL,verified_pr=dict(PR03_REL,**{key:value})))
+check03("additional finding",False,rep=report(PILLOW_VULN,{"name":"other","version":"1","vulns":[{"id":"CVE-9999-99999"}]}))
+check03("duplicate finding",False,rep=report(PILLOW_VULN,PILLOW_VULN))
+check03("duplicate Pillow inventory",False,rep=report(PILLOW_VULN,PILLOW))
+check03("contradictory Pillow versions",False,rep=report(PILLOW_VULN,dict(PILLOW,version="13.1.0")))
+for aliases in ([],["GHSA-rr9w-vmjp-9cg9","CVE-9999-99999"],"GHSA-rr9w-vmjp-9cg9",None):
+    check03("invalid advisory alias "+repr(aliases),False,rep=report(dict(PILLOW_VULN,vulns=[{"id":"CVE-2026-137940","aliases":aliases}])))
+
+# Execute the same extracted workflow block with exact PR event and fixed API
+# evidence. All subprocess API calls remain mocked and token-safe.
+def workflow03(name, expected, scope="ci", **overrides):
+    defaults = dict(approval=None,approval03=APP03_CI if scope=="ci" else APP03_REL,
+                    scope03=scope,event=EVENT03_CI if scope=="ci" else EVENT03_REL,
+                    pr=PR03_CI if scope=="ci" else PR03_REL,git=GIT03,
+                    event_name="pull_request" if scope=="ci" else "push",
+                    ref="refs/pull/197/merge" if scope=="ci" else "refs/heads/main",
+                    expected_calls=COLLECTED,expect_label="SEC-PILLOW-03/"+scope if expected==0 else None)
+    defaults.update(overrides)
+    workflow_check("SEC03 "+name,expected,**defaults)
+
+workflow03("approved pull request",0,token="ghs_fixture.a-b.jwt")
+workflow03("approved release",0,scope="release")
+workflow03("no CI approval",1,approval03=None,expected_calls=[])
+workflow03("no release approval",1,scope="release",approval03=None,expected_calls=[])
+workflow03("release variable alone cannot grant CI",1,scope03="release",approval03=APP03_REL,expected_calls=[])
+workflow03("CI variable alone cannot release",1,scope="release",scope03="ci",approval03=APP03_CI,expected_calls=[])
+workflow03("malformed record",1,approval03="not json",expected_calls=[])
+workflow03("duplicate JSON key",1,approval03=json.dumps(APP03_CI)[:-1]+',"scope":"ci"}',expected_calls=[])
+workflow03("wrong candidate",1,approval03=dict(APP03_CI,candidate_sha="d"*40),expected_calls=[])
+workflow03("old approval only",1,approval=APPROVAL,approval03=None,expected_calls=[])
+workflow03("head moved on API",1,pr=dict(PR03_CI,head=dict(PR03_HEAD,sha="d"*40)))
+workflow03("wrong parent",1,git=dict(GIT03,parents=[BASE03,"d"*40]))
+workflow03("wrong tree",1,git=dict(GIT03,merge_tree="d"*40))
+workflow03("wrong release merge identity",1,scope="release",pr=dict(PR03_REL,merge_commit_sha="d"*40))
+workflow03("API unavailable",1,api_fail=True,expected_calls=["curl"])
+workflow03("API malformed",1,api_malformed=True,expected_calls=["curl"])
+workflow03("Git unavailable",1,git_fail=True,expected_calls=["curl","git"])
+workflow03("missing token",1,token=None,expected_calls=[])
+workflow03("invalid token",1,token="fixture\r\nbad",expected_calls=[])
+workflow03("manual dispatch",1,event_name="workflow_dispatch",expected_calls=[])
+workflow03("additional finding",1,rep=report(PILLOW_VULN,{"name":"other","version":"1","vulns":[{"id":"CVE-9999-99999"}]}))
+workflow03("clean audit",0,approval03=None,rep=report(PILLOW),audit_rc=0,expected_calls=[],expect_label="no vulnerabilities found")
+workflow03("audit error",1,audit_rc=2,expected_calls=[])
 
 print(f"PILLOW_EXCEPTION pass={pass_count} fail={fail_count}")
 sys.exit(1 if fail_count else 0)

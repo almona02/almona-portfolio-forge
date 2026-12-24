@@ -3,7 +3,8 @@
 
 Authorizes EXACTLY one finding — pillow==13.0.0 with CVE-2026-137940 /
 GHSA-rr9w-vmjp-9cg9 — only within approved PR #196 CI or its independently
-approved, verified release, and only before the immutable expiry timestamp. Every other
+approved, verified release, or independently approved PR #197 CI / release
+(SEC-PILLOW-03), and only before the immutable expiry timestamp. Every other
 vulnerability, package, version, context, an empty/skipped/incomplete inventory,
 an inconsistent audit exit code, or an audit error produces a non-zero exit.
 
@@ -13,6 +14,7 @@ GitHub Actions env only (no environment overrides exist for expiry, time, or
 context — those cannot be extended or spoofed at runtime).
 
 SEC-PILLOW-01 / human authorization: AUTHORIZE SEC-PILLOW-01.
+SEC-PILLOW-03 preparation only: separate external CI and release approvals required.
 """
 import json
 import os
@@ -38,6 +40,19 @@ EXPIRY_STR = "2027-01-21T00:00:00Z"
 PR_API = "https://api.github.com/repos/almona02/almona-portfolio-forge/pulls/196"
 SHA_PATTERN = re.compile(r"[0-9a-f]{40}")
 
+# SEC-PILLOW-03: fixed PR and qualified base, never a wildcard PR/main waiver.
+# The two externally administered records must bind the actual published head
+# after independent review. Preparing this code does not approve either record.
+PR03_NUMBER = 197
+PR03_HEAD_REF = "feat/as002b3-asset-party-relationship"
+PR03_BASE_SHA = "cfdd952c4106783db22ce44c1580d85e192b15d6"
+PR03_API = "https://api.github.com/repos/almona02/almona-portfolio-forge/pulls/197"
+PR03_CI_APPROVAL = "SEC_PILLOW_03_CI_APPROVAL"
+PR03_RELEASE_APPROVAL = "SEC_PILLOW_03_RELEASE_APPROVAL"
+PR03_APPROVAL_KEYS = {
+    "scope", "repository", "pr_number", "package", "version", "ids",
+    "expiry", "base_sha", "candidate_sha",
+}
 
 
 def context_authorized(context):
@@ -156,6 +171,13 @@ def collect_release_evidence(context, approval):
             or not valid_sha(approval.get("candidate_sha"))
             or not valid_sha(context.get("sha"))):
         return
+    collect_pr_git_evidence(context, approval, PR_API)
+
+
+def collect_pr_git_evidence(context, approval, pr_api):
+    """Read only the fixed, caller-selected PR endpoint and local Git objects."""
+    if pr_api not in (PR_API, PR03_API):
+        return
     token = os.environ.get("SEC_PILLOW_02_GITHUB_TOKEN", "")
     # Installation tokens are opaque credentials, not a provider-specific
     # character format. Accept visible ASCII (including JWT dots and hyphens);
@@ -166,7 +188,7 @@ def collect_release_evidence(context, approval):
     try:
         response = subprocess.run(
             ["curl", "--disable", "--fail", "--silent", "--show-error",
-             "--max-time", "20", "--header", "@-", PR_API],
+             "--max-time", "20", "--header", "@-", pr_api],
             input="Authorization: Bearer " + token + "\nAccept: application/vnd.github+json\n",
             capture_output=True, text=True, check=True, timeout=25,
         )
@@ -202,12 +224,144 @@ def load_release_approval():
         return None
 
 
-def evaluate(report, audit_rc, context, now, approval=None):
+def sec03_scope(context):
+    """Select a fixed PR-197 CI or pinned-base main-push candidate; not approval."""
+    if not isinstance(context, dict):
+        return None
+    if context.get("event_name") == "pull_request" and context.get("pr_number") == str(PR03_NUMBER):
+        return "ci"
+    if context.get("event_name") == "push" and context.get("before") == PR03_BASE_SHA:
+        return "release"
+    return None
+
+
+def load_sec03_approval(scope):
+    """Read the separately administered record; duplicate JSON keys reject."""
+    if scope not in ("ci", "release"):
+        return None
+    raw = os.environ.get(PR03_CI_APPROVAL if scope == "ci" else PR03_RELEASE_APPROVAL, "")
+    if not raw:
+        return None
+
+    def unique_keys(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError("duplicate approval field")
+            result[key] = value
+        return result
+
+    try:
+        return json.loads(raw, object_pairs_hook=unique_keys)
+    except (TypeError, ValueError):
+        return None
+
+
+def sec03_context_approval_valid(approval, context, now, scope):
+    """Common approval and exact event proof, before any API call."""
+    if (scope not in ("ci", "release") or not isinstance(approval, dict)
+            or set(approval) != PR03_APPROVAL_KEYS):
+        return False, "SEC-PILLOW-03 approval absent or malformed"
+    ids = approval.get("ids")
+    if (approval.get("scope") != scope or approval.get("repository") != AUTHORIZED_REPOSITORY
+            or type(approval.get("pr_number")) is not int or approval["pr_number"] != PR03_NUMBER
+            or approval.get("base_sha") != PR03_BASE_SHA
+            or approval.get("package") != AUTHORIZED_PACKAGE
+            or approval.get("version") != AUTHORIZED_VERSION
+            or approval.get("expiry") != EXPIRY_STR
+            or not isinstance(ids, list) or len(ids) != len(AUTHORIZED_IDS)
+            or not all(isinstance(i, str) for i in ids) or set(ids) != AUTHORIZED_IDS):
+        return False, "SEC-PILLOW-03 approval identity/scope mismatch"
+    if now >= EXPIRY:
+        return False, "SEC-PILLOW-03 exception expired"
+    candidate = approval.get("candidate_sha")
+    merge = context.get("sha") if isinstance(context, dict) else None
+    if (not valid_sha(candidate) or not valid_sha(merge)
+            or candidate in (merge, PR03_BASE_SHA) or merge == PR03_BASE_SHA):
+        return False, "SEC-PILLOW-03 distinct approved head and merge SHAs required"
+    if (sec03_scope(context) != scope or context.get("repository") != AUTHORIZED_REPOSITORY
+            or context.get("event_repo") != AUTHORIZED_REPOSITORY):
+        return False, "SEC-PILLOW-03 repository or event mismatch"
+
+    if scope == "ci":
+        if (context.get("ref") != f"refs/pull/{PR03_NUMBER}/merge"
+                or type(context.get("event_pr_number")) is not int
+                or context["event_pr_number"] != PR03_NUMBER
+                or type(context.get("event_pr_inner_number")) is not int
+                or context["event_pr_inner_number"] != PR03_NUMBER
+                or context.get("event_pr_state") != "open"
+                or context.get("event_pr_merged") is not False
+                or context.get("head_ref") != PR03_HEAD_REF
+                or context.get("base_ref") != AUTHORIZED_BASE_REF
+                or context.get("head_repo") != AUTHORIZED_REPOSITORY
+                or context.get("base_repo") != AUTHORIZED_REPOSITORY
+                or context.get("pr_head_sha") != candidate
+                or context.get("pr_base_sha") != PR03_BASE_SHA):
+            return False, "SEC-PILLOW-03 PR event does not bind the approved head/base"
+    else:
+        if (not release_context_authorized(context)
+                or context.get("after") != merge
+                or context.get("before") != PR03_BASE_SHA
+                or context.get("event_ref") != "refs/heads/main"
+                or context.get("event_head_id") != merge
+                or context.get("forced") is not False
+                or context.get("deleted") is not False
+                or context.get("created") is not False):
+            return False, "SEC-PILLOW-03 push event does not bind the approved merge"
+    return True, "SEC-PILLOW-03 approval and event matched"
+
+
+def sec03_approval_valid(approval, context, now, scope):
+    """Require authoritative PR API and local merge-parent/tree evidence."""
+    ok, msg = sec03_context_approval_valid(approval, context, now, scope)
+    if not ok:
+        return ok, msg
+    pr, git = context.get("verified_pr"), context.get("verified_git")
+    if not isinstance(pr, dict) or not isinstance(git, dict):
+        return False, "SEC-PILLOW-03 authoritative PR/Git evidence unavailable"
+    head, base = pr.get("head"), pr.get("base")
+    if not isinstance(head, dict) or not isinstance(base, dict):
+        return False, "SEC-PILLOW-03 malformed PR evidence"
+    head_repo, base_repo = head.get("repo"), base.get("repo")
+    if not isinstance(head_repo, dict) or not isinstance(base_repo, dict):
+        return False, "SEC-PILLOW-03 malformed PR repository evidence"
+    candidate, merge = approval["candidate_sha"], context["sha"]
+    if (type(pr.get("number")) is not int or pr["number"] != PR03_NUMBER
+            or head.get("sha") != candidate or head.get("ref") != PR03_HEAD_REF
+            or base.get("ref") != AUTHORIZED_BASE_REF
+            or head_repo.get("full_name") != AUTHORIZED_REPOSITORY
+            or base_repo.get("full_name") != AUTHORIZED_REPOSITORY):
+        return False, "SEC-PILLOW-03 verified PR identity mismatch"
+    if scope == "ci":
+        if (pr.get("state") != "open" or pr.get("merged") is not False
+                or base.get("sha") != PR03_BASE_SHA):
+            return False, "SEC-PILLOW-03 PR no longer open on the approved base"
+    elif (pr.get("state") != "closed" or pr.get("merged") is not True
+            or pr.get("draft") is not False or pr.get("merge_commit_sha") != merge):
+        return False, "SEC-PILLOW-03 verified production merge mismatch"
+
+    # GitHub PR-checkout and actual main merge must both be normal two-parent
+    # merges of pinned base + exact approved head, with identical candidate tree.
+    if (git.get("head") != merge or git.get("parents") != [PR03_BASE_SHA, candidate]
+            or not valid_sha(git.get("merge_tree"))
+            or git.get("merge_tree") != git.get("candidate_tree")):
+        return False, "SEC-PILLOW-03 merge parents or candidate tree mismatch"
+    return True, "SEC-PILLOW-03 verified approval"
+
+
+def collect_sec03_evidence(context, approval, now, scope):
+    ok, _ = sec03_context_approval_valid(approval, context, now, scope)
+    if ok:
+        collect_pr_git_evidence(context, approval, PR03_API)
+
+
+def evaluate(report, audit_rc, context, now, approval=None, approval03=None):
     """Return (ok: bool, message: str) for a parsed pip-audit report.
 
     ``audit_rc`` is the pip-audit exit code (required integer). ``context`` is a
     dict of GitHub context fields. ``now`` is a timezone-aware datetime.
     ``approval`` is the optional SEC-PILLOW-02 release approval record dict.
+    ``approval03`` is the independently administered record for the selected scope.
     """
     # 1. The audit exit code must be exactly integer 0 or 1 (reject boolean,
     #    negative, missing, and any other invalid value).
@@ -225,6 +379,7 @@ def evaluate(report, audit_rc, context, now, approval=None):
     #    malformed dependency records.
     vulns = []
     pillow_seen = False
+    pillow_versions = []
     for dep in deps:
         if not isinstance(dep, dict):
             return False, "FAIL: malformed dependency record"
@@ -238,13 +393,17 @@ def evaluate(report, audit_rc, context, now, approval=None):
             return False, f"FAIL: dependency missing version: {name}"
         if name == AUTHORIZED_PACKAGE:
             pillow_seen = True
+            pillow_versions.append(version)
         dep_vulns = dep.get("vulns")
         if not isinstance(dep_vulns, list):
             return False, f"FAIL: malformed vulnerability list for {name}"
         for vuln in dep_vulns:
             if not isinstance(vuln, dict) or not isinstance(vuln.get("id"), str) or not vuln.get("id"):
                 return False, f"FAIL: malformed vulnerability record for {name}"
-            ids = {vuln["id"]} | set(vuln.get("aliases", []) or [])
+            aliases = vuln.get("aliases", [])
+            if not isinstance(aliases, list) or not all(isinstance(i, str) and i for i in aliases):
+                return False, f"FAIL: malformed advisory aliases for {name}"
+            ids = {vuln["id"]} | set(aliases)
             vulns.append((name, version, ids))
 
     # 4. The audit must actually have covered the expected Pillow dependency.
@@ -278,8 +437,8 @@ def evaluate(report, audit_rc, context, now, approval=None):
         detail = "; ".join(f"{n}=={v} {i}" for n, v, i in unexcepted)
         return False, f"FAIL: unexcepted vulnerability {detail}"
 
-    # 7. Authorized finding only: SEC-PILLOW-01 (PR #196 CI) or SEC-PILLOW-02
-    #    (independently approved production release) — nothing else.
+    # 7. Authorized finding only: the original PR #196 scopes or the
+    #    independently administered, exact PR #197 CI/release records.
     if context_authorized(context):
         if now >= EXPIRY:
             return False, "FAIL: temporary exception has expired"
@@ -288,6 +447,23 @@ def evaluate(report, audit_rc, context, now, approval=None):
             True,
             f"PASS WITH TEMPORARY EXCEPTION (SEC-PILLOW-01): {detail} "
             f"(accepted temporary risk, not fixed; expires {EXPIRY.isoformat()})",
+        )
+
+    scope03 = sec03_scope(context)
+    if scope03 is not None:
+        if pillow_versions != [AUTHORIZED_VERSION]:
+            return False, "FAIL: SEC-PILLOW-03 requires one exact audited Pillow dependency"
+        if len(vulns) != 1 or vulns[0] != (AUTHORIZED_PACKAGE, AUTHORIZED_VERSION, AUTHORIZED_IDS):
+            return False, "FAIL: SEC-PILLOW-03 exact single advisory identity required"
+        ok03, msg03 = sec03_approval_valid(approval03, context, now, scope03)
+        if not ok03:
+            return False, f"FAIL: {msg03}"
+        return (
+            True,
+            f"PASS WITH SCOPE-SPECIFIC EXCEPTION (SEC-PILLOW-03/{scope03}): "
+            f"{AUTHORIZED_PACKAGE}=={AUTHORIZED_VERSION} {sorted(AUTHORIZED_IDS)} "
+            f"(approved head {approval03['candidate_sha']}, checked-out merge {context['sha']}; "
+            f"accepted temporary risk, not fixed; expires {EXPIRY.isoformat()})",
         )
 
     if release_context_authorized(context):
@@ -306,7 +482,7 @@ def evaluate(report, audit_rc, context, now, approval=None):
             f"accepted temporary risk, not fixed; expires {EXPIRY.isoformat()})",
         )
 
-    return False, "FAIL: authorized finding outside the approved PR #196 CI context or release approval"
+    return False, "FAIL: authorized finding outside the independently approved PR/release scope"
 
 
 def derive_context():
@@ -333,6 +509,13 @@ def derive_context():
     head = obj(pr.get("head"))
     base = obj(pr.get("base"))
     ctx["pr_number"] = str(pr.get("number") or "")
+    ctx["event_pr_number"] = event.get("number")
+    ctx["event_pr_inner_number"] = pr.get("number")
+    ctx["event_pr_state"] = pr.get("state")
+    ctx["event_pr_merged"] = pr.get("merged")
+    ctx["pr_head_sha"] = head.get("sha")
+    ctx["pr_base_sha"] = base.get("sha")
+
     ctx["head_ref"] = head.get("ref", "")
     ctx["head_repo"] = obj(head.get("repo")).get("full_name", "")
     ctx["base_ref"] = base.get("ref", "")
@@ -375,9 +558,15 @@ def main(argv):
 
     context = derive_context()
     approval = load_release_approval()
+    scope03 = sec03_scope(context)
+    approval03 = load_sec03_approval(scope03)
+    now = datetime.now(timezone.utc)
     if audit_rc == 1:
-        collect_release_evidence(context, approval)
-    ok, message = evaluate(report, audit_rc, context, datetime.now(timezone.utc), approval)
+        if scope03 is None:
+            collect_release_evidence(context, approval)
+        else:
+            collect_sec03_evidence(context, approval03, now, scope03)
+    ok, message = evaluate(report, audit_rc, context, now, approval, approval03)
     print(message)
     return 0 if ok else 1
 
