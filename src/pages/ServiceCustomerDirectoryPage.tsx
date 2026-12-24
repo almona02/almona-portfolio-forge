@@ -5,6 +5,7 @@ import { useAuth } from '@/context/AuthContext'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { ServiceCustomerAssetsPanel } from '@/components/services/ServiceCustomerAssetsPanel'
 import {
   listEmployeeServiceCenters,
   searchServiceCustomerParties,
@@ -494,6 +495,11 @@ export const ServiceCustomerDirectoryPage: React.FC = () => {
             </section>
           ) : null}
 
+          {selected && employeeId && selected.service_center_id === centerId && !editing ? (
+            <ServiceCustomerAssetsPanel key={`${employeeId}:${centerId}:${selected.id}`}
+              employeeId={employeeId} centerId={centerId} partyId={selected.id} />
+          ) : null}
+
           <section className="space-y-3 rounded-md border border-border p-4" aria-labelledby="scd-register-heading">
             <h2 id="scd-register-heading" className="text-sm font-medium">{t('register.title')}</h2>
 
@@ -587,6 +593,8 @@ export const ServiceCustomerDirectoryPage: React.FC = () => {
               <div className="flex items-start gap-2 rounded-md border border-green-500/40 bg-green-500/10 p-3 text-sm" data-testid="scd-success">
                 <CheckCircle2 className="h-4 w-4 text-green-600" />
                 <span>{t('states.saved')}: <strong>{created.display_name}</strong></span>
+                {created.service_center_id === centerId && <Button type="button" variant="outline" size="sm"
+                  data-testid="scd-use-created" onClick={() => void selectParty(created.id)}>{t('search.use')}</Button>}
               </div>
             ) : null}
           </section>
