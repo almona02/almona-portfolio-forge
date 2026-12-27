@@ -190,8 +190,8 @@ class DB:
 
 def function_pins():
     pattern=r'CREATE (?:OR REPLACE )?FUNCTION ([\w.]+)\(.*?\).*?\bAS \$\$(.*?)\$\$;'
-    pairs=re.findall(pattern,MIG.read_text(),re.S)
-    pins={name:hashlib.md5(body.encode()).hexdigest() for name,body in pairs}
+    pairs=re.findall(pattern,MIG.read_text(encoding='utf-8'),re.S)
+    pins={name:hashlib.sha256(body.encode('utf-8')).hexdigest() for name,body in pairs}
     require(len(pairs)==len(pins)==12,'migration function pin extraction mismatch')
     return pins
 
@@ -246,7 +246,7 @@ def verify_catalog(db):
         legacy=sig in LEGACY
         definer=name not in ('admin_private.as002b3_machine_marker_guard','admin_private.as002b3_immutable_history')
         search='pg_catalog, public' if legacy else 'pg_catalog'
-        db.check(f"EXISTS(SELECT 1 FROM pg_proc p WHERE p.oid=to_regprocedure({q(sig)}) AND md5(replace(p.prosrc,E'\\r\\n',E'\\n'))={q(pins[name])} AND p.prosecdef={str(definer).lower()} AND pg_get_userbyid(p.proowner)=current_user AND p.proconfig=ARRAY[{q('search_path='+search)}])",'function body/metadata mismatch '+name)
+        db.check(f"EXISTS(SELECT 1 FROM pg_proc p WHERE p.oid=to_regprocedure({q(sig)}) AND encode(pg_catalog.sha256(convert_to(replace(p.prosrc,E'\\r\\n',E'\\n'),'UTF8')),'hex')={q(pins[name])} AND p.prosecdef={str(definer).lower()} AND pg_get_userbyid(p.proowner)=current_user AND p.proconfig=ARRAY[{q('search_path='+search)}])",'function body/metadata mismatch '+name)
         if not legacy:
             db.check(f"(SELECT count(*)=1 FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname||'.'||p.proname={q(name)}) AND NOT EXISTS(SELECT 1 FROM pg_proc p CROSS JOIN LATERAL aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a WHERE p.oid=to_regprocedure({q(sig)}) AND a.grantee<>p.proowner AND (a.grantee<>{q('authenticated')}::regrole OR {str(sig in HELPERS).lower()} OR a.is_grantable))",'unexpected function grant/overload '+name)
             for role in ('anon','authenticated','service_role'):

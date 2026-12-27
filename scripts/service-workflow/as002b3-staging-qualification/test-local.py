@@ -209,5 +209,15 @@ class Gates(unittest.TestCase):
         with self.assertRaisesRegex(q.Stop,r'^unreviewed machine FK consumer$'):
             q.preflight(db)
 
+    def test_function_pins_use_sha256(self):
+        import re
+        src=(q.HERE/'qualify.py').read_text(encoding='utf-8')
+        self.assertNotIn('hashlib.md5',src)
+        self.assertIn("encode(pg_catalog.sha256(convert_to(replace(p.prosrc,E'\\\\r\\\\n',E'\\\\n'),'UTF8')),'hex')",src)
+        pins=q.function_pins()
+        self.assertEqual(len(pins),12)
+        for name,digest in pins.items():
+            self.assertTrue(re.fullmatch(r'[0-9a-f]{64}',digest),f'{name}: {digest}')
+
 if __name__=='__main__':
     unittest.main(verbosity=2)
