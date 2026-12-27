@@ -1,0 +1,52 @@
+name: AS-002B3 Asset Party Staging Qualification
+on:
+  pull_request:
+    types: [labeled]
+permissions:
+  contents: read
+  pull-requests: read
+  actions: read
+  statuses: read
+concurrency:
+  group: as002b3-staging-only
+  cancel-in-progress: false
+jobs:
+  staging:
+    if: github.repository == 'almona02/almona-portfolio-forge' && github.event.pull_request.number == 197 && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'feat/as002b3-asset-party-relationship' && github.event.pull_request.base.ref == 'main' && github.event.pull_request.base.sha == 'cfdd952c4106783db22ce44c1580d85e192b15d6' && (github.event.label.name == 'as002b3-staging-preflight' || github.event.label.name == 'as002b3-staging-qualification')
+    runs-on: ubuntu-latest
+    environment: "almona-slice0-staging / staging"
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify immutable candidate and live CI
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          python3 scripts/service-workflow/as002b3-staging-qualification/qualify.py gate
+      - name: Install PostgreSQL client
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq postgresql-client
+      - name: Reviewed staging-only catalog and transactional qualification
+        env:
+          CANDIDATE_SHA: ${{ github.event.pull_request.head.sha }}
+          MODE_LABEL: ${{ github.event.label.name }}
+          STAGING_DB_URL: ${{ secrets.STAGING_DB_URL }}
+          STAGING_API_URL: ${{ secrets.STAGING_SUPABASE_URL }}
+          PREFLIGHT_APPROVAL: ${{ vars.AS002B3_STG_PREFLIGHT_APPROVAL }}
+        run: |
+          set -euo pipefail
+          python3 scripts/service-workflow/as002b3-staging-qualification/qualify.py run
+      - name: Upload scoped evidence after success or failure
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: as002b3-staging-qualification-evidence
+          path: .artifacts/as002b3-staging-qualification/
+          if-no-files-found: error
