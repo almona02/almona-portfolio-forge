@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
 """AS-002B3 staging only. No live operation outside the pinned, protected workflow."""
 from __future__ import annotations
+from contextlib import contextmanager
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import ssl
 import subprocess
 import sys
+import tempfile
 from urllib.parse import urlsplit, unquote, parse_qsl
 from uuid import uuid4
 
@@ -84,16 +87,49 @@ def packet(verdict, stage, **details):
          candidate_sha=os.environ.get('CANDIDATE_SHA',''),migration_sha256=MIG_HASH,**details))
     print(f'{verdict}: {stage}',flush=True)
 
+def connection_failure_category(stderr):
+    # Classify known libpq messages without returning any part of the input.
+    message = stderr.lower()
+    if any(x in message for x in ('could not translate host name', 'name or service not known',
+                                   'temporary failure in name resolution', 'nodename nor servname')):
+        return 'dns'
+    if any(x in message for x in ('does not match host name', 'hostname mismatch',
+                                   'does not match the host name', 'certificate name mismatch')):
+        return 'tls-hostname'
+    if any(x in message for x in ('certificate verify failed', 'certificate verification failed',
+                                   'root certificate file', 'self-signed certificate',
+                                   'unable to get local issuer certificate', 'certificate has expired')):
+        return 'tls-trust'
+    if any(x in message for x in ('ssl error', 'tls error', 'ssl handshake', 'tls handshake',
+                                   'server does not support ssl', 'ssl connection has been closed')):
+        return 'tls-handshake'
+    if any(x in message for x in ('password authentication failed', 'no password supplied',
+                                   'authentication failed', 'tenant or user not found')):
+        return 'authentication'
+    if any(x in message for x in ('connection refused', 'network is unreachable', 'no route to host',
+                                   'timeout expired', 'connection timed out', 'server closed the connection',
+                                   'connection reset by peer')):
+        return 'network'
+    if any(x in message for x in ('no pg_hba.conf entry', 'database "postgres" does not exist',
+                                   'too many connections', 'remaining connection slots')):
+        return 'server-rejected'
+    return 'connection-unknown'
+
+
 def cmd(args, *, data=None, env=None, timeout=90):
     try:
         r = subprocess.run(args,input=data,text=True,encoding='utf-8',capture_output=True,
                            cwd=ROOT,env=env,timeout=timeout)
-    except (OSError, subprocess.TimeoutExpired):
-        raise Stop('subprocess unavailable or timeout') from None
+    except subprocess.TimeoutExpired:
+        raise Stop('subprocess timeout') from None
+    except OSError:
+        raise Stop('subprocess unavailable') from None
     # Never print subprocess stderr (may contain DSNs, SQL context or hosted data).
     if r.returncode:
         code = re.search(r'ERROR:\s+([0-9A-Z]{5}):',r.stderr)
-        raise Stop(f'{Path(args[0]).name} failed rc={r.returncode}' +
+        category = (' category=' + connection_failure_category(r.stderr)
+                    if Path(args[0]).name == 'psql' and r.returncode == 2 else '')
+        raise Stop(f'{Path(args[0]).name} failed rc={r.returncode}' + category +
                    (f' SQLSTATE={code.group(1)}' if code else ''))
     return r.stdout.strip()
 
@@ -163,11 +199,36 @@ def target_env(url,api):
             and all(v in ('require','verify-ca','verify-full') for k,v in params if k=='sslmode'),'unsafe DB options')
     # Strip ALL inherited libpq overrides. Do not pass password in command args.
     env={k:v for k,v in os.environ.items() if not k.startswith('PG') and k not in
-         ('STAGING_DB_URL','PREFLIGHT_APPROVAL','GH_TOKEN','GITHUB_TOKEN')}
+         ('STAGING_DB_URL','STAGING_DB_ROOT_CA_PEM','PREFLIGHT_APPROVAL','GH_TOKEN','GITHUB_TOKEN')}
     env.update(PGHOST=host,PGPORT='5432',PGDATABASE='postgres',PGUSER=user,PGPASSWORD=password,
-               PGSSLMODE='verify-full',PGSSLROOTCERT='/etc/ssl/certs/ca-certificates.crt',
+               PGSSLMODE='verify-full',PGGSSENCMODE='disable',
                PGCONNECT_TIMEOUT='10',PGAPPNAME='as002b3-staging',PGCLIENTENCODING='UTF8')
     return env
+
+@contextmanager
+def staging_root_ca():
+    # Operator supplies the official staging project's CA PEM via the protected
+    # environment. No system-store fallback, unverified TLS, or remote CA fetch.
+    raw = os.environ.get('STAGING_DB_ROOT_CA_PEM', '')
+    require(bool(raw.strip()), 'staging CA missing')
+    pem = raw.replace('\r\n', '\n').strip() + '\n'
+    require(pem.isascii() and len(pem) <= 65536 and re.fullmatch(
+        r'(?:-----BEGIN CERTIFICATE-----\n[A-Za-z0-9+/=\n]+-----END CERTIFICATE-----\n\s*)+',
+        pem) is not None, 'staging CA invalid PEM')
+    # Validate certificate parsing before making any database connection.
+    try:
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        ctx.load_verify_locations(cadata=pem)
+        require(ctx.cert_store_stats()['x509_ca'] > 0, 'staging CA contains no CA certificate')
+    except (ssl.SSLError, ValueError):
+        raise Stop('staging CA invalid certificate') from None
+    with tempfile.TemporaryDirectory(prefix='as002b3-stage-ca-') as directory:
+        path = Path(directory) / 'root.pem'
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, 'w', encoding='ascii', newline='\n') as handle:
+            handle.write(pem)
+        yield str(path)
+
 
 class DB:
     def __init__(self,env): self.env=env
@@ -187,6 +248,15 @@ class DB:
         o=json.loads(self.read((HERE/'inventory.sql').read_text()))
         require(isinstance(o,list) and len(o)>0,'empty catalog inventory')
         return o
+
+def verify_connection(db):
+    # Successful libpq connection under verify-full proves client-side TLS
+    # verification. pg_stat_ssl would report the pooler's backend hop, not
+    # necessarily the client-to-pooler TLS session. Only probe DB identity here.
+    db.check("current_database()='postgres' AND current_user='postgres' "
+             "AND current_setting('server_version_num')::int BETWEEN 160000 AND 179999",
+             'staging connection identity or version mismatch')
+
 
 def function_pins():
     pattern=r'CREATE (?:OR REPLACE )?FUNCTION ([\w.]+)\(.*?\).*?\bAS \$\$(.*?)\$\$;'
@@ -296,8 +366,29 @@ def run():
     require(label==ev['label']['name'],'label mismatch')
     env=target_env(os.environ.get('STAGING_DB_URL',''),os.environ.get('STAGING_API_URL',''))
     guardenv=dict(os.environ,STAGING_PROJECT_REF=REF,PROD_PROJECT_REF='shfsebdncjnncqqnewfj',SKIP_DB_TARGET_VALIDATION='0')
+    guardenv.pop('STAGING_DB_ROOT_CA_PEM',None)
     cmd(['bash',str(HERE.parent/'as002b1-staging-qualification/validate-db-target.sh')],env=guardenv)
-    db=DB(env)
+    # Keep the CA outside uploaded evidence; retain it only for this run.
+    write('connection.json', {'status':'pending','tls_mode':'verify-full'})
+    try:
+        with staging_root_ca() as ca_path:
+            env['PGSSLROOTCERT'] = ca_path
+            db=DB(env)
+            verify_connection(db)
+            write('connection.json', {'status':'verified','tls_mode':'verify-full',
+                                      'ca_source':'protected-staging-environment'})
+            run_connected(sha,label,db)
+    except Stop as exc:
+        # A later catalog failure must not overwrite the successful connection
+        # evidence. All connection errors here are controlled Stop messages.
+        evidence = json.loads((OUT/'connection.json').read_text())
+        if evidence['status']=='pending':
+            write('connection.json', {'status':'failed','tls_mode':'verify-full',
+                                      'reason':str(exc)})
+        raise
+
+
+def run_connected(sha,label,db):
     snap=preflight(db)
     fp=digest(canonical(snap))
     write('preflight-inventory.json',snap)

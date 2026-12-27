@@ -4,6 +4,8 @@ import json
 import os
 from pathlib import Path
 import tempfile
+import subprocess
+import stat
 import unittest
 from unittest.mock import patch
 from uuid import uuid4
@@ -23,7 +25,15 @@ EV={'action':'labeled','label':{'name':'as002b3-staging-qualification'},'pull_re
 APPROVAL={'repository':q.REPO,'pr':197,'candidate_sha':SHA,'staging_ref':q.REF,'catalog_sha256':FP,
           'scope':'AS-002B3-STG','reviewed_privileged_readers_writers_and_trigger_side_effects':True}
 
+# Public, locally generated test-only certificate. No private key is retained.
+FIXTURE_CA = '-----BEGIN CERTIFICATE-----\nMIIDJTCCAg2gAwIBAgIUE2xYq4jQzMsz+pXZZ6P4Atl4AI4wDQYJKoZIhvcNAQEL\nBQAwIjEgMB4GA1UEAwwXQVMwMDJCMyBPZmZsaW5lIFRlc3QgQ0EwHhcNMjYxMjI3\nMTk0OTI1WhcNMzYxMjI0MTk0OTI1WjAiMSAwHgYDVQQDDBdBUzAwMkIzIE9mZmxp\nbmUgVGVzdCBDQTCCASIwDQYJKoZIhvcNAQEBBQADggEPADCCAQoCggEBAJU0M5kn\n1qWUwK4JflDPQe9/A/SeEAH9fjR5KjG7DL+4+MMJSAFt7HOZ5XAzHQbOx/izv+Bu\nBFVdYr5k0Ql78jWn7FmKftGMlJFPe2/AxSVF0T3kTI2GZciBZoqGLfNqPD2FVVTp\nGdVi9GPvragCxnfbAN7nQw44L3ZZ87qVpgwynlyMSgY4ia6TGWZ9kot9kUmX7iBa\n2ZdcuTB8Qp3IgXAYQn+8pofAUFDcmxR2PBtFVxY+N3APfd4NPTMENBy/+7IzczlY\nUuicyH61b4D7Ei6DpWDioZYjzlm3lYKC+2IyyKDtY4lSS4sxpOFoh8sCU11uHFD4\nBtyouUtTx5ftZJ8CAwEAAaNTMFEwHQYDVR0OBBYEFOspq84LbOBGTacCYhGbl115\n22QxMB8GA1UdIwQYMBaAFOspq84LbOBGTacCYhGbl11522QxMA8GA1UdEwEB/wQF\nMAMBAf8wDQYJKoZIhvcNAQELBQADggEBAFkOql1qpm3AtZO5z/KR6LVv2Uz5nJgl\n/5kkDxM3R7G8eSN7LpJSGmhhOPOF0Tp/OXKN87enwgGg5CwAtX/LbLPOW6U+S3lN\noXNcI4QSw4KcKNbPEdxu+OMonxTq0BTcv+p3SrzgUUImEbnYiWk4SZgYkBmgVUBa\nmsiGSUFKc8l5QZV0hcOFJYvfmZI42IQdm5XdU48YgavKEnO1G0LtItO5jekucric\nbwi11mTQ3lJIVJbllVF1ADVltYePi4P6aZnFWOINGHjcwETQYmDKLsGdZxe9VFae\nbJK4cTWUObXzi/S/v6Gq2Nb9SXhrGfDSNj6SgonurOVryojGqKMQ+5Y=\n-----END CERTIFICATE-----\n'
+
 class Gates(unittest.TestCase):
+    def setUp(self):
+        patcher = patch.dict(os.environ, {'STAGING_DB_ROOT_CA_PEM':FIXTURE_CA})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_direct(self):
         self.assertEqual(q.target_env(DIRECT,API)['PGHOST'],'db.'+q.REF+'.supabase.co')
     def test_pool(self):
@@ -43,11 +53,105 @@ class Gates(unittest.TestCase):
             with self.subTest(url=url),self.assertRaises((q.Stop,ValueError)): q.target_env(url,API)
     def test_environment_isolation(self):
         with patch.dict(os.environ,{'PGHOST':'evil','PGOPTIONS':'-c something','PGSERVICE':'other','PGPASSFILE':'bad',
-                                    'STAGING_DB_URL':DIRECT,'PREFLIGHT_APPROVAL':'secret'}):
+                                    'STAGING_DB_URL':DIRECT,'PREFLIGHT_APPROVAL':'secret','PGSSLROOTCERT':'evil',
+                                    'PGGSSENCMODE':'prefer'}):
             env=q.target_env(DIRECT,API)
         self.assertNotIn('PGOPTIONS',env); self.assertNotIn('PGSERVICE',env)
         self.assertNotIn('STAGING_DB_URL',env); self.assertNotIn('PREFLIGHT_APPROVAL',env)
         self.assertEqual(env['PGSSLMODE'],'verify-full'); self.assertEqual(env['PGHOST'],'db.'+q.REF+'.supabase.co')
+        self.assertNotIn('STAGING_DB_ROOT_CA_PEM',env)
+        self.assertNotIn('PGSSLROOTCERT',env)
+        self.assertEqual(env['PGGSSENCMODE'],'disable')
+    def test_ca_materialization(self):
+        for value in (FIXTURE_CA, FIXTURE_CA.replace('\n','\r\n')):
+            with self.subTest(crlf='\r' in value), patch.dict(os.environ,{'STAGING_DB_ROOT_CA_PEM':value}):
+                with q.staging_root_ca() as path:
+                    f=Path(path)
+                    self.assertEqual(f.read_text(),FIXTURE_CA)
+                    if os.name != 'nt':
+                        self.assertEqual(stat.S_IMODE(f.stat().st_mode),0o600)
+                    self.assertNotIn(str(q.OUT),str(f))
+                self.assertFalse(f.exists())
+
+    def test_ca_rejects_missing_malformed_and_extra_content(self):
+        for value in ('','bad','-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n',
+                      FIXTURE_CA+'not-a-certificate',FIXTURE_CA+'-----BEGIN PRIVATE KEY-----\nAAA\n-----END PRIVATE KEY-----'):
+            with self.subTest(case=len(value)), patch.dict(os.environ,{'STAGING_DB_ROOT_CA_PEM':value}), self.assertRaises(q.Stop):
+                with q.staging_root_ca():
+                    self.fail('invalid CA accepted')
+
+    def test_ca_cleanup_on_failure(self):
+        with self.assertRaises(q.Stop):
+            with q.staging_root_ca() as path:
+                f=Path(path)
+                raise q.Stop('fixture failure')
+        self.assertFalse(f.exists())
+
+    def test_psql_sanitized_connection_failures(self):
+        cases = {
+            'could not translate host name':'dns',
+            'server certificate for host does not match host name':'tls-hostname',
+            'SSL error: certificate verify failed':'tls-trust',
+            'server does not support SSL':'tls-handshake',
+            'password authentication failed for user':'authentication',
+            'connection refused':'network',
+            'no pg_hba.conf entry':'server-rejected',
+            'unrecognized cause':'connection-unknown',
+        }
+        for message,category in cases.items():
+            with self.subTest(category=category),patch.object(q.subprocess,'run',return_value=subprocess.CompletedProcess(
+                    ['psql'],2,'',message+' fixture-password-not-for-logs '+DIRECT)):
+                with self.assertRaises(q.Stop) as exc:
+                    q.cmd(['psql'])
+                self.assertEqual(str(exc.exception),'psql failed rc=2 category='+category)
+
+    def test_sqlstate_still_preserved(self):
+        with patch.object(q.subprocess,'run',return_value=subprocess.CompletedProcess(
+                ['psql'],3,'','ERROR:  42501: fixture-secret')):
+            with self.assertRaisesRegex(q.Stop,r'^psql failed rc=3 SQLSTATE=42501$'):
+                q.cmd(['psql'])
+
+    def test_connection_probe_actual_read_only_sql(self):
+        with patch.object(q,'cmd',return_value='t') as cmd:
+            q.verify_connection(q.DB({'PGSSLMODE':'verify-full'}))
+            data=cmd.call_args.kwargs['data']
+            self.assertIn('BEGIN READ ONLY;',data)
+            self.assertIn("current_database()='postgres'",data)
+            self.assertIn("current_user='postgres'",data)
+            self.assertTrue(data.endswith('ROLLBACK;'))
+        with patch.object(q,'cmd',return_value='f'),self.assertRaisesRegex(q.Stop,'identity or version mismatch'):
+            q.verify_connection(q.DB({}))
+
+    def test_run_connection_failure_stops_before_catalog(self):
+        with tempfile.TemporaryDirectory() as d, patch.object(q,'OUT',Path(d)), \
+            patch.dict(os.environ,{'MODE_LABEL':'as002b3-staging-preflight','STAGING_DB_URL':DIRECT,'STAGING_API_URL':API}), \
+            patch.object(q,'workflow_identity',return_value=(SHA,{'label':{'name':'as002b3-staging-preflight'}})), \
+            patch.object(q,'cmd',side_effect=['','']) as cmd, patch.object(q,'preflight') as pre:
+            q.write('gate.json',{'sha':SHA,'parent':q.PARENT,'base':q.BASE,'delta':sorted(q.FILES),'verdict':'GO'})
+            # Guard succeeds, the real connection check rejects empty psql output.
+            with self.assertRaisesRegex(q.Stop,'identity or version mismatch'):
+                q.run()
+            pre.assert_not_called()
+            env=cmd.call_args.kwargs['env']
+            self.assertEqual(env['PGSSLMODE'],'verify-full')
+            self.assertFalse(Path(env['PGSSLROOTCERT']).exists())
+            evidence=json.loads((Path(d)/'connection.json').read_text())
+            self.assertEqual(evidence['status'],'failed')
+            self.assertNotIn('fixture',json.dumps(evidence))
+            self.assertFalse((Path(d)/'apply-state.json').exists())
+
+    def test_run_without_ca_no_psql(self):
+        with tempfile.TemporaryDirectory() as d,patch.object(q,'OUT',Path(d)), \
+            patch.dict(os.environ,{'MODE_LABEL':'as002b3-staging-preflight','STAGING_DB_URL':DIRECT,'STAGING_API_URL':API,'STAGING_DB_ROOT_CA_PEM':''}), \
+            patch.object(q,'workflow_identity',return_value=(SHA,{'label':{'name':'as002b3-staging-preflight'}})), \
+            patch.object(q,'cmd') as cmd,patch.object(q,'DB') as db:
+            q.write('gate.json',{'sha':SHA,'parent':q.PARENT,'base':q.BASE,'delta':sorted(q.FILES),'verdict':'GO'})
+            with self.assertRaisesRegex(q.Stop,'staging CA missing'):
+                q.run()
+            db.assert_not_called()
+            self.assertEqual(cmd.call_count,1) # target validator only
+            self.assertEqual(json.loads((Path(d)/'connection.json').read_text())['status'],'failed')
+
     def test_no_skip(self):
         with patch.dict(os.environ,{'SKIP_DB_TARGET_VALIDATION':'1'}),self.assertRaises(q.Stop):
             q.target_env(DIRECT,API)
@@ -115,6 +219,8 @@ class Gates(unittest.TestCase):
             q.write('gate.json',{'sha':SHA,'parent':q.PARENT,'base':q.BASE,'delta':sorted(q.FILES),'verdict':'GO'})
             q.run()
             db.return_value.sql.assert_not_called()
+            db.return_value.check.assert_called_once()
+            self.assertEqual(json.loads((Path(d)/'connection.json').read_text())['status'],'verified')
             self.assertEqual(json.loads((Path(d)/'packet.json').read_text())['verdict'],'PREFLIGHT_READY')
     def test_missing_approval_no_mutation(self):
         with tempfile.TemporaryDirectory() as d, patch.object(q,'OUT',Path(d)), \
