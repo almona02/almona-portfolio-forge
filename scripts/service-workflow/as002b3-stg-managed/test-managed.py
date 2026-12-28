@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Offline tests only. No HTTP, psql, credentials, or connected DB."""
 import base64
+import io
 import json
 import os
 from pathlib import Path
@@ -8,6 +9,7 @@ import tempfile
 import threading
 import unittest
 from unittest.mock import Mock, patch
+from urllib.error import HTTPError, URLError
 from uuid import uuid4
 import managed as m
 
@@ -68,6 +70,73 @@ class Test(unittest.TestCase):
         self.assertFalse(m.denied((200,{'code':'42501'}),'42501'))
         self.assertFalse(m.denied((403,{'code':'PGRST301'}),'42501'))
         self.assertFalse(m.denied((403,[]),'42501'))
+        self.assertFalse(m.denied((500,{'code':'42501'}),'42501'))
+        self.assertFalse(m.denied((500,{'code':'PT409'}),'PT409'))
+    def test_foreign_party_response_exact(self):
+        expected={'code':'P0002','message':'Customer party not found','details':None,'hint':None}
+        evidence, matched=m.foreign_party_response((500,expected))
+        self.assertTrue(matched)
+        self.assertEqual(evidence,dict(http_status=500,sqlstate='P0002',expected_message=True))
+        for response in ((200,expected),(400,expected),(404,expected),(502,expected),
+                         (500,dict(expected,code='XX000')),(500,dict(expected,code='42501')),
+                         (500,dict(expected,message='other error')),(500,{'code':'P0002'}),
+                         (500,None),(500,[]),(500,{'code':'sensitive payload','message':'raw data'})):
+            with self.subTest(status=response[0],body=response[1]):
+                self.assertFalse(m.foreign_party_response(response)[1])
+        safe,_=m.foreign_party_response((500,{'code':'sensitive payload','message':'raw data','hint':'secret'}))
+        self.assertEqual(safe,dict(http_status=500,sqlstate=None,expected_message=False))
+    def test_postgrest_http_error_transport_mapping(self):
+        # Exercise the real HTTPError decoding path, not a mocked classifier.
+        # The payload is a documented PostgREST-shaped fixture, not hosted traffic.
+        api=m.API('https://'+m.b3.REF+'.supabase.co',jwt({'ref':m.b3.REF,'role':'anon'}),jwt({'ref':m.b3.REF,'role':'service_role'}))
+        body={'code':'P0002','message':'Customer party not found','details':None,'hint':None}
+        err=HTTPError(api.origin+'/rest/v1/rpc/register_service_customer_asset',500,'Internal Server Error',{},io.BytesIO(json.dumps(body).encode()))
+        with patch.object(api.opener,'open',side_effect=err):
+            response=api.rpc('register_service_customer_asset',{},'fixture-token')
+        self.assertEqual(response,(500,body)); self.assertTrue(m.foreign_party_response(response)[1])
+        with patch.object(api.opener,'open',side_effect=URLError('offline')):
+            with self.assertRaises(m.b3.Stop): api.rpc('register_service_customer_asset',{},'fixture-token')
+    def test_foreign_party_probe_requires_readback(self):
+        p=m.plan(TAG); employee=str(uuid4()); rec={'machine_id':str(uuid4()),'relationship_id':str(uuid4())}
+        counts=dict(m.EXPECTED,machines=1,relationships=1,audits=1,reservations=1)
+        good=(500,{'code':'P0002','message':'Customer party not found','details':'never upload','hint':'never upload'})
+        for response,after,snapshot,expected in ((good,counts,'before',True),
+                (good,dict(counts,machines=2),'before',False),(good,counts,'changed',False),
+                ((200,{}),counts,'before',False),((500,{'code':'XX000'}),counts,'before',False)):
+            with self.subTest(status=response[0],after=after,snapshot=snapshot),tempfile.TemporaryDirectory() as d:
+                db=Mock(); api=Mock(); api.rpc.return_value=response
+                with patch.object(m,'OUT',Path(d)),patch.object(m,'scope',side_effect=[counts,after]),patch.object(m,'asset_snapshot',side_effect=['before',snapshot]):
+                    self.assertEqual(m.foreign_party_probe(db,api,p,employee,'fixture-token',rec),expected)
+                call=api.rpc.call_args.args; self.assertEqual(call[0],'register_service_customer_asset'); self.assertEqual(call[2],'fixture-token')
+                self.assertEqual(call[1],m.registration(p,employee,serial=1,key='foreign-party',party=1))
+                self.assertNotEqual(call[1]['p_key'],m.registration(p,employee)['p_key'])
+                raw=(Path(d)/'foreign-party-evidence.json').read_text(); self.assertNotIn('never upload',raw); self.assertNotIn('fixture-token',raw)
+                self.assertEqual(json.loads(raw)['scope_unchanged'],counts==after)
+                self.assertEqual(json.loads(raw)['asset_rows_unchanged'],snapshot=='before')
+    def test_foreign_party_probe_read_failure(self):
+        db=Mock(); api=Mock(); p=m.plan(TAG); employee=str(uuid4())
+        with tempfile.TemporaryDirectory() as d,patch.object(m,'OUT',Path(d)),patch.object(m,'scope',side_effect=m.b3.Stop('db read failed')):
+            with self.assertRaises(m.b3.Stop): m.foreign_party_probe(db,api,p,employee,'token',{})
+            api.rpc.assert_not_called()
+            self.assertIsNone(json.loads((Path(d)/'foreign-party-evidence.json').read_text())['scope_unchanged'])
+    def test_foreign_party_probe_post_dispatch_read_failure(self):
+        db=Mock(); api=Mock(); p=m.plan(TAG); employee=str(uuid4())
+        api.rpc.return_value=(500,{'code':'P0002','message':'Customer party not found'})
+        with tempfile.TemporaryDirectory() as d,patch.object(m,'OUT',Path(d)),patch.object(m,'scope',side_effect=[dict(m.EXPECTED),m.b3.Stop('db read failed')]),patch.object(m,'asset_snapshot',return_value='before'):
+            with self.assertRaises(m.b3.Stop): m.foreign_party_probe(db,api,p,employee,'token',{})
+            api.rpc.assert_called_once()
+            recorded=json.loads((Path(d)/'foreign-party-evidence.json').read_text())
+            self.assertTrue(recorded['response_matches']); self.assertIsNone(recorded['scope_unchanged']); self.assertIsNone(recorded['asset_rows_unchanged'])
+    def test_asset_snapshot_exact_rows(self):
+        p=m.plan(TAG); rec={'machine_id':str(uuid4()),'relationship_id':str(uuid4())}; db=Mock()
+        rows=dict(machine={'id':rec['machine_id'],'model':'original'},relationship={'id':rec['relationship_id']},audits=[{'id':'a'}],reservations=[{'serial_key':'s'}])
+        changed=dict(rows,machine=dict(rows['machine'],model='changed'))
+        db.read.side_effect=[json.dumps(rows),json.dumps(changed),json.dumps(dict(rows,audits=[]))]
+        self.assertNotEqual(m.asset_snapshot(db,p,rec),m.asset_snapshot(db,p,rec))
+        query=db.read.call_args.args[0]
+        for value in (rec['machine_id'],rec['relationship_id'],p['centers'][0],p['parties'][0]): self.assertIn(value,query)
+        self.assertTrue(query.startswith('SELECT jsonb_build_object('))
+        with self.assertRaises(m.b3.Stop): m.asset_snapshot(db,p,rec)
     def test_auth_rejection(self):
         self.assertTrue(m.auth_rejected((400,{'error_code':'invalid_credentials'}),{'invalid_credentials'}))
         self.assertFalse(m.auth_rejected((500,{'error_code':'invalid_credentials'}),{'invalid_credentials'}))
@@ -116,6 +185,15 @@ class Test(unittest.TestCase):
         self.assertTrue(any('ban_duration' in str(c) for c in api.call.call_args_list))
         self.assertTrue(any('/logout' in str(c) for c in api.call.call_args_list))
         db.sql.assert_called()
+    def test_retire_success_contract(self):
+        p=m.plan(TAG); ids={email:str(uuid4()) for email in p['emails']}; db=Mock(); api=Mock(); check=Mock()
+        api.call.return_value=(200,{}); db.read.return_value='t'
+        with tempfile.TemporaryDirectory() as d,patch.object(m,'OUT',Path(d)),patch.object(m,'users',return_value=ids),patch.object(m,'scope',return_value=m.EXPECTED):
+            m.retire(db,api,p,['fixture-token'],check,True)
+            evidence=json.loads((Path(d)/'retirement.json').read_text())
+            self.assertTrue(all(evidence['flags'].values())); self.assertEqual(evidence['errors'],[])
+            self.assertEqual(evidence['counts'],m.EXPECTED); self.assertFalse((Path(d)/'containment-status.json').exists())
+        self.assertEqual([c.args for c in check.check.call_args_list],[(n,True) for n in ('retirement.centers-inactive','retirement.roles-demoted','retirement.auth-banned','retirement.refresh-revoked','retirement.retained-records')])
     def test_inventory(self):
         self.assertEqual(len(m.NAMES),41); self.assertEqual(len(set(m.NAMES)),41)
         with patch.object(m,'write'):

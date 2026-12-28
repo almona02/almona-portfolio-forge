@@ -161,7 +161,20 @@ class API:
 
 def ok(r): return 200<=r[0]<300
 def denied(r,code):
-    return r[0] in {'42501':(401,403),'PT409':(409,),'P0002':(400,404)}.get(code,()) and isinstance(r[1],dict) and r[1].get('code')==code
+    return r[0] in {'42501':(401,403),'PT409':(409,)}.get(code,()) and isinstance(r[1],dict) and r[1].get('code')==code
+
+def foreign_party_response(r):
+    # PostgREST maps P0* (other than P0001) to HTTP 500. This one
+    # business denial has a pinned SQLSTATE and message in the frozen B3 body.
+    # Never treat arbitrary server errors as authorization success.
+    status, body = r
+    code = body.get('code') if isinstance(body,dict) else None
+    message_matches = isinstance(body,dict) and body.get('message')=='Customer party not found'
+    result = dict(http_status=status if type(status) is int and 100<=status<=599 else None,
+                  sqlstate=code if isinstance(code,str) and re.fullmatch(r'[A-Z0-9]{5}',code) else None,
+                  expected_message=message_matches)
+    return result, type(status) is int and status==500 and code=='P0002' and message_matches
+
 def auth_rejected(r,codes):
     return r[0] in (400,401,403,422) and isinstance(r[1],dict) and r[1].get('error_code',r[1].get('code')) in codes
 
@@ -252,6 +265,40 @@ def receipt(r,relationship):
     require(ok(r) and isinstance(r[1],dict) and r[1].get('relationship_type')==relationship,'registration receipt invalid')
     uuid(r[1].get('machine_id')); uuid(r[1].get('relationship_id'))
     return r[1]
+
+def asset_snapshot(db,p,rec):
+    # Exact synthetic record only. Compare full rows in memory; never upload
+    # response messages, record contents or customer data.
+    mid=q(uuid(rec['machine_id'])); rid=q(uuid(rec['relationship_id']))
+    center=q(uuid(p['centers'][0])); party=q(uuid(p['parties'][0]))
+    rows=json.loads(db.read(f"""SELECT jsonb_build_object(
+      'machine',(SELECT to_jsonb(m) FROM public.machines m WHERE m.id={mid} AND m.as002b3_center_id={center}),
+      'relationship',(SELECT to_jsonb(r) FROM public.asset_party_relationship r WHERE r.id={rid} AND r.machine_id={mid} AND r.service_center_id={center} AND r.party_id={party}),
+      'audits',(SELECT coalesce(jsonb_agg(to_jsonb(h) ORDER BY h.id),'[]'::jsonb) FROM public.asset_party_relationship_audit h WHERE h.relationship_id={rid}),
+      'reservations',(SELECT coalesce(jsonb_agg(to_jsonb(s) ORDER BY s.serial_key),'[]'::jsonb) FROM admin_private.as002b3_serial_reservation s WHERE s.account_free_machine_id={mid}));"""))
+    require(isinstance(rows,dict) and set(rows)=={'machine','relationship','audits','reservations'}
+            and isinstance(rows['machine'],dict) and isinstance(rows['relationship'],dict)
+            and isinstance(rows['audits'],list) and len(rows['audits'])==1
+            and isinstance(rows['reservations'],list) and len(rows['reservations'])==1,
+            'synthetic asset snapshot incomplete')
+    return b3.digest(b3.canonical(rows))
+
+def foreign_party_probe(db,api,p,employee,token,rec):
+    evidence=dict(http_status=None,sqlstate=None,expected_message=False,
+                  response_matches=False,scope_unchanged=None,asset_rows_unchanged=None)
+    write('foreign-party-evidence.json',evidence)
+    before=scope(db,p); rows=asset_snapshot(db,p,rec)
+    # Use a fresh logical registration rather than relying on a key or serial
+    # that has already committed. The foreign party is the only invalid field.
+    body=registration(p,employee,serial=1,key='foreign-party',party=1)
+    result=api.rpc('register_service_customer_asset',body,token)
+    safe,matched=foreign_party_response(result)
+    evidence.update(safe,response_matches=matched)
+    write('foreign-party-evidence.json',evidence)
+    evidence['scope_unchanged']=scope(db,p)==before
+    evidence['asset_rows_unchanged']=asset_snapshot(db,p,rec)==rows
+    write('foreign-party-evidence.json',evidence)
+    return matched and evidence['scope_unchanged'] and evidence['asset_rows_unchanged']
 
 def retired_db(db,p):
     ids=sql_list(users(db,p).values()); cs=sql_list(p['centers'])
@@ -356,7 +403,7 @@ def execute(db,api,p):
         ck.check('registration.same-party-check',ok(r:=serial_check(tokens[1])) and r[1]=={'state':'existing','asset':a})
         ck.check('registration.cross-center-check',ok(r:=serial_check(tokens[3],1,1)) and isinstance(r[1],dict) and r[1].get('state')=='review_required' and set(r[1])=={'state','advisory'})
         ck.check('registration.cross-center-list',denied(listing(tokens[3]),'42501'))
-        ck.check('registration.foreign-party',denied(reg(registration(p,sales,party=1),tokens[0]),'P0002'))
+        ck.check('registration.foreign-party',foreign_party_probe(db,api,p,sales,tokens[0],a))
         ck.check('registration.expected-employee',denied(reg(dict(rs,p_expected_employee=support),tokens[0]),'42501'))
         for name,i in [('customer',4),('technician',5),('no-membership',6)]:
             ck.check('registration.'+name,denied(reg(registration(p,ids[i]),tokens[i]),'42501'))
