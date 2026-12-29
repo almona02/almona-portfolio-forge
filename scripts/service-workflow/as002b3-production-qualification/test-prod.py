@@ -29,7 +29,7 @@ EVENT={'action':'labeled','number':197,'label':{'name':p.PRE_LABEL},'pull_reques
     'number':197,'draft':True,'state':'open','merged':False,
     'head':{'sha':SHA,'ref':p.b3.BRANCH,'repo':{'full_name':p.b3.REPO}},
     'base':{'sha':p.b3.BASE,'ref':'main','repo':{'full_name':p.b3.REPO}}}}
-APPROVAL=dict(repository=p.b3.REPO,pr=197,candidate_sha=SHA,production_ref=p.REF,scope='AS-002B3-PROD-SQL',
+APPROVAL=dict(repository=p.b3.REPO,pr=197,candidate_sha=SHA,production_ref=p.REF,scope='AS-002B3-PROD-R2-SQL',production_sql_sha256=p.PRODUCTION_SQL_SHA256,
     managed_run=p.STG_RUN,managed_artifact=p.STG_ART,migration_sha256=p.b3.MIG_HASH,
     preflight_run=123,preflight_artifact=456,preflight_artifact_digest=HASH,catalog_sha256=FP,
     reviewed_privileged_readers_writers_and_trigger_side_effects=True,maintenance_window_confirmed=True,
@@ -210,7 +210,7 @@ class Offline(unittest.TestCase):
             if path.startswith('commits/'): return status
             raise AssertionError(path)
         good='\n'.join('A\t'+f for f in sorted(p.FILES))
-        def git(args): return good if args[1]=='diff' else ''
+        def git(args): return ('\n'.join('M\t'+f for f in sorted(p.R2_FILES)) if p.R1_PARENT in args else good) if args[1]=='diff' else ''
         with patch.object(p,'identity',return_value=(SHA,p.PRE_LABEL)),patch.object(p.b3,'cmd',side_effect=git),patch.object(p,'gh',side_effect=api),patch.object(p,'staging_evidence',return_value={}):
             p.gate()
             self.assertEqual(p.read('gate.json'),p.gate_record(SHA))
@@ -300,16 +300,26 @@ class Offline(unittest.TestCase):
             if path.startswith('commits/'): return statuses
             raise AssertionError(path)
         good='\n'.join('A\t'+f for f in sorted(p.FILES))
-        with patch.object(p,'identity',return_value=(SHA,p.PRE_LABEL)),patch.object(p.b3,'cmd',side_effect=lambda args:good if args[1]=='diff' else ''),patch.object(p,'gh',side_effect=api),patch.object(p,'staging_evidence',return_value={}):
+        with patch.object(p,'identity',return_value=(SHA,p.PRE_LABEL)),patch.object(p.b3,'cmd',side_effect=lambda args: ('\n'.join('M\t'+f for f in sorted(p.R2_FILES)) if p.R1_PARENT in args else good) if args[1]=='diff' else ''),patch.object(p,'gh',side_effect=api),patch.object(p,'staging_evidence',return_value={}):
             self.assertRaises(Stop,p.gate)
             newest['conclusion']='success'
             p.gate()
             self.assertEqual(p.read('gate.json'),p.gate_record(SHA))
             self.assertEqual(len(p.read('ci-runs.json')['workflow_runs']),len(rows))
 
+    def ticket_fixture(self,state='fresh'):
+        rows=[dict(kind='constraint',identity=p.EXTRA_FK,detail=copy.deepcopy(p.EXTRA_DETAIL)),
+              dict(kind='relation',identity='public.tickets',detail=dict(owner='postgres',kind='r',rls=True,force=False)),
+              dict(kind='policy',identity='public.tickets.tickets_manage_own',detail=dict(command='*',permissive=True,
+                  using_md5='d6d32338d5f49fe81a5710e6075f6c34',check_md5='d6d32338d5f49fe81a5710e6075f6c34'))]
+        if state=='recorded-verified-skip':
+            rows.append(dict(kind='trigger',identity='public.tickets.as002b3_legacy_asset_guard',detail=dict(internal=False,enabled='O')))
+        return rows
+
     def preflight_fixture(self,state='fresh'):
         inv=[dict(kind='constraint',identity='public.service_tickets.machine_fk',
                   detail=dict(machine_fk=True,columns=['machine_id']))]
+        inv+=self.ticket_fixture(state)
         ledger=dict(p.b3.LEDGER)
         if state=='recorded-verified-skip':
             ledger[p.b3.VERSION]=p.b3.NAME
@@ -324,6 +334,7 @@ class Offline(unittest.TestCase):
         with patch.object(p.b3,'preflight',return_value=snap):
             actual,fp=p.capture(db,SHA)
         self.assertEqual(actual,snap)
+        self.assertEqual(actual['production_sql_sha256'],p.PRODUCTION_SQL_SHA256)
         self.assertEqual(fp,p.digest(p.canonical(snap)))
         probes=p.read('preflight-column-probes.json')
         checked={(r['table'],c) for r in probes for c in r['columns'] if r['pass'] is True}
@@ -393,10 +404,10 @@ class Offline(unittest.TestCase):
             db.sql.assert_not_called()
 
     def test_reviewed_preflight_reconciles(self):
-        snap={'state':'fresh','catalog':['fixture'],'ledger':dict(p.b3.LEDGER)}
+        snap={'state':'fresh','catalog':self.ticket_fixture(),'ledger':dict(p.b3.LEDGER),'production_sql_sha256':p.PRODUCTION_SQL_SHA256}
         fp=p.digest(p.canonical(snap)); a=dict(APPROVAL,catalog_sha256=fp)
         ev={'packet.json':dict(verdict='PREFLIGHT_READY',stage='read-only review required',candidate_sha=SHA,
-              production_ref=p.REF,catalog_sha256=fp,migration_sha256=p.b3.MIG_HASH,release_authority='NONE'),
+              production_ref=p.REF,catalog_sha256=fp,migration_sha256=p.b3.MIG_HASH,production_sql_sha256=p.PRODUCTION_SQL_SHA256,release_authority='NONE'),
             'preflight-inventory.json':snap,'preflight-identity.json':dict(candidate_sha=SHA,production_ref=p.REF,catalog_sha256=fp,state='fresh'),
             'gate.json':p.gate_record(SHA),'connection.json':dict(production_ref=p.REF,tls='verify-full',status='verified'),
             'preflight-observed-catalog.json':snap['catalog'],'preflight-observed-ledger.json':snap['ledger'],
@@ -494,12 +505,12 @@ class Offline(unittest.TestCase):
         self.assertFalse(self.rec.exists())
 
     def db_fixture(self,mode='fresh'):
-        snap={'state':mode,'legacy_function_metadata':{'fixture':1},'ledger':{},'catalog':['fixture']}
+        snap={'state':mode,'legacy_function_metadata':{'fixture':1},'ledger':{},'catalog':self.ticket_fixture(mode),'production_sql_sha256':p.PRODUCTION_SQL_SHA256}
         db=Mock()
         db.ledger.return_value={p.b3.VERSION:p.b3.NAME}
-        db.inventory.return_value=['post']
+        db.inventory.return_value=self.ticket_fixture('recorded-verified-skip')
         db.read.return_value='t'
-        db.sql.side_effect=lambda sql,**kw: '\n'.join('PASS '+x for x in p.acceptance.EXPECTED)+'\nROLLBACK COMPLETE' if 'ROLLBACK COMPLETE' in sql else ''
+        db.sql.side_effect=lambda sql,**kw: '\n'.join('PASS '+x for x in p.EXPECTED)+'\nROLLBACK COMPLETE' if 'ROLLBACK COMPLETE' in sql else ''
         return db,snap,p.digest(p.canonical(snap))
 
     def test_apply_fresh_verify_before_ledger(self):
@@ -510,13 +521,13 @@ class Offline(unittest.TestCase):
             order.append('ledger' if 'INSERT INTO supabase_migrations.schema_migrations' in s else 'sql')
             return original(s,**kw)
         db.sql.side_effect=sql
-        with patch.object(p.b3,'verify_catalog',side_effect=lambda db:order.append('verify')),patch.object(p.b3,'legacy_acl',return_value=snap['legacy_function_metadata']):
+        with patch.object(p,'prod_verify_catalog',side_effect=lambda db:order.append('verify')),patch.object(p.b3,'legacy_acl',return_value=snap['legacy_function_metadata']):
             p.apply_connected(db,SHA,fp,snap)
         self.assertEqual(order[:3],['sql','verify','ledger'])
         self.assertEqual(db.sql.call_count,3)
         self.assertEqual(p.read('packet.json')['verdict'],'PRODUCTION_SQL_QUALIFIED')
         self.assertEqual(p.read('packet.json')['release_authority'],'NONE')
-        self.assertEqual(p.read('sql-results.json')['pass'],43)
+        self.assertEqual(p.read('sql-results.json')['pass'],50)
         self.assertEqual(p.read('cleanup.json'),{'zero_scoped_residue':True})
         residue=db.read.call_args_list[-1].args[0]
         self.assertIn('public.subscriptions',residue)
@@ -524,7 +535,7 @@ class Offline(unittest.TestCase):
 
     def test_recorded_skip(self):
         db,snap,fp=self.db_fixture('recorded-verified-skip')
-        with patch.object(p.b3,'verify_catalog'):
+        with patch.object(p,'prod_verify_catalog'):
             p.apply_connected(db,SHA,fp,snap)
         self.assertEqual(db.sql.call_count,1)
         self.assertNotIn('INSERT INTO supabase_migrations.schema_migrations',db.sql.call_args.args[0])
@@ -537,21 +548,21 @@ class Offline(unittest.TestCase):
 
     def test_catalog_failure_never_marks_ledger(self):
         db,snap,fp=self.db_fixture()
-        with patch.object(p.b3,'verify_catalog',side_effect=Stop('fixture catalog drift')),self.assertRaises(Stop):
+        with patch.object(p,'prod_verify_catalog',side_effect=Stop('fixture catalog drift')),self.assertRaises(Stop):
             p.apply_connected(db,SHA,fp,snap)
         self.assertEqual(db.sql.call_count,1)
         self.assertIn('migration process completed',p.read('apply-state.json')['state'])
 
     def test_legacy_drift_never_marks_ledger(self):
         db,snap,fp=self.db_fixture()
-        with patch.object(p.b3,'verify_catalog'),patch.object(p.b3,'legacy_acl',return_value={'changed':1}),self.assertRaises(Stop):
+        with patch.object(p,'prod_verify_catalog'),patch.object(p.b3,'legacy_acl',return_value={'changed':1}),self.assertRaises(Stop):
             p.apply_connected(db,SHA,fp,snap)
         self.assertEqual(db.sql.call_count,1)
 
     def test_acceptance_failure_checks_cleanup(self):
         db,snap,fp=self.db_fixture('recorded-verified-skip')
         db.sql.side_effect=Stop('fixture SQL failure')
-        with patch.object(p.b3,'verify_catalog'),self.assertRaises(Stop):
+        with patch.object(p,'prod_verify_catalog'),self.assertRaises(Stop):
             p.apply_connected(db,SHA,fp,snap)
         self.assertEqual(p.read('cleanup.json'),{'zero_scoped_residue':True})
         self.assertFalse((self.out/'packet.json').exists())
@@ -560,23 +571,102 @@ class Offline(unittest.TestCase):
         for failure in ('f',Stop('readback failed')):
             db,snap,fp=self.db_fixture('recorded-verified-skip')
             db.read.side_effect=['t',failure]
-            with patch.object(p.b3,'verify_catalog'),self.assertRaises(Stop):
+            with patch.object(p,'prod_verify_catalog'),self.assertRaises(Stop):
                 p.apply_connected(db,SHA,fp,snap)
             self.assertEqual(p.read('cleanup.json'),{'zero_scoped_residue':False})
 
     def test_inventory_mismatch_fails_even_with_rollback(self):
         db,snap,fp=self.db_fixture('recorded-verified-skip')
         db.sql.side_effect=None; db.sql.return_value='ROLLBACK COMPLETE'
-        with patch.object(p.b3,'verify_catalog'),self.assertRaises(Stop):
+        with patch.object(p,'prod_verify_catalog'),self.assertRaises(Stop):
             p.apply_connected(db,SHA,fp,snap)
         self.assertTrue(p.read('cleanup.json')['zero_scoped_residue'])
 
     def test_post_catalog_drift_fails(self):
         db,snap,fp=self.db_fixture('recorded-verified-skip')
-        db.inventory.side_effect=[['post'],['changed']]
-        with patch.object(p.b3,'verify_catalog'),self.assertRaises(Stop):
+        db.inventory.side_effect=[self.ticket_fixture('recorded-verified-skip'),['changed']]
+        with patch.object(p,'prod_verify_catalog'),self.assertRaises(Stop):
             p.apply_connected(db,SHA,fp,snap)
         self.assertFalse((self.out/'packet.json').exists())
+
+    def test_r2_exact_variant_and_frozen_base(self):
+        original=p.b3.MIG.read_bytes()
+        variant=p.production_sql()
+        self.assertEqual(p.digest(variant.encode()),p.PRODUCTION_SQL_SHA256)
+        self.assertEqual(variant.count("('tickets','machine_id')"),2)
+        self.assertEqual(variant.count('LOCK TABLE public.tickets IN ACCESS EXCLUSIVE MODE;'),1)
+        self.assertNotIn('DROP CONSTRAINT tickets_machine_id_fkey',variant)
+        self.assertNotIn('DISABLE TRIGGER',variant.upper())
+        self.assertEqual(variant.count('COMMIT;'),1)
+        self.assertIn(p.TICKET_FK_SQL,variant)
+        self.assertIn(p.TICKET_GUARD_SQL,variant)
+        self.assertEqual(p.digest(original),p.b3.MIG_HASH)
+        with patch.object(p,'PRODUCTION_SQL_SHA256','0'*64),self.assertRaises(Stop):
+            p.production_sql()
+
+    def test_r2_only_exact_fk_is_accepted(self):
+        exact=self.ticket_fixture()[0]
+        self.assertEqual(p.unknown_machine_fks([exact],{}),[])
+        for key,value in [('identity','public.tickets.other_fkey'),('detail',dict(p.EXTRA_DETAIL,valid=False)),
+                          ('detail',dict(p.EXTRA_DETAIL,definition_md5='a'*32)),('detail',dict(p.EXTRA_DETAIL,columns=['other']))]:
+            changed=copy.deepcopy(exact); changed[key]=value
+            self.assertEqual(len(p.unknown_machine_fks([changed],{})),1)
+        with self.assertRaises(Stop): p.ticket_catalog(self.ticket_fixture()[1:],'fresh')
+
+    def test_r2_guard_and_policy_drift(self):
+        p.ticket_catalog(self.ticket_fixture(),'fresh')
+        p.ticket_catalog(self.ticket_fixture('recorded-verified-skip'),'recorded-verified-skip')
+        for rows,mode in [(self.ticket_fixture(),'recorded-verified-skip'),(self.ticket_fixture('recorded-verified-skip'),'fresh')]:
+            with self.assertRaises(Stop): p.ticket_catalog(rows,mode)
+        rows=self.ticket_fixture(); rows[-1]['detail']['check_md5']='0'*32
+        with self.assertRaises(Stop): p.ticket_catalog(rows,'fresh')
+
+    def test_r2_staging_allowlist_restored_on_error(self):
+        old=p.b3.FK_ALLOW
+        with self.assertRaises(Stop):
+            with p.production_consumers():
+                self.assertEqual(p.b3.FK_ALLOW,old|{p.EXTRA_COL})
+                raise Stop('fixture')
+        self.assertIs(p.b3.FK_ALLOW,old)
+
+    def test_r2_approval_does_not_accept_r1_or_wrong_variant(self):
+        self.assertEqual(p.approval(json.dumps(APPROVAL),SHA),APPROVAL)
+        for a in [dict(APPROVAL,scope='AS-002B3-PROD-SQL'),dict(APPROVAL,production_sql_sha256=HASH),
+                  {k:v for k,v in APPROVAL.items() if k!='production_sql_sha256'}]:
+            with self.assertRaises(Stop): p.approval(json.dumps(a),SHA)
+
+    def test_r2_rollback_sql_inventory_and_scoped_residue(self):
+        from uuid import uuid4
+        ids=[str(uuid4()) for _ in range(13)]
+        tag='B3STG-'+'A'*32
+        sql=p.production_acceptance_sql(tag,ids)
+        self.assertEqual(len(p.EXPECTED),50)
+        self.assertEqual([line for line in sql.splitlines() if line.startswith("SELECT 'PASS ")],
+                         ["SELECT 'PASS "+n+"';" for n in p.EXPECTED])
+        self.assertIn("SQLSTATE '23503'",sql)
+        self.assertIn("SET LOCAL ROLE service_role;",sql)
+        self.assertIn("UPDATE public.tickets SET machine_id=mid",sql)
+        self.assertEqual(sql.count('ROLLBACK;'),1)
+        self.assertNotIn('COMMIT;',sql)
+        residue=p.residue_sql(tag,ids)
+        self.assertIn('public.tickets WHERE user_id IN',residue)
+        self.assertIn(tag,residue)
+
+    def test_r2_ledger_records_and_checks_actual_sql(self):
+        db,snap,fp=self.db_fixture()
+        with patch.object(p,'prod_verify_catalog'),patch.object(p.b3,'legacy_acl',return_value=snap['legacy_function_metadata']):
+            p.apply_connected(db,SHA,fp,snap)
+        ledger=db.sql.call_args_list[1].args[0]
+        self.assertIn(p.q(p.production_sql()),ledger)
+        self.assertTrue(any(p.PRODUCTION_SQL_SHA256 in c.args[0] for c in db.check.call_args_list))
+        self.assertEqual(p.read('production-sql-identity.json')['executed_sha256'],p.PRODUCTION_SQL_SHA256)
+
+    def test_r2_fails_closed_on_legacy_ticket_metadata_change(self):
+        db,snap,fp=self.db_fixture()
+        db.inventory.return_value[1]['detail']['rls']=False
+        with patch.object(p,'prod_verify_catalog'),patch.object(p.b3,'legacy_acl',return_value=snap['legacy_function_metadata']),self.assertRaises(Stop):
+            p.apply_connected(db,SHA,fp,snap)
+        self.assertEqual(db.sql.call_count,1)
 
     def test_packet_never_release_authority(self):
         p.packet('NO-GO','fixture')

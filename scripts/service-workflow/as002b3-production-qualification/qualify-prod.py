@@ -15,7 +15,7 @@ import subprocess
 import sys
 import tempfile
 from urllib.parse import urlsplit, unquote, parse_qsl
-from uuid import uuid4
+from uuid import UUID, uuid4, uuid5
 import zipfile
 
 HERE = Path(__file__).resolve().parent
@@ -27,11 +27,13 @@ sys.path.insert(0, str(HERE.parent/'as002b2-production-qualification'))
 from ci_evidence import check as ci_check, REQUIRED_WORKFLOWS
 
 PARENT = '792f246f3a438ae525b41a66814415179d8f1bab'
+R1_PARENT = '0687e8e2742411f2ead458690438996a35ebc9b2'
 REF = 'shfsebdncjnncqqnewfj'
 PRE_LABEL = 'as002b3-production-preflight'
 APPLY_LABEL = 'as002b3-production-qualification'
 PATH = '.github/workflows/as002b3-production-qualification.yml'
 FILES = {PATH} | {'scripts/service-workflow/as002b3-production-qualification/'+x for x in ('qualify-prod.py','test-prod.py')}
+R2_FILES = FILES-{PATH}
 OUT = ROOT/'.artifacts/as002b3-production-qualification'
 RECOVERY = ROOT/'.artifacts/as002b3-production-recovery/pre-cutover.dump.gpg'
 SQL_SHA = '41a2f708dee6ee88b918234815417a4d31969d13'
@@ -43,6 +45,128 @@ STG_CATALOG = '59a76abf0cd5ee86eec51c78a772006a7739059f5c61cb6b999042dec8fb403a'
 STG_COUNTS = dict(users=7,centers=3,parties=2,memberships=7,machines=3,relationships=3,
                   audits=3,reservations=3,profiles=7,identities=7,subscriptions=7,legacy_events=0,legacy_cases=0)
 require, q, digest, canonical = b3.require,b3.q,b3.digest,b3.canonical
+
+# R2 production-specific SQL variant: frozen source remains unmodified. The
+# actual executed bytes are separately pinned, approved, recorded, and verified.
+# Never drop or suspend the legacy FK. This is NOT the staging SQL hash.
+EXTRA_FK = 'public.tickets.tickets_machine_id_fkey'
+EXTRA_COL = 'public.tickets.machine_id'
+EXTRA_DETAIL = dict(columns=['machine_id'],definition_md5='9ba2151924314fb20c0b86738e3beed1',
+                    machine_fk=True,type='f',valid=True)
+PRODUCTION_SQL_SHA256 = '94319de32edaa6863f55f0cd7ba9655e72252c96355ccc4a2ee0ee300bfe41dd'
+TICKET_ASSERTIONS = ['prod-legacy-ticket-link-preserved','prod-ticket-b3-insert-denied',
+    'prod-ticket-b3-update-denied','prod-ticket-service-role-insert-denied',
+    'prod-ticket-service-role-update-denied','prod-ticket-orphan-fk-denied',
+    'prod-ticket-unchanged-after-denials']
+EXPECTED = acceptance.EXPECTED + TICKET_ASSERTIONS
+
+# Independent structural check, including exact referent and action. Run under
+# table locks inside the migration as well as in the read-only preflight.
+TICKET_FK_SQL = """(SELECT count(*)=1 FROM pg_catalog.pg_constraint k
+  JOIN pg_catalog.pg_attribute a ON a.attrelid=k.conrelid AND a.attnum=k.conkey[1]
+  JOIN pg_catalog.pg_attribute b ON b.attrelid=k.confrelid AND b.attnum=k.confkey[1]
+  WHERE k.conrelid='public.tickets'::regclass AND k.confrelid='public.machines'::regclass
+    AND k.conname='tickets_machine_id_fkey' AND k.contype='f'
+    AND cardinality(k.conkey)=1 AND cardinality(k.confkey)=1
+    AND a.attname='machine_id' AND a.atttypid='uuid'::regtype AND NOT a.attisdropped
+    AND b.attname='id' AND b.atttypid='uuid'::regtype AND NOT b.attisdropped
+    AND k.convalidated AND NOT k.condeferrable AND NOT k.condeferred
+    AND k.confdeltype='n' AND k.confupdtype='a' AND k.confmatchtype='s')
+  AND (SELECT count(*)=1 FROM pg_catalog.pg_constraint
+    WHERE conrelid='public.tickets'::regclass AND confrelid='public.machines'::regclass AND contype='f')
+  AND EXISTS(SELECT 1 FROM pg_catalog.pg_class WHERE oid='public.tickets'::regclass
+    AND relkind='r' AND relrowsecurity AND NOT relforcerowsecurity
+    AND pg_get_userbyid(relowner)=current_user)
+  AND (SELECT count(*)=1 FROM pg_catalog.pg_policy WHERE polrelid='public.tickets'::regclass)
+  AND EXISTS(SELECT 1 FROM pg_catalog.pg_policy p WHERE polrelid='public.tickets'::regclass
+    AND polname='tickets_manage_own' AND polcmd='*' AND polpermissive
+    AND polroles=ARRAY['authenticated'::regrole::oid]
+    AND md5(pg_get_expr(polqual,polrelid))='d6d32338d5f49fe81a5710e6075f6c34'
+    AND md5(pg_get_expr(polwithcheck,polrelid))='d6d32338d5f49fe81a5710e6075f6c34')"""
+TICKET_GUARD_SQL = """EXISTS(SELECT 1 FROM pg_catalog.pg_trigger t
+  JOIN pg_catalog.pg_attribute a ON a.attrelid=t.tgrelid AND a.attname='machine_id'
+  WHERE t.tgrelid='public.tickets'::regclass AND t.tgname='as002b3_legacy_asset_guard'
+    AND t.tgfoid=to_regprocedure('admin_private.as002b3_legacy_reference_guard()')
+    AND NOT t.tgisinternal AND t.tgenabled='O' AND t.tgtype=23
+    AND t.tgattr::text=a.attnum::text AND encode(t.tgargs,'hex')='6d616368696e655f696400')"""
+
+def production_sql():
+    raw=b3.MIG.read_bytes()
+    require(digest(raw)==b3.MIG_HASH,'frozen B3 source hash mismatch')
+    sql=raw.decode('utf-8')
+    # Both lists must receive precisely the same additional consumer. Reject
+    # any unexpected source layout rather than broaden the migration dynamically.
+    needle="('machine_duplicate_cases','candidate_machine_id')"
+    require(sql.count(needle)==2,'unexpected frozen consumer lists')
+    sql=sql.replace(needle,needle+",('tickets','machine_id')")
+    lock='LOCK TABLE public.machines IN ACCESS EXCLUSIVE MODE;'
+    require(sql.count(lock)==1 and sql.endswith('COMMIT;\n') and sql.count('COMMIT;')==1,
+            'unexpected frozen transaction layout')
+    sql=sql.replace(lock,lock+"\nLOCK TABLE public.tickets IN ACCESS EXCLUSIVE MODE;\n"
+        +"DO $prod_r2$ BEGIN IF ("+TICKET_FK_SQL+") IS DISTINCT FROM true THEN "
+        +"RAISE EXCEPTION 'AS-002B3 production tickets FK drift'; END IF; END $prod_r2$;")
+    sql=(sql[:-len('COMMIT;\n')]+"DO $prod_r2$ BEGIN IF ("+TICKET_FK_SQL+" AND "+TICKET_GUARD_SQL+
+        ") IS DISTINCT FROM true THEN RAISE EXCEPTION 'AS-002B3 production tickets FK or guard drift'; "
+        "END IF; END $prod_r2$;\nCOMMIT;\n")
+    require(digest(sql.encode('utf-8'))==PRODUCTION_SQL_SHA256,'production SQL variant hash mismatch')
+    return sql
+
+def ticket_catalog(inv,state):
+    require(state in ('fresh','recorded-verified-skip'),'unknown migration state')
+    matches=[f for f in inv if f['kind']=='constraint' and f['identity']==EXTRA_FK]
+    require(len(matches)==1 and matches[0]['detail']==EXTRA_DETAIL,'production tickets FK identity/definition drift')
+    relations=[f['detail'] for f in inv if f['kind']=='relation' and f['identity']=='public.tickets']
+    require(len(relations)==1 and relations[0]['owner']=='postgres' and relations[0]['kind']=='r'
+        and relations[0]['rls'] is True and relations[0]['force'] is False,'production tickets relation/RLS drift')
+    guards=[f for f in inv if f['kind']=='trigger' and f['identity'].startswith('public.tickets.')
+            and not f['detail']['internal']]
+    require((not guards if state=='fresh' else
+        len(guards)==1 and guards[0]['identity']=='public.tickets.as002b3_legacy_asset_guard'
+        and guards[0]['detail']['enabled']=='O'),'unexpected production tickets trigger')
+    # The reference and all pre-existing metadata remain intact. Require
+    # the observed ownership policy and no new custom trigger side effects.
+    policy_rows=[f for f in inv if f['kind']=='policy' and f['identity'].startswith('public.tickets.')]
+    require(len(policy_rows)==1 and policy_rows[0]['identity']=='public.tickets.tickets_manage_own','production tickets ownership policy identity drift')
+    policies=[f['detail'] for f in policy_rows]
+    require(len(policies)==1 and policies[0]['command']=='*' and policies[0]['permissive'] is True
+        and policies[0]['using_md5']==policies[0]['check_md5']=='d6d32338d5f49fe81a5710e6075f6c34',
+        'production tickets ownership policy drift')
+    return matches[0]
+
+def ticket_legacy_metadata(inv):
+    return [f for f in inv if (f['identity']=='public.tickets' or f['identity']=='public.tickets_pkey'
+        or f['identity'].startswith('public.tickets.')) and f['identity']!='public.tickets.as002b3_legacy_asset_guard']
+
+@contextmanager
+def production_consumers():
+    # Only this production process uses the additional consumer. Staging's
+    # source, default allowlist and qualified artifacts remain unchanged.
+    original=b3.FK_ALLOW
+    require(EXTRA_COL not in original,'unexpected staging consumer set')
+    b3.FK_ALLOW=original|{EXTRA_COL}
+    try: yield
+    finally: b3.FK_ALLOW=original
+
+def prod_preflight(db):
+    with production_consumers(): snap=b3.preflight(db)
+    ticket_catalog(snap['catalog'],snap['state'])
+    db.check(TICKET_FK_SQL,'production tickets FK structural drift')
+    if snap['state']=='recorded-verified-skip':
+        db.check(TICKET_GUARD_SQL,'production tickets guard drift')
+        verify_execution_ledger(db)
+    snap['production_sql_sha256']=PRODUCTION_SQL_SHA256
+    return snap
+
+def prod_verify_catalog(db):
+    with production_consumers(): b3.verify_catalog(db)
+    ticket_catalog(db.inventory(),'recorded-verified-skip')
+    db.check(TICKET_FK_SQL+' AND '+TICKET_GUARD_SQL,'production tickets FK or guard drift')
+
+def verify_execution_ledger(db):
+    db.check("EXISTS(SELECT 1 FROM supabase_migrations.schema_migrations WHERE version="+q(b3.VERSION)
+        +" AND name="+q(b3.NAME)+" AND cardinality(statements)=1 AND "
+        "encode(pg_catalog.sha256(convert_to(statements[1],'UTF8')),'hex')="+q(PRODUCTION_SQL_SHA256)+")",
+        'actual production migration SQL ledger hash mismatch')
 
 def hex64(x): return isinstance(x,str) and re.fullmatch(r'[0-9a-f]{64}',x) is not None
 def positive_int(x): return type(x) is int and x>0
@@ -56,7 +180,7 @@ def read(name): return json.loads((OUT/name).read_text(encoding='utf-8'))
 def packet(verdict,stage,**details):
     write('packet.json',dict(verdict=verdict,stage=stage,release_authority='NONE',
           repository=b3.REPO,pr=197,candidate_sha=os.getenv('CANDIDATE_SHA',''),
-          production_ref=REF,migration_sha256=b3.MIG_HASH,**details))
+          production_ref=REF,migration_sha256=b3.MIG_HASH,production_sql_sha256=PRODUCTION_SQL_SHA256,**details))
     print(verdict+': '+stage,flush=True)
 
 def event_ok(event,sha,label):
@@ -75,6 +199,7 @@ def identity():
         'workflow identity mismatch')
     require(event_ok(json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text()),sha,label),'PR event mismatch')
     require(b3.cmd(['git','rev-parse','HEAD'])==sha and digest(b3.MIG.read_bytes())==b3.MIG_HASH,'checkout or migration mismatch')
+    production_sql()
     return sha,label
 
 def gh(path):
@@ -176,7 +301,7 @@ def staging_evidence():
                 managed_artifact=STG_ART,managed_digest=STG_DIGEST,staging_catalog_sha256=STG_CATALOG)
 
 def gate_record(sha):
-    return dict(sha=sha,parent=PARENT,base=b3.BASE,delta=sorted(FILES),
+    return dict(sha=sha,parent=PARENT,r1_parent=R1_PARENT,base=b3.BASE,delta=sorted(FILES),r2_delta=sorted(R2_FILES),production_sql_sha256=PRODUCTION_SQL_SHA256,
         sql_run=SQL_RUN,sql_artifact=SQL_ART,sql_digest=SQL_DIGEST,managed_run=STG_RUN,
         managed_artifact=STG_ART,managed_digest=STG_DIGEST,staging_catalog_sha256=STG_CATALOG)
 
@@ -185,6 +310,9 @@ def gate():
     b3.cmd(['git','merge-base','--is-ancestor',PARENT,sha])
     delta=b3.cmd(['git','diff','--name-status','--no-renames',PARENT,sha]).splitlines()
     require(set(delta)=={'A\t'+p for p in FILES} and len(delta)==len(FILES),'unexpected production delta')
+    b3.cmd(['git','merge-base','--is-ancestor',R1_PARENT,sha])
+    r2_delta=b3.cmd(['git','diff','--name-status','--no-renames',R1_PARENT,sha]).splitlines()
+    require(set(r2_delta)=={'M\t'+p for p in R2_FILES} and len(r2_delta)==len(R2_FILES),'unexpected R2 delta')
     live=gh('pulls/197')
     require(live.get('state')=='open' and live.get('draft') is True and live.get('merged') is False
         and live['head']['sha']==sha and live['head']['repo']['full_name']==b3.REPO
@@ -273,6 +401,7 @@ RESIDUE_EXISTING={
     'public.service_customer_party_audit':('to_jsonb(a)',),
     'public.machines':('id','serial_number','serial_number_raw','serial_canonical'),
     'public.admin_audit_log':('actor_id',),
+    'public.tickets':('id','user_id','title','description'),
     'public.subscriptions':('user_id',),
     'auth.identities':('user_id',),
     'auth.sessions':('user_id',),
@@ -290,7 +419,7 @@ def unknown_machine_fks(inv,ledger):
         if f['kind']!='constraint' or not f['detail']['machine_fk']:
             continue
         rel=f['identity'].rsplit('.',1)[0]; cols=f['detail']['columns']
-        allowed=(len(cols)==1 and rel+'.'+cols[0] in b3.FK_ALLOW)
+        allowed=(len(cols)==1 and rel+'.'+cols[0] in b3.FK_ALLOW) or (f['identity']==EXTRA_FK and f['detail']==EXTRA_DETAIL)
         recorded=(rel=='public.asset_party_relationship' and cols==['machine_id','service_center_id']
                   and ledger.get(b3.VERSION)==b3.NAME)
         if not (allowed or recorded):
@@ -299,7 +428,7 @@ def unknown_machine_fks(inv,ledger):
 
 def preflight_projections(state):
     checks={table:list(cols) for table,cols in RESIDUE_EXISTING.items()}
-    for fk in sorted(b3.FK_ALLOW):
+    for fk in sorted(b3.FK_ALLOW|{EXTRA_COL}):
         table,col=fk.rsplit('.',1)
         checks.setdefault(table,[]).append(col)
     if state=='recorded-verified-skip':
@@ -338,7 +467,7 @@ def capture(db,sha):
     unexpected=unknown_machine_fks(inv,ledger)
     write('preflight-unexpected-machine-fks.json',unexpected)
     require(not unexpected,'unreviewed machine FK consumer: '+json.dumps(unexpected,ensure_ascii=True,separators=(',',':')))
-    snap=b3.preflight(db)
+    snap=prod_preflight(db)
     require(snap['catalog']==inv and snap['ledger']==ledger,'catalog or ledger changed during preflight')
     preflight_read_probes(db,snap['state'])
     # Preserve a successful approval fingerprint only for the checked snapshot.
@@ -352,7 +481,7 @@ def approval(raw,sha):
     try: a=json.loads(raw)
     except (ValueError,TypeError): raise b3.Stop('missing or invalid production approval') from None
     require(type(a) is dict,'invalid approval')
-    expected=dict(repository=b3.REPO,pr=197,candidate_sha=sha,production_ref=REF,scope='AS-002B3-PROD-SQL',
+    expected=dict(repository=b3.REPO,pr=197,candidate_sha=sha,production_ref=REF,scope='AS-002B3-PROD-R2-SQL',production_sql_sha256=PRODUCTION_SQL_SHA256,
         managed_run=STG_RUN,managed_artifact=STG_ART,migration_sha256=b3.MIG_HASH,
         preflight_run=a.get('preflight_run'),preflight_artifact=a.get('preflight_artifact'),
         preflight_artifact_digest=a.get('preflight_artifact_digest'),catalog_sha256=a.get('catalog_sha256'),
@@ -378,7 +507,8 @@ def reviewed_preflight(a,sha):
     p=ev['packet.json']; snap=ev['preflight-inventory.json']; fp=a['catalog_sha256']
     require(p.get('verdict')=='PREFLIGHT_READY' and p.get('stage')=='read-only review required'
         and p.get('candidate_sha')==sha and p.get('production_ref')==REF and p.get('catalog_sha256')==fp
-        and p.get('migration_sha256')==b3.MIG_HASH and p.get('release_authority')=='NONE'
+        and p.get('migration_sha256')==b3.MIG_HASH and p.get('production_sql_sha256')==PRODUCTION_SQL_SHA256
+        and snap.get('production_sql_sha256')==PRODUCTION_SQL_SHA256 and p.get('release_authority')=='NONE'
         and ev['preflight-identity.json']==dict(candidate_sha=sha,production_ref=REF,catalog_sha256=fp,state=snap.get('state'))
         and snap.get('state') in ('fresh','recorded-verified-skip') and digest(canonical(snap))==fp
         and ev['preflight-observed-catalog.json']==snap.get('catalog')
@@ -388,6 +518,7 @@ def reviewed_preflight(a,sha):
             for table,cols in preflight_projections(snap['state'])]
         and ev['connection.json']==dict(production_ref=REF,tls='verify-full',status='verified')
         and ev['gate.json']==gate_record(sha),'reviewed preflight evidence mismatch')
+    ticket_catalog(snap['catalog'],snap['state'])
     return fp
 
 def preflight():
@@ -469,7 +600,7 @@ def backup():
         snap,current=capture(db,sha)
         require(current==fp,'production drift since review')
         result=recovery(env,db)
-        require(digest(canonical(b3.preflight(db)))==fp,'production catalog drift during backup')
+        require(digest(canonical(prod_preflight(db)))==fp,'production catalog drift during backup')
     result.update(candidate_sha=sha,catalog_sha256=fp,run_id=int(os.environ['GITHUB_RUN_ID']),
                   run_attempt=int(os.environ['GITHUB_RUN_ATTEMPT']))
     write('recovery.json',result)
@@ -492,32 +623,85 @@ def recovery_binding(sha,fp):
         and positive_int(art.get('size_in_bytes')),'encrypted recovery upload not verified')
     write('recovery-upload.json',dict(artifact=int(aid),digest=checksum,run_id=rid,run_attempt=attempt))
 
+def production_acceptance_sql(tag,ids):
+    source=acceptance.acceptance_sql(tag,ids)
+    customer=ids[4]; legacy=ids[-1]
+    tid=str(uuid5(UUID(legacy),'prod-r2-ticket'))
+    rejected=str(uuid5(UUID(legacy),'prod-r2-rejected-ticket'))
+    missing=str(uuid5(UUID(legacy),'prod-r2-missing-machine'))
+    marker=q(tag); title=q(tag)
+    uid=q(customer)
+    claims=q(json.dumps(dict(sub=customer,role='authenticated',is_anonymous=False),separators=(',',':')))
+    actor=f"""RESET ROLE;
+    PERFORM set_config('request.jwt.claim.sub',{uid},true);
+    PERFORM set_config('request.jwt.claim.role','authenticated',true);
+    PERFORM set_config('request.jwt.claims',{claims},true);
+    PERFORM set_config('request.jwt.claim',{claims},true);
+    SET LOCAL ROLE authenticated;"""
+    def insert(row,machine):
+        return f"INSERT INTO public.tickets(id,user_id,title,description,machine_id) VALUES({q(row)},{uid},{title},{marker},{machine})"
+    def deny(statement,state,name,message=None):
+        check=("IF SQLERRM <> "+q(message)+" THEN RAISE; END IF;") if message else "NULL;"
+        return (f"BEGIN {statement}; RAISE EXCEPTION 'unexpected success: {name}' USING ERRCODE='P0001'; "
+                f"EXCEPTION WHEN SQLSTATE '{state}' THEN {check} END;")
+    msg='Account-free machine linkage is not enabled in this workflow'
+    update=f"UPDATE public.tickets SET machine_id=mid WHERE id={q(tid)}"
+    hit=f"EXISTS(SELECT 1 FROM public.tickets WHERE id={q(tid)} AND user_id={uid} AND machine_id={q(legacy)})"
+    checks=[
+        actor,insert(tid,q(legacy))+';',
+        f"IF ({hit}) IS DISTINCT FROM true THEN RAISE EXCEPTION 'assertion prod-legacy-ticket-link-preserved'; END IF;",
+        deny(insert(rejected,'mid'),'42501',TICKET_ASSERTIONS[1],msg),
+        deny(update,'42501',TICKET_ASSERTIONS[2],msg),
+        'RESET ROLE; SET LOCAL ROLE service_role;',
+        deny(insert(rejected,'mid'),'42501',TICKET_ASSERTIONS[3],msg),
+        deny(update,'42501',TICKET_ASSERTIONS[4],msg),
+        'RESET ROLE;',
+        deny(insert(rejected,q(missing)),'23503',TICKET_ASSERTIONS[5]),
+        f"IF NOT ({hit}) OR EXISTS(SELECT 1 FROM public.tickets WHERE id={q(rejected)}) THEN "
+        "RAISE EXCEPTION 'assertion prod-ticket-unchanged-after-denials'; END IF;",
+    ]
+    ending="RESET ROLE; END $b3stg$;\nROLLBACK;"
+    output="SELECT 'ROLLBACK COMPLETE';"
+    require(source.count(ending)==1 and source.count(output)==1,'frozen acceptance layout mismatch')
+    return source.replace(ending,"\n".join(checks)+"\n"+ending).replace(output,
+        "\n".join("SELECT "+q('PASS '+name)+";" for name in TICKET_ASSERTIONS)+"\n"+output)
+
 def residue_sql(tag,ids):
     # The qualified rollback battery also exercises Auth-user triggers; verify
     # their subscription/identity/session effects separately on production.
     base=acceptance.residue_sql(tag,ids).rstrip().removesuffix(';')
     users=','.join(q(i) for i in ids[:7])
+    ticket_ids=','.join(q(str(uuid5(UUID(ids[-1]),suffix))) for suffix in ('prod-r2-ticket','prod-r2-rejected-ticket'))
+    missing_machine=q(str(uuid5(UUID(ids[-1]),'prod-r2-missing-machine')))
     return base+f"""
+      AND NOT EXISTS(SELECT 1 FROM public.machines WHERE id={missing_machine})
+      AND NOT EXISTS(SELECT 1 FROM public.tickets WHERE user_id IN ({users}) OR title={q(tag)} OR id IN ({ticket_ids}))
       AND NOT EXISTS(SELECT 1 FROM public.subscriptions WHERE user_id IN ({users}))
       AND NOT EXISTS(SELECT 1 FROM auth.identities WHERE user_id IN ({users}))
       AND NOT EXISTS(SELECT 1 FROM auth.sessions WHERE user_id IN ({users}))
       AND NOT EXISTS(SELECT 1 FROM auth.refresh_tokens WHERE user_id::text IN ({users}));"""
 
 def apply_connected(db,sha,fp,snap):
-    require(digest(canonical(snap))==fp,'production drift since review')
+    require(digest(canonical(snap))==fp and snap.get('production_sql_sha256')==PRODUCTION_SQL_SHA256,'production drift since review')
+    ticket_catalog(snap['catalog'],snap['state'])
     write('apply-state.json',dict(mode=snap['state'],state='not-started',migration_sha256=b3.MIG_HASH))
     if snap['state']=='fresh':
         write('apply-state.json',dict(mode='fresh',state='apply-attempted; outcome unknown until verified',migration_sha256=b3.MIG_HASH))
-        db.sql(b3.MIG.read_bytes().decode('utf-8'),timeout=240)
+        sql=production_sql()
+        write('production-sql-identity.json',dict(frozen_sha256=b3.MIG_HASH,executed_sha256=PRODUCTION_SQL_SHA256))
+        db.sql(sql,timeout=240)
         write('apply-state.json',dict(mode='fresh',state='migration process completed; ledger not yet verified',migration_sha256=b3.MIG_HASH))
-        b3.verify_catalog(db)
+        prod_verify_catalog(db)
         require(b3.legacy_acl(db)==snap['legacy_function_metadata'],'legacy function ACL/metadata changed')
-        db.sql("BEGIN; INSERT INTO supabase_migrations.schema_migrations(version,statements,name) VALUES ("+
-               q(b3.VERSION)+",'{}'::text[],"+q(b3.NAME)+"); COMMIT;")
+        require(ticket_legacy_metadata(db.inventory())==ticket_legacy_metadata(snap['catalog']),
+                'legacy tickets catalog changed beyond the B3 guard')
+        db.sql("BEGIN; SET LOCAL standard_conforming_strings=on; INSERT INTO supabase_migrations.schema_migrations(version,statements,name) VALUES ("+
+               q(b3.VERSION)+",ARRAY["+q(sql)+"]::text[],"+q(b3.NAME)+"); COMMIT;")
     else:
         require(snap['state']=='recorded-verified-skip','unknown migration state')
-        b3.verify_catalog(db)
+        prod_verify_catalog(db)
     require(db.ledger().get(b3.VERSION)==b3.NAME,'exact production ledger pair missing')
+    verify_execution_ledger(db)
     write('apply-state.json',dict(mode=snap['state'],state='catalog and exact ledger verified',migration_sha256=b3.MIG_HASH))
     write('post-ledger.json',db.ledger())
     post=db.inventory(); write('post-catalog.json',post)
@@ -525,18 +709,19 @@ def apply_connected(db,sha,fp,snap):
     require(db.read(residue_sql(tag,ids))=='t','fixture scope not vacant')
     write('fixture-scope.json',dict(tag=tag,ids=ids,mode='production rollback only'))
     try:
-        lines=db.sql(acceptance.acceptance_sql(tag,ids),timeout=150).splitlines()
-        require(lines==['PASS '+x for x in acceptance.EXPECTED]+['ROLLBACK COMPLETE'],'SQL assertion inventory mismatch')
-        write('sql-results.json',{'pass':len(acceptance.EXPECTED),'fail':0,'names':acceptance.EXPECTED})
+        lines=db.sql(production_acceptance_sql(tag,ids),timeout=150).splitlines()
+        require(lines==['PASS '+x for x in EXPECTED]+['ROLLBACK COMPLETE'],'SQL assertion inventory mismatch')
+        write('sql-results.json',{'pass':len(EXPECTED),'fail':0,'names':EXPECTED})
     finally:
         clean=False
         try: clean=db.read(residue_sql(tag,ids))=='t'
         finally: write('cleanup.json',{'zero_scoped_residue':clean})
         require(clean,'production rollback residue unknown or present')
-    b3.verify_catalog(db)
+    prod_verify_catalog(db)
+    verify_execution_ledger(db)
     require(db.ledger().get(b3.VERSION)==b3.NAME and db.inventory()==post,'post-qualification catalog/ledger drift')
     packet('PRODUCTION_SQL_QUALIFIED','production migration and rollback SQL passed; hosted managed qualification is staging only',
-           catalog_sha256=fp,post_catalog_sha256=digest(canonical(post)),assertions=len(acceptance.EXPECTED),
+           catalog_sha256=fp,post_catalog_sha256=digest(canonical(post)),assertions=len(EXPECTED),
            cleanup='zero scoped residue',retained_synthetic_records=0)
 
 def apply():
