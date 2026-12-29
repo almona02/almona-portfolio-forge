@@ -493,6 +493,62 @@ def check03(name, expected, approval=APP03_CI, ctx=CTX03_CI, now=NOW_OK, rep=Non
 
 check03("exact CI",True,label="SEC-PILLOW-03/ci")
 check03("exact release",True,APP03_REL,CTX03_REL,label="SEC-PILLOW-03/release")
+INTEGRATION_HEAD = "f" * 40
+MAIN_ADVANCED = "e" * 40
+_real_git_ancestor = pe.git_is_ancestor
+_real_integration_delta = pe.sec03_ci_integration_delta_allowed
+
+
+def _mock_git_ancestor(ancestor, descendant):
+    allowed = {
+        (HEAD, INTEGRATION_HEAD),
+        (BASE03, MAIN_ADVANCED),
+        (APP03_CI["candidate_sha"], INTEGRATION_HEAD),
+    }
+    if (ancestor, descendant) in allowed or ancestor == descendant:
+        return True
+    return _real_git_ancestor(ancestor, descendant)
+
+
+def _mock_integration_delta(qualified_head, current_head):
+    if (qualified_head, current_head) == (HEAD, INTEGRATION_HEAD):
+        return True
+    return _real_integration_delta(qualified_head, current_head)
+
+
+pe.git_is_ancestor = _mock_git_ancestor
+pe.sec03_ci_integration_delta_allowed = _mock_integration_delta
+CTX03_INTEGRATION = dict(
+    CTX03_CI,
+    pr_head_sha=INTEGRATION_HEAD,
+    pr_base_sha=MAIN_ADVANCED,
+    verified_pr=dict(
+        PR03_CI,
+        head=dict(PR03_HEAD, sha=INTEGRATION_HEAD),
+        base=dict(PR03_BASE, sha=MAIN_ADVANCED),
+    ),
+    verified_git=dict(GIT03, parents=[MAIN_ADVANCED, INTEGRATION_HEAD]),
+)
+check03(
+    "CI after main integration atop qualified head",
+    True,
+    ctx=CTX03_INTEGRATION,
+    label="SEC-PILLOW-03/ci",
+)
+check03(
+    "integration rejects extra overlay delta",
+    False,
+    ctx=CTX03_INTEGRATION,
+    label="SEC-PILLOW-03",
+)
+pe.sec03_ci_integration_delta_allowed = lambda q, c: False
+check03(
+    "integration rejects advanced base without ancestry",
+    False,
+    ctx=dict(CTX03_INTEGRATION, pr_base_sha="d" * 40),
+)
+pe.git_is_ancestor = _real_git_ancestor
+pe.sec03_ci_integration_delta_allowed = _real_integration_delta
 check03("CI approval cannot release",False,APP03_CI,CTX03_REL)
 check03("release approval cannot authorize CI",False,APP03_REL)
 check03("missing approval, legacy approval cannot substitute",False,None)

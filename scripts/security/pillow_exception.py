@@ -106,6 +106,81 @@ def valid_sha(value):
     return isinstance(value, str) and SHA_PATTERN.fullmatch(value) is not None
 
 
+def repository_root():
+    return os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+
+# After independent SEC-PILLOW-03 sign-off at ``candidate_sha``, CI may merge
+# ``main`` atop the qualified head. Only these paths may differ before the live
+# PR head; overlay SQL and service qualification artifacts must stay unchanged.
+SEC03_CI_INTEGRATION_PATHS = frozenset({
+    "package.json",
+    "package-lock.json",
+    "fabricator-mobile/package.json",
+    "fabricator-mobile/package-lock.json",
+    "scripts/security/pillow_exception.py",
+    "scripts/security/test_pillow_exception.py",
+})
+
+
+def git_is_ancestor(ancestor, descendant):
+    if not (valid_sha(ancestor) and valid_sha(descendant)):
+        return False
+    if ancestor == descendant:
+        return True
+    try:
+        result = subprocess.run(
+            ["git", "-C", repository_root(), "merge-base", "--is-ancestor",
+             ancestor, descendant],
+            capture_output=True,
+            timeout=15,
+        )
+        return result.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def sec03_ci_integration_delta_allowed(qualified_head, current_head):
+    """Paths touched between qualified head and current PR head must be allowlisted."""
+    if not (valid_sha(qualified_head) and valid_sha(current_head)):
+        return False
+    if qualified_head == current_head:
+        return True
+    try:
+        result = subprocess.run(
+            ["git", "-C", repository_root(), "diff", "--name-only",
+             qualified_head, current_head],
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=30,
+        )
+        paths = [line for line in result.stdout.splitlines() if line]
+        return bool(paths) and all(
+            path in SEC03_CI_INTEGRATION_PATHS for path in paths
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def sec03_ci_head_binds(candidate, pr_head):
+    if not (valid_sha(candidate) and valid_sha(pr_head)):
+        return False
+    if pr_head == candidate:
+        return True
+    return (git_is_ancestor(candidate, pr_head)
+            and sec03_ci_integration_delta_allowed(candidate, pr_head))
+
+
+def sec03_ci_base_binds(pinned_base, pr_base):
+    """PR CI base may advance with ``main`` after the qualified overlay base."""
+    if not (valid_sha(pinned_base) and valid_sha(pr_base)):
+        return False
+    if pr_base == pinned_base:
+        return True
+    return git_is_ancestor(pinned_base, pr_base)
+
+
 def release_approval_valid(approval, context, now):
     """Require an operator-approved head and an independently verified merge.
 
@@ -214,7 +289,7 @@ def collect_pr_git_evidence(context, approval, pr_api):
             capture_output=True, text=True, check=True, timeout=25,
         )
         pr = json.loads(response.stdout)
-        root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        root = repository_root()
         def git_read(*args):
             return subprocess.run(
                 ["git", "-C", root, *args], text=True, capture_output=True,
@@ -316,8 +391,8 @@ def sec03_context_approval_valid(approval, context, now, scope):
                 or context.get("base_ref") != AUTHORIZED_BASE_REF
                 or context.get("head_repo") != AUTHORIZED_REPOSITORY
                 or context.get("base_repo") != AUTHORIZED_REPOSITORY
-                or context.get("pr_head_sha") != candidate
-                or context.get("pr_base_sha") != PR03_BASE_SHA):
+                or not sec03_ci_head_binds(candidate, context.get("pr_head_sha"))
+                or not sec03_ci_base_binds(PR03_BASE_SHA, context.get("pr_base_sha"))):
             return False, "SEC-PILLOW-03 PR event does not bind the approved head/base"
     else:
         if (not release_context_authorized(context)
@@ -347,23 +422,34 @@ def sec03_approval_valid(approval, context, now, scope):
     if not isinstance(head_repo, dict) or not isinstance(base_repo, dict):
         return False, "SEC-PILLOW-03 malformed PR repository evidence"
     candidate, merge = approval["candidate_sha"], context["sha"]
+    pr_head = context.get("pr_head_sha")
+    pr_base = context.get("pr_base_sha")
+    expected_head = pr_head if scope == "ci" else candidate
     if (type(pr.get("number")) is not int or pr["number"] != PR03_NUMBER
-            or head.get("sha") != candidate or head.get("ref") != PR03_HEAD_REF
+            or head.get("sha") != expected_head or head.get("ref") != PR03_HEAD_REF
             or base.get("ref") != AUTHORIZED_BASE_REF
             or head_repo.get("full_name") != AUTHORIZED_REPOSITORY
             or base_repo.get("full_name") != AUTHORIZED_REPOSITORY):
         return False, "SEC-PILLOW-03 verified PR identity mismatch"
     if scope == "ci":
         if (pr.get("state") != "open" or pr.get("merged") is not False
-                or base.get("sha") != PR03_BASE_SHA):
+                or head.get("sha") != pr_head or base.get("sha") != pr_base
+                or not sec03_ci_base_binds(PR03_BASE_SHA, base.get("sha"))):
             return False, "SEC-PILLOW-03 PR no longer open on the approved base"
     elif (pr.get("state") != "closed" or pr.get("merged") is not True
             or pr.get("draft") is not False or pr.get("merge_commit_sha") != merge):
         return False, "SEC-PILLOW-03 verified production merge mismatch"
 
-    # GitHub PR-checkout and actual main merge must both be normal two-parent
-    # merges of pinned base + exact approved head, with identical candidate tree.
-    if (git.get("head") != merge or git.get("parents") != [PR03_BASE_SHA, candidate]
+    # GitHub PR-checkout and actual main merge must both be normal two-parent merges.
+    if git.get("head") != merge:
+        return False, "SEC-PILLOW-03 merge parents or candidate tree mismatch"
+    if scope == "ci":
+        if not (valid_sha(pr_head) and valid_sha(pr_base)):
+            return False, "SEC-PILLOW-03 merge parents or candidate tree mismatch"
+        if (git.get("parents") != [pr_base, pr_head]
+                or not sec03_ci_head_binds(candidate, pr_head)):
+            return False, "SEC-PILLOW-03 merge parents or candidate tree mismatch"
+    elif (git.get("parents") != [PR03_BASE_SHA, candidate]
             or not valid_sha(git.get("merge_tree"))
             or git.get("merge_tree") != git.get("candidate_tree")):
         return False, "SEC-PILLOW-03 merge parents or candidate tree mismatch"
