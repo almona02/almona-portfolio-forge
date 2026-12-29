@@ -347,6 +347,7 @@ def collect_pr_git_evidence(context, approval, pr_api):
             capture_output=True, text=True, check=True, timeout=25,
         )
         pr = json.loads(response.stdout)
+        context["verified_pr"] = pr
         root = repository_root()
         def git_read(*args):
             return subprocess.run(
@@ -358,9 +359,19 @@ def collect_pr_git_evidence(context, approval, pr_api):
             "head": git_read("rev-parse", "HEAD"),
             "parents": git_read("show", "-s", "--format=%P", merge).split(),
             "merge_tree": git_read("rev-parse", merge + "^{tree}"),
-            "candidate_tree": git_read("rev-parse", candidate + "^{tree}"),
         }
-        context["verified_pr"] = pr
+        ci_shallow = pr_api == PR03_API and sec03_scope(context) == "ci"
+        if ci_shallow:
+            # Shallow ``refs/pull/*/merge`` checkouts may not contain the qualified
+            # candidate object; CI binding already verified ancestry via compare.
+            try:
+                evidence["candidate_tree"] = git_read(
+                    "rev-parse", candidate + "^{tree}")
+            except subprocess.CalledProcessError:
+                evidence["candidate_tree"] = None
+        else:
+            evidence["candidate_tree"] = git_read(
+                "rev-parse", candidate + "^{tree}")
         context["verified_git"] = evidence
     except (OSError, ValueError, subprocess.SubprocessError):
         # Never output raw subprocess/network errors (may contain credentials).

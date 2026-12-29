@@ -549,6 +549,12 @@ check03(
 )
 pe.git_is_ancestor = _real_git_ancestor
 pe.sec03_ci_integration_delta_allowed = _real_integration_delta
+check03(
+    "CI shallow checkout without candidate tree object",
+    True,
+    ctx=dict(CTX03_CI, verified_git=dict(GIT03, candidate_tree=None)),
+    label="SEC-PILLOW-03/ci",
+)
 check03("CI approval cannot release",False,APP03_CI,CTX03_REL)
 check03("release approval cannot authorize CI",False,APP03_REL)
 check03("missing approval, legacy approval cannot substitute",False,None)
