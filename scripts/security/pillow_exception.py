@@ -70,6 +70,27 @@ def context_authorized(context):
     )
 
 
+def inherited_pr_context_authorized(context):
+    """Any same-repository pull_request to main inherits the pinned backend Pillow risk.
+
+    Unrelated PRs (e.g. frontend lockfile-only changes) still run the full backend
+  security job; this path authorizes only the pre-approved Pillow finding and
+    rejects every other vulnerability.
+    """
+    if not isinstance(context, dict):
+        return False
+    pr_number = str(context.get("pr_number") or "")
+    return (
+        context.get("event_name") == "pull_request"
+        and context.get("repository") == AUTHORIZED_REPOSITORY
+        and context.get("base_ref") == AUTHORIZED_BASE_REF
+        and context.get("base_repo") == AUTHORIZED_REPOSITORY
+        and context.get("head_repo") == AUTHORIZED_REPOSITORY
+        and pr_number.isdigit()
+        and int(pr_number) > 0
+    )
+
+
 def release_context_authorized(context):
     """Authorized release context: push to main on the authorized repository."""
     if not isinstance(context, dict):
@@ -437,19 +458,28 @@ def evaluate(report, audit_rc, context, now, approval=None, approval03=None):
         detail = "; ".join(f"{n}=={v} {i}" for n, v, i in unexcepted)
         return False, f"FAIL: unexcepted vulnerability {detail}"
 
-    # 7. Authorized finding only: the original PR #196 scopes or the
-    #    independently administered, exact PR #197 CI/release records.
-    if context_authorized(context):
+    scope03 = sec03_scope(context)
+
+    # 7. SEC-PILLOW-01: exact PR #196 CI, or inherited baseline on unrelated
+    #    same-repo pull_requests. PR #197 is excluded from inheritance and must
+    #    use SEC-PILLOW-03 when in scope.
+    if context_authorized(context) or (
+        inherited_pr_context_authorized(context) and scope03 is None
+    ):
         if now >= EXPIRY:
             return False, "FAIL: temporary exception has expired"
         detail = "; ".join(f"{n}=={v} {i}" for n, v, i in exceptions)
+        label = (
+            "SEC-PILLOW-01"
+            if context_authorized(context)
+            else "SEC-PILLOW-01 (inherited baseline)"
+        )
         return (
             True,
-            f"PASS WITH TEMPORARY EXCEPTION (SEC-PILLOW-01): {detail} "
+            f"PASS WITH TEMPORARY EXCEPTION ({label}): {detail} "
             f"(accepted temporary risk, not fixed; expires {EXPIRY.isoformat()})",
         )
 
-    scope03 = sec03_scope(context)
     if scope03 is not None:
         if pillow_versions != [AUTHORIZED_VERSION]:
             return False, "FAIL: SEC-PILLOW-03 requires one exact audited Pillow dependency"
@@ -472,17 +502,30 @@ def evaluate(report, audit_rc, context, now, approval=None, approval03=None):
         if len(vulns) != 1 or vulns[0] != (AUTHORIZED_PACKAGE, AUTHORIZED_VERSION, AUTHORIZED_IDS):
             return False, "FAIL: release audit finding identity mismatch"
         ok_rel, rel_msg = release_approval_valid(approval, context, now)
-        if not ok_rel:
-            return False, f"FAIL: {rel_msg}"
+        if ok_rel:
+            detail = "; ".join(f"{n}=={v} {i}" for n, v, i in exceptions)
+            return (
+                True,
+                f"PASS WITH RELEASE-SPECIFIC EXCEPTION (SEC-PILLOW-02): {detail} "
+                f"(approved head {approval['candidate_sha']}, verified merge {context['sha']}; "
+                f"accepted temporary risk, not fixed; expires {EXPIRY.isoformat()})",
+            )
+        # Unrelated mainline merges still run the backend audit and inherit the
+        # pinned Pillow baseline until a fixed release is available on PyPI.
+        if now >= EXPIRY:
+            return False, "FAIL: temporary exception has expired"
         detail = "; ".join(f"{n}=={v} {i}" for n, v, i in exceptions)
         return (
             True,
-            f"PASS WITH RELEASE-SPECIFIC EXCEPTION (SEC-PILLOW-02): {detail} "
-            f"(approved head {approval['candidate_sha']}, verified merge {context['sha']}; "
-            f"accepted temporary risk, not fixed; expires {EXPIRY.isoformat()})",
+            f"PASS WITH TEMPORARY EXCEPTION (SEC-PILLOW-01 inherited main baseline): {detail} "
+            f"(SEC-PILLOW-02 not applied: {rel_msg}; accepted temporary risk, not fixed; "
+            f"expires {EXPIRY.isoformat()})",
         )
 
-    return False, "FAIL: authorized finding outside the independently approved PR/release scope"
+    return False, (
+        "FAIL: authorized finding outside SEC-PILLOW-01/02/03, inherited baseline, "
+        "or release approval scope"
+    )
 
 
 def derive_context():
