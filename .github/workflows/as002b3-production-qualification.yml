@@ -1,0 +1,106 @@
+name: AS-002B3 Asset Party Production Qualification (operator gated)
+on:
+  pull_request:
+    types: [labeled]
+permissions:
+  contents: read
+  pull-requests: read
+  actions: read
+  statuses: read
+concurrency:
+  group: as002b3-production-only
+  cancel-in-progress: false
+jobs:
+  production:
+    if: github.repository == 'almona02/almona-portfolio-forge' && github.event.pull_request.number == 197 && github.event.pull_request.draft == true && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'feat/as002b3-asset-party-relationship' && github.event.pull_request.base.ref == 'main' && github.event.pull_request.base.sha == 'cfdd952c4106783db22ce44c1580d85e192b15d6' && (github.event.label.name == 'as002b3-production-preflight' || github.event.label.name == 'as002b3-production-qualification')
+    runs-on: ubuntu-26.04
+    environment: "almona main project / production"
+    timeout-minutes: 60
+    env:
+      CANDIDATE_SHA: ${{ github.event.pull_request.head.sha }}
+      MODE_LABEL: ${{ github.event.label.name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify immutable candidate, staging evidence and exact-head CI
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 scripts/service-workflow/as002b3-production-qualification/qualify-prod.py gate
+      - name: Verify runner-provided PostgreSQL 18 and encryption tools
+        run: |
+          set -euo pipefail
+          # The pinned image already supplies PostgreSQL 18; no apt repository assumption.
+          for utility in psql pg_dump pg_restore; do
+            version="$("$utility" --version)"
+            printf '%s\n' "$version"
+            if ! [[ "$version" =~ ^${utility}[[:space:]]+\(PostgreSQL\)[[:space:]]+18\. ]]; then
+              echo "Required PostgreSQL 18 client unavailable: $utility" >&2
+              exit 1
+            fi
+          done
+          for utility in gpg gpgconf openssl; do
+            command -v "$utility" >/dev/null
+          done
+      - name: Mandatory offline regressions
+        env:
+          REQUIRE_GPG_TEST: "1"
+        run: |
+          set -euo pipefail
+          python3 scripts/service-workflow/as002b3-production-qualification/test-prod.py
+      - name: Read-only production catalog preflight
+        if: github.event.label.name == 'as002b3-production-preflight'
+        env:
+          PROD_DB_URL: ${{ secrets.PROD_DB_URL }}
+          PROD_API_URL: ${{ secrets.PROD_SUPABASE_URL }}
+          PROD_DB_ROOT_CA_PEM: ${{ secrets.PROD_DB_ROOT_CA_PEM }}
+        run: |
+          set -euo pipefail
+          python3 scripts/service-workflow/as002b3-production-qualification/qualify-prod.py preflight
+      - name: Confirm reviewed preflight and capture encrypted recovery
+        if: github.event.label.name == 'as002b3-production-qualification'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PROD_DB_URL: ${{ secrets.PROD_DB_URL }}
+          PROD_API_URL: ${{ secrets.PROD_SUPABASE_URL }}
+          PROD_DB_ROOT_CA_PEM: ${{ secrets.PROD_DB_ROOT_CA_PEM }}
+          PROD_BACKUP_PASSPHRASE: ${{ secrets.PROD_BACKUP_PASSPHRASE }}
+          PROD_APPROVAL: ${{ vars.AS002B3_PROD_PREFLIGHT_APPROVAL }}
+        run: |
+          set -euo pipefail
+          python3 scripts/service-workflow/as002b3-production-qualification/qualify-prod.py backup
+      - name: Store verified encrypted recovery before mutation
+        if: github.event.label.name == 'as002b3-production-qualification'
+        id: recovery
+        uses: actions/upload-artifact@v4
+        with:
+          name: as002b3-production-recovery-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .artifacts/as002b3-production-recovery/pre-cutover.dump.gpg
+          if-no-files-found: error
+          include-hidden-files: true
+          retention-days: 30
+      - name: Apply exact B3 migration and rollback-only SQL qualification
+        if: github.event.label.name == 'as002b3-production-qualification'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PROD_DB_URL: ${{ secrets.PROD_DB_URL }}
+          PROD_API_URL: ${{ secrets.PROD_SUPABASE_URL }}
+          PROD_DB_ROOT_CA_PEM: ${{ secrets.PROD_DB_ROOT_CA_PEM }}
+          PROD_APPROVAL: ${{ vars.AS002B3_PROD_PREFLIGHT_APPROVAL }}
+          RECOVERY_ARTIFACT_ID: ${{ steps.recovery.outputs.artifact-id }}
+          RECOVERY_ARTIFACT_DIGEST: ${{ steps.recovery.outputs.artifact-digest }}
+        run: |
+          set -euo pipefail
+          python3 scripts/service-workflow/as002b3-production-qualification/qualify-prod.py apply
+      - name: Upload diagnostic or completed qualification evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: as002b3-production-qualification-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .artifacts/as002b3-production-qualification/
+          if-no-files-found: error
+          include-hidden-files: true
