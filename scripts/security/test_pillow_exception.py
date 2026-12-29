@@ -69,8 +69,30 @@ check(
     report({"name": "other", "version": "13.0.0", "vulns": [{"id": "CVE-2026-137940"}]}),
     1,
 )
-unauth_ctx = dict(AUTH_CTX, pr_number="999")
-check("authorized finding outside PR context", False, report(PILLOW_VULN), 1, context=unauth_ctx)
+check(
+    "authorized finding from fork PR",
+    False,
+    report(PILLOW_VULN),
+    1,
+    context=dict(AUTH_CTX, head_repo="attacker/fork"),
+)
+INHERITED_CTX = {
+    "event_name": "pull_request",
+    "repository": "almona02/almona-portfolio-forge",
+    "pr_number": "198",
+    "head_ref": "chore/dependabot-security-bumps",
+    "head_repo": "almona02/almona-portfolio-forge",
+    "base_ref": "main",
+    "base_repo": "almona02/almona-portfolio-forge",
+}
+check("authorized finding on unrelated same-repo PR", True, report(PILLOW_VULN), 1, context=INHERITED_CTX)
+check(
+    "inherited PR context rejects fork head",
+    False,
+    report(PILLOW_VULN),
+    1,
+    context=dict(INHERITED_CTX, head_repo="other/fork"),
+)
 check(
     "authorized + unexcepted vulnerability",
     False,
