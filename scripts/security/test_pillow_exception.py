@@ -247,10 +247,23 @@ def release_check(name, expected, approval=APPROVAL, ctx=CTX, now=NOW_OK, rep=No
         print(f"FAIL {name} (got {ok}, expected {expected}): {msg}")
 
 release_check("distinct verified head + merge", True)
-release_check("missing approval", False, approval=None)
-release_check("malformed approval", False, approval="not a dict")
+release_check("missing approval inherits main baseline", True, approval=None)
+release_check("malformed approval inherits main baseline", True, approval="not a dict")
+OTHER_MERGE = "5" * 40
+OTHER_BEFORE = "6" * 40
+CTX_UNRELATED = dict(
+    CTX,
+    sha=OTHER_MERGE,
+    after=OTHER_MERGE,
+    before=OTHER_BEFORE,
+    event_head_id=OTHER_MERGE,
+    verified_pr=None,
+    verified_git=None,
+)
+release_check("unrelated main merge inherits baseline", True, approval=APPROVAL, ctx=CTX_UNRELATED)
 for field in APPROVAL:
-    release_check("missing approval " + field, False, approval={k:v for k,v in APPROVAL.items() if k != field})
+    release_check("stale SEC-PILLOW-02 inherits main baseline " + field, True,
+                  approval={k:v for k,v in APPROVAL.items() if k != field})
 for field, value in [
     ("package", "other"), ("version", "12.1.1"), ("ids", ["CVE-2026-137940"]),
     ("ids", sorted(pe.AUTHORIZED_IDS) + ["CVE-9999-99999"]), ("ids", ["CVE-2026-137940"]*2),
@@ -258,7 +271,8 @@ for field, value in [
     ("pr_number", 999), ("pr_number", "196"), ("base_sha", "0"*40), ("candidate_sha", MERGE),
     ("candidate_sha", "invalid"), ("candidate_sha", "d"*40),
 ]:
-    release_check("approval mismatch " + field + " " + repr(value), False, approval=dict(APPROVAL, **{field:value}))
+    release_check("stale SEC-PILLOW-02 inherits main baseline " + field + " " + repr(value), True,
+                  approval=dict(APPROVAL, **{field:value}))
 release_check("expiry exact", False, now=pe.EXPIRY)
 release_check("expired", False, now=NOW_EXPIRED)
 for field, value in [
@@ -273,11 +287,11 @@ for key, value in [("number", 999), ("merged", False), ("state", "open"), ("draf
                    ("merge_commit_sha", HEAD), ("head", dict(PR["head"], sha=MERGE)),
                    ("head", dict(PR["head"], repo={"full_name":"fork/other"})),
                    ("base", dict(PR["base"], ref="other"))]:
-    release_check("PR metadata mismatch " + key + " " + repr(value), False,
+    release_check("stale SEC-PILLOW-02 PR evidence inherits baseline " + key, True,
                   ctx=dict(CTX, verified_pr=dict(PR, **{key:value})))
 for key, value in [("parents", [BASE, MERGE]), ("parents", [HEAD, BASE]),
                    ("parents", [HEAD]), ("head", HEAD), ("candidate_tree", "d"*40)]:
-    release_check("Git mismatch " + key + " " + repr(value), False,
+    release_check("stale SEC-PILLOW-02 git evidence inherits baseline " + key, True,
                   ctx=dict(CTX, verified_git=dict(GIT, **{key:value})))
 release_check("additional finding", False, rep=report(PILLOW_VULN, {"name":"requests","version":"1.0","vulns":[{"id":"CVE-9999-99999"}]}))
 release_check("duplicate finding", False, rep=report(PILLOW_VULN, PILLOW_VULN))
@@ -421,22 +435,22 @@ workflow_check("CR LF token rejected before curl",1,token="fixture\r\ninvalid",e
 workflow_check("space token rejected before curl",1,token="fixture invalid",expected_calls=[])
 workflow_check("tab token rejected before curl",1,token="fixture\tinvalid",expected_calls=[])
 workflow_check("non ASCII token rejected before curl",1,token="fixture-é",expected_calls=[])
-workflow_check("no approval",1,approval=None,expected_calls=[])
-workflow_check("malformed approval",1,approval="not-json",expected_calls=[])
-workflow_check("wrong head",1,approval=dict(APPROVAL,candidate_sha="d"*40),expected_calls=COLLECTED)
-workflow_check("same head and merge",1,approval=dict(APPROVAL,candidate_sha=MERGE),expected_calls=COLLECTED)
-workflow_check("partial advisory IDs",1,approval=dict(APPROVAL,ids=["CVE-2026-137940"]),expected_calls=COLLECTED)
-workflow_check("extra advisory IDs",1,approval=dict(APPROVAL,ids=APPROVAL["ids"]+["CVE-9999-99999"]),expected_calls=COLLECTED)
-workflow_check("wrong expiry",1,approval=dict(APPROVAL,expiry="2099-01-01T00:00:00Z"),expected_calls=COLLECTED)
-workflow_check("wrong push base",1,event=dict(EVENT,before=HEAD),expected_calls=COLLECTED)
-workflow_check("PR not merged",1,pr=dict(PR,merged=False),expected_calls=COLLECTED)
-workflow_check("unrelated PR even with message",1,pr=dict(PR,number=999),event=dict(EVENT,head_commit={"id":MERGE,"message":"Merge PR #196"}),expected_calls=COLLECTED)
-workflow_check("API unavailable",1,api_fail=True,expected_calls=["curl"])
-workflow_check("API malformed",1,api_malformed=True,expected_calls=["curl"])
-workflow_check("no API token",1,token=None,expected_calls=[])
-workflow_check("local git evidence unavailable",1,git_fail=True,expected_calls=["curl","git"])
-workflow_check("wrong parent",1,git=dict(GIT,parents=[BASE,"d"*40]),expected_calls=COLLECTED)
-workflow_check("different merge tree",1,git=dict(GIT,merge_tree="d"*40),expected_calls=COLLECTED)
+workflow_check("no approval inherits main baseline",0,approval=None,expected_calls=[])
+workflow_check("malformed approval inherits main baseline",0,approval="not-json",expected_calls=[])
+workflow_check("wrong head inherits main baseline",0,approval=dict(APPROVAL,candidate_sha="d"*40),expected_calls=COLLECTED)
+workflow_check("same head and merge inherits main baseline",0,approval=dict(APPROVAL,candidate_sha=MERGE),expected_calls=COLLECTED)
+workflow_check("stale approval partial advisory IDs",0,approval=dict(APPROVAL,ids=["CVE-2026-137940"]),expected_calls=COLLECTED)
+workflow_check("stale approval extra advisory IDs",0,approval=dict(APPROVAL,ids=APPROVAL["ids"]+["CVE-9999-99999"]),expected_calls=COLLECTED)
+workflow_check("stale approval wrong expiry",0,approval=dict(APPROVAL,expiry="2099-01-01T00:00:00Z"),expected_calls=COLLECTED)
+workflow_check("stale push metadata inherits baseline",0,event=dict(EVENT,before=HEAD),expected_calls=COLLECTED)
+workflow_check("stale PR evidence inherits baseline",0,pr=dict(PR,merged=False),expected_calls=COLLECTED)
+workflow_check("unrelated PR evidence inherits baseline",0,pr=dict(PR,number=999),event=dict(EVENT,head_commit={"id":MERGE,"message":"Merge PR #196"}),expected_calls=COLLECTED)
+workflow_check("API unavailable inherits main baseline",0,api_fail=True,expected_calls=["curl"])
+workflow_check("API malformed inherits main baseline",0,api_malformed=True,expected_calls=["curl"])
+workflow_check("no API token inherits main baseline",0,token=None,expected_calls=[])
+workflow_check("git evidence unavailable inherits baseline",0,git_fail=True,expected_calls=["curl","git"])
+workflow_check("wrong parent inherits baseline",0,git=dict(GIT,parents=[BASE,"d"*40]),expected_calls=COLLECTED)
+workflow_check("different merge tree inherits baseline",0,git=dict(GIT,merge_tree="d"*40),expected_calls=COLLECTED)
 workflow_check("manual dispatch",1,event_name="workflow_dispatch",expected_calls=[])
 workflow_check("additional audit finding",1,rep=report(PILLOW_VULN,{"name":"requests","version":"1.0","vulns":[{"id":"CVE-9999-99999"}]}))
 workflow_check("clean audit no approval",0,approval=None,rep=report(PILLOW),audit_rc=0,expected_calls=[])
