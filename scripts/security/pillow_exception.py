@@ -47,6 +47,9 @@ PR03_NUMBER = 197
 PR03_HEAD_REF = "feat/as002b3-asset-party-relationship"
 PR03_BASE_SHA = "cfdd952c4106783db22ce44c1580d85e192b15d6"
 PR03_API = "https://api.github.com/repos/almona02/almona-portfolio-forge/pulls/197"
+COMPARE_API_PREFIX = (
+    "https://api.github.com/repos/almona02/almona-portfolio-forge/compare/"
+)
 PR03_CI_APPROVAL = "SEC_PILLOW_03_CI_APPROVAL"
 PR03_RELEASE_APPROVAL = "SEC_PILLOW_03_RELEASE_APPROVAL"
 PR03_APPROVAL_KEYS = {
@@ -163,13 +166,66 @@ def sec03_ci_integration_delta_allowed(qualified_head, current_head):
         return False
 
 
+def github_bearer_token():
+    token = os.environ.get("SEC_PILLOW_02_GITHUB_TOKEN", "")
+    if not token or any(not 0x21 <= ord(char) <= 0x7e for char in token):
+        return None
+    return token
+
+
+def github_compare(base_sha, head_sha):
+    token = github_bearer_token()
+    if not (token and valid_sha(base_sha) and valid_sha(head_sha)):
+        return None
+    url = COMPARE_API_PREFIX + base_sha + "..." + head_sha
+    try:
+        response = subprocess.run(
+            ["curl", "--disable", "--fail", "--silent", "--show-error",
+             "--max-time", "20", "--header", "@-", url],
+            input="Authorization: Bearer " + token + "\nAccept: application/vnd.github+json\n",
+            capture_output=True, text=True, check=True, timeout=25,
+        )
+        data = json.loads(response.stdout)
+        return data if isinstance(data, dict) else None
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def compare_implies_descendant(compare):
+    if not isinstance(compare, dict):
+        return False
+    return compare.get("status") in ("ahead", "identical")
+
+
+def sec03_ci_head_binds_github(candidate, pr_head):
+    compare = github_compare(candidate, pr_head)
+    if not compare_implies_descendant(compare):
+        return False
+    if compare.get("status") == "identical":
+        return True
+    files = compare.get("files")
+    if not isinstance(files, list):
+        return False
+    paths = [
+        entry.get("filename") for entry in files
+        if isinstance(entry, dict) and isinstance(entry.get("filename"), str)
+    ]
+    return bool(paths) and all(path in SEC03_CI_INTEGRATION_PATHS for path in paths)
+
+
+def sec03_ci_base_binds_github(pinned_base, pr_base):
+    return compare_implies_descendant(github_compare(pinned_base, pr_base))
+
+
 def sec03_ci_head_binds(candidate, pr_head):
     if not (valid_sha(candidate) and valid_sha(pr_head)):
         return False
     if pr_head == candidate:
         return True
-    return (git_is_ancestor(candidate, pr_head)
-            and sec03_ci_integration_delta_allowed(candidate, pr_head))
+    if (git_is_ancestor(candidate, pr_head)
+            and sec03_ci_integration_delta_allowed(candidate, pr_head)):
+        return True
+    return sec03_ci_head_binds_github(candidate, pr_head)
 
 
 def sec03_ci_base_binds(pinned_base, pr_base):
@@ -178,7 +234,9 @@ def sec03_ci_base_binds(pinned_base, pr_base):
         return False
     if pr_base == pinned_base:
         return True
-    return git_is_ancestor(pinned_base, pr_base)
+    if git_is_ancestor(pinned_base, pr_base):
+        return True
+    return sec03_ci_base_binds_github(pinned_base, pr_base)
 
 
 def release_approval_valid(approval, context, now):
