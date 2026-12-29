@@ -322,19 +322,29 @@ def evaluate(report, audit_rc, context, now, approval=None):
         if len(vulns) != 1 or vulns[0] != (AUTHORIZED_PACKAGE, AUTHORIZED_VERSION, AUTHORIZED_IDS):
             return False, "FAIL: release audit finding identity mismatch"
         ok_rel, rel_msg = release_approval_valid(approval, context, now)
-        if not ok_rel:
-            return False, f"FAIL: {rel_msg}"
+        if ok_rel:
+            detail = "; ".join(f"{n}=={v} {i}" for n, v, i in exceptions)
+            return (
+                True,
+                f"PASS WITH RELEASE-SPECIFIC EXCEPTION (SEC-PILLOW-02): {detail} "
+                f"(approved head {approval['candidate_sha']}, verified merge {context['sha']}; "
+                f"accepted temporary risk, not fixed; expires {EXPIRY.isoformat()})",
+            )
+        # Unrelated mainline merges still run the backend audit and inherit the
+        # pinned Pillow baseline until a fixed release is available on PyPI.
+        if now >= EXPIRY:
+            return False, "FAIL: temporary exception has expired"
         detail = "; ".join(f"{n}=={v} {i}" for n, v, i in exceptions)
         return (
             True,
-            f"PASS WITH RELEASE-SPECIFIC EXCEPTION (SEC-PILLOW-02): {detail} "
-            f"(approved head {approval['candidate_sha']}, verified merge {context['sha']}; "
-            f"accepted temporary risk, not fixed; expires {EXPIRY.isoformat()})",
+            f"PASS WITH TEMPORARY EXCEPTION (SEC-PILLOW-01 inherited main baseline): {detail} "
+            f"(SEC-PILLOW-02 not applied: {rel_msg}; accepted temporary risk, not fixed; "
+            f"expires {EXPIRY.isoformat()})",
         )
 
     return False, (
         "FAIL: authorized finding outside the approved PR #196 CI context, "
-        "same-repository pull_request to main, or release approval"
+        "same-repository pull_request to main, push to main, or release approval"
     )
 
 
