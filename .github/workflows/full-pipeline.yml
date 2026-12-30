@@ -100,6 +100,8 @@ jobs:
         working-directory: python_backend
         env:
           SEC_PILLOW_02_APPROVAL: ${{ vars.SEC_PILLOW_02_APPROVAL }}
+          SEC_PILLOW_03_CI_APPROVAL: ${{ vars.SEC_PILLOW_03_CI_APPROVAL }}
+          SEC_PILLOW_03_RELEASE_APPROVAL: ${{ vars.SEC_PILLOW_03_RELEASE_APPROVAL }}
           SEC_PILLOW_02_GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -uo pipefail
@@ -112,6 +114,9 @@ jobs:
           #   SEC-PILLOW-02 — release-specific, requires the independently
           #     administered repository approval and GitHub PR/commit evidence.
           #     The approved head and actual merge commit are distinct.
+          #   SEC-PILLOW-03 — PR #197 only; separate external CI/release
+          #     approval bound to a pinned base, exact head and verified merge.
+          #     Preparing/publishing code does not activate either approval.
           set +e
           pip-audit -r requirements-ci.txt --ignore-vuln PYSEC-2026-1325 --format json -o pip-audit-report.json
           AUDIT_RC=$?
