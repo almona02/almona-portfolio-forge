@@ -24,6 +24,9 @@ SOURCES = {
 NAMES = ("create_fabricator_backup", "restore_fabricator_backup")
 SIGS = ("public.create_fabricator_backup(uuid,text,text,text,text[])",
         "public.restore_fabricator_backup(uuid,uuid,text)")
+BODY_SHA256 = ('4c80f00b5ad3a7493b84cb92b430162fe257a3a227098d98834f4713b2c9c522',
+               '61d57e40ca619a99f70e992a50f54b350e54c20f77c95531c88f9b96b4d9d465')
+# Legacy database compatibility pins: retained to match the applied migration.
 BODY_MD5 = ("06945afa41b1e7a55b0dd4c0500a0011", "6f0e21991690927052e89d49aee0cf01")
 API = ("anon", "authenticated", "service_role", "authenticator")
 ACTOR = "10000000-0000-4000-8000-000000000001"
@@ -61,9 +64,9 @@ def definitions(root):
             raise AssertionError("missing pinned table DDL")
         table_sql.append(m[0])
     function_sql = []
-    for name, pinned in zip(NAMES, BODY_MD5):
+    for name, pinned in zip(NAMES, BODY_SHA256):
         m = re.search(r"CREATE OR REPLACE FUNCTION public\." + name + r"\(.*?\bAS \$\$(.*?)\$\$;", fixed, re.S)
-        if not m or hashlib.md5(m[1].encode()).hexdigest() != pinned:
+        if not m or hashlib.sha256(m[1].encode()).hexdigest() != pinned:
             raise AssertionError("missing pinned function body")
         function_sql.append(m[0])
     return "\n".join(table_sql), "\n".join(function_sql)
