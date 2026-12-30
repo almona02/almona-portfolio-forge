@@ -28,12 +28,22 @@ from ci_evidence import check as ci_check, REQUIRED_WORKFLOWS
 
 PARENT = '792f246f3a438ae525b41a66814415179d8f1bab'
 R1_PARENT = '0687e8e2742411f2ead458690438996a35ebc9b2'
+# Keep the historical staging baseline separate from the reconciled production base.
+# The split history is reviewed: no runtime substitution of a moving main/head.
+HISTORICAL_BASE = 'cfdd952c4106783db22ce44c1580d85e192b15d6'
+R2_HEAD = 'c1f472a840c8296838cd3c439ad7ea9d033a90e0'
+PRODUCTION_BASE = '35a432d1575228afc5f71a74be842331bd4ca517'
+R3_PARENT = '4170b277e14221f1096a761a73f75111a1abb454'
+PROD_SCOPE = 'AS-002B3-PROD-R3-SQL'
 REF = 'shfsebdncjnncqqnewfj'
 PRE_LABEL = 'as002b3-production-preflight'
 APPLY_LABEL = 'as002b3-production-qualification'
 PATH = '.github/workflows/as002b3-production-qualification.yml'
 FILES = {PATH} | {'scripts/service-workflow/as002b3-production-qualification/'+x for x in ('qualify-prod.py','test-prod.py')}
 R2_FILES = FILES-{PATH}
+R3_FILES = FILES
+SECURITY_FILES = frozenset({'fabricator-mobile/package-lock.json','fabricator-mobile/package.json',
+    'package-lock.json','package.json','scripts/security/pillow_exception.py','scripts/security/test_pillow_exception.py'})
 OUT = ROOT/'.artifacts/as002b3-production-qualification'
 RECOVERY = ROOT/'.artifacts/as002b3-production-recovery/pre-cutover.dump.gpg'
 SQL_SHA = '41a2f708dee6ee88b918234815417a4d31969d13'
@@ -180,7 +190,8 @@ def read(name): return json.loads((OUT/name).read_text(encoding='utf-8'))
 def packet(verdict,stage,**details):
     write('packet.json',dict(verdict=verdict,stage=stage,release_authority='NONE',
           repository=b3.REPO,pr=197,candidate_sha=os.getenv('CANDIDATE_SHA',''),
-          production_ref=REF,migration_sha256=b3.MIG_HASH,production_sql_sha256=PRODUCTION_SQL_SHA256,**details))
+          production_ref=REF,migration_sha256=b3.MIG_HASH,production_sql_sha256=PRODUCTION_SQL_SHA256,
+          production_base_sha=PRODUCTION_BASE,r3_parent_sha=R3_PARENT,**details))
     print(verdict+': '+stage,flush=True)
 
 def event_ok(event,sha,label):
@@ -189,7 +200,7 @@ def event_ok(event,sha,label):
         and event.get('label',{}).get('name')==label and event.get('number',p.get('number'))==197
         and p.get('number')==197 and p.get('draft') is True and p.get('state')=='open'
         and p.get('merged') is False and h.get('sha')==sha and h.get('ref')==b3.BRANCH
-        and h.get('repo',{}).get('full_name')==b3.REPO and b.get('sha')==b3.BASE
+        and h.get('repo',{}).get('full_name')==b3.REPO and b.get('sha')==PRODUCTION_BASE
         and b.get('ref')=='main' and b.get('repo',{}).get('full_name')==b3.REPO)
 
 def identity():
@@ -301,24 +312,43 @@ def staging_evidence():
                 managed_artifact=STG_ART,managed_digest=STG_DIGEST,staging_catalog_sha256=STG_CATALOG)
 
 def gate_record(sha):
-    return dict(sha=sha,parent=PARENT,r1_parent=R1_PARENT,base=b3.BASE,delta=sorted(FILES),r2_delta=sorted(R2_FILES),production_sql_sha256=PRODUCTION_SQL_SHA256,
+    return dict(sha=sha,parent=PARENT,r1_parent=R1_PARENT,r2_head=R2_HEAD,r3_parent=R3_PARENT,
+        historical_base=HISTORICAL_BASE,base=PRODUCTION_BASE,delta=sorted(FILES),r2_delta=sorted(R2_FILES),
+        security_delta=sorted(SECURITY_FILES),r3_delta=sorted(R3_FILES),production_sql_sha256=PRODUCTION_SQL_SHA256,
         sql_run=SQL_RUN,sql_artifact=SQL_ART,sql_digest=SQL_DIGEST,managed_run=STG_RUN,
         managed_artifact=STG_ART,managed_digest=STG_DIGEST,staging_catalog_sha256=STG_CATALOG)
 
+def history_segments(sha):
+    # Every intermediate endpoint is immutable. Do not add security paths to a
+    # general-purpose future allowlist or rewrite the historical staging base.
+    return ((PARENT,R2_HEAD,'A',FILES,'historical production delta'),
+            (R1_PARENT,R2_HEAD,'M',R2_FILES,'historical R2 delta'),
+            (HISTORICAL_BASE,PRODUCTION_BASE,'M',SECURITY_FILES,'reviewed main security delta'),
+            (R2_HEAD,R3_PARENT,'M',SECURITY_FILES,'reviewed PR security delta'),
+            (R3_PARENT,sha,'M',R3_FILES,'R3 reconciliation delta'))
+
+def reconcile_history(sha):
+    require(b3.BASE==HISTORICAL_BASE,'historical staging base changed')
+    # Publication must be exactly one normal commit atop the reviewed PR head.
+    require(b3.cmd(['git','rev-list','--parents','-n','1',sha]).split()==[sha,R3_PARENT],
+            'R3 candidate must have the exact reviewed parent')
+    for left,right,kind,paths,description in history_segments(sha):
+        b3.cmd(['git','merge-base','--is-ancestor',left,right])
+        rows=b3.cmd(['git','diff','--name-status','--no-renames',left,right]).splitlines()
+        require(set(rows)=={kind+'\t'+p for p in paths} and len(rows)==len(paths),'unexpected '+description)
+    # New main must already be incorporated in the reviewed parent; even a
+    # clean PR merge against an unincorporated base is not sufficient evidence.
+    b3.cmd(['git','merge-base','--is-ancestor',PRODUCTION_BASE,R3_PARENT])
+
 def gate():
     sha,_=identity()
-    b3.cmd(['git','merge-base','--is-ancestor',PARENT,sha])
-    delta=b3.cmd(['git','diff','--name-status','--no-renames',PARENT,sha]).splitlines()
-    require(set(delta)=={'A\t'+p for p in FILES} and len(delta)==len(FILES),'unexpected production delta')
-    b3.cmd(['git','merge-base','--is-ancestor',R1_PARENT,sha])
-    r2_delta=b3.cmd(['git','diff','--name-status','--no-renames',R1_PARENT,sha]).splitlines()
-    require(set(r2_delta)=={'M\t'+p for p in R2_FILES} and len(r2_delta)==len(R2_FILES),'unexpected R2 delta')
+    reconcile_history(sha)
     live=gh('pulls/197')
     require(live.get('state')=='open' and live.get('draft') is True and live.get('merged') is False
         and live['head']['sha']==sha and live['head']['repo']['full_name']==b3.REPO
-        and live['head']['ref']==b3.BRANCH and live['base']['sha']==b3.BASE and live['base']['ref']=='main'
+        and live['head']['ref']==b3.BRANCH and live['base']['sha']==PRODUCTION_BASE and live['base']['ref']=='main'
         and live['base']['repo']['full_name']==b3.REPO,'live PR changed')
-    require(gh('git/ref/heads/main').get('object',{}).get('sha')==b3.BASE,'main changed since qualification')
+    require(gh('git/ref/heads/main').get('object',{}).get('sha')==PRODUCTION_BASE,'main changed since qualification')
     evidence=staging_evidence()
     runs=paginated(f'actions/runs?head_sha={sha}&event=pull_request','workflow_runs','id')
     statuses=paginated(f'commits/{sha}/status','statuses','context',sha=sha)
@@ -481,7 +511,8 @@ def approval(raw,sha):
     try: a=json.loads(raw)
     except (ValueError,TypeError): raise b3.Stop('missing or invalid production approval') from None
     require(type(a) is dict,'invalid approval')
-    expected=dict(repository=b3.REPO,pr=197,candidate_sha=sha,production_ref=REF,scope='AS-002B3-PROD-R2-SQL',production_sql_sha256=PRODUCTION_SQL_SHA256,
+    expected=dict(repository=b3.REPO,pr=197,candidate_sha=sha,production_ref=REF,scope=PROD_SCOPE,production_sql_sha256=PRODUCTION_SQL_SHA256,
+        production_base_sha=PRODUCTION_BASE,r3_parent_sha=R3_PARENT,
         managed_run=STG_RUN,managed_artifact=STG_ART,migration_sha256=b3.MIG_HASH,
         preflight_run=a.get('preflight_run'),preflight_artifact=a.get('preflight_artifact'),
         preflight_artifact_digest=a.get('preflight_artifact_digest'),catalog_sha256=a.get('catalog_sha256'),
@@ -507,6 +538,7 @@ def reviewed_preflight(a,sha):
     p=ev['packet.json']; snap=ev['preflight-inventory.json']; fp=a['catalog_sha256']
     require(p.get('verdict')=='PREFLIGHT_READY' and p.get('stage')=='read-only review required'
         and p.get('candidate_sha')==sha and p.get('production_ref')==REF and p.get('catalog_sha256')==fp
+        and p.get('production_base_sha')==PRODUCTION_BASE and p.get('r3_parent_sha')==R3_PARENT
         and p.get('migration_sha256')==b3.MIG_HASH and p.get('production_sql_sha256')==PRODUCTION_SQL_SHA256
         and snap.get('production_sql_sha256')==PRODUCTION_SQL_SHA256 and p.get('release_authority')=='NONE'
         and ev['preflight-identity.json']==dict(candidate_sha=sha,production_ref=REF,catalog_sha256=fp,state=snap.get('state'))

@@ -28,8 +28,9 @@ URL=f'postgresql://postgres:fixture%40password@db.{p.REF}.supabase.co:5432/postg
 EVENT={'action':'labeled','number':197,'label':{'name':p.PRE_LABEL},'pull_request':{
     'number':197,'draft':True,'state':'open','merged':False,
     'head':{'sha':SHA,'ref':p.b3.BRANCH,'repo':{'full_name':p.b3.REPO}},
-    'base':{'sha':p.b3.BASE,'ref':'main','repo':{'full_name':p.b3.REPO}}}}
-APPROVAL=dict(repository=p.b3.REPO,pr=197,candidate_sha=SHA,production_ref=p.REF,scope='AS-002B3-PROD-R2-SQL',production_sql_sha256=p.PRODUCTION_SQL_SHA256,
+    'base':{'sha':p.PRODUCTION_BASE,'ref':'main','repo':{'full_name':p.b3.REPO}}}}
+APPROVAL=dict(repository=p.b3.REPO,pr=197,candidate_sha=SHA,production_ref=p.REF,scope=p.PROD_SCOPE,production_sql_sha256=p.PRODUCTION_SQL_SHA256,
+    production_base_sha=p.PRODUCTION_BASE,r3_parent_sha=p.R3_PARENT,
     managed_run=p.STG_RUN,managed_artifact=p.STG_ART,migration_sha256=p.b3.MIG_HASH,
     preflight_run=123,preflight_artifact=456,preflight_artifact_digest=HASH,catalog_sha256=FP,
     reviewed_privileged_readers_writers_and_trigger_side_effects=True,maintenance_window_confirmed=True,
@@ -147,7 +148,8 @@ class Offline(unittest.TestCase):
         for k,v in [('pr',196),('candidate_sha','a'*40),('production_ref',p.b3.REF),('managed_run',0),
                     ('managed_artifact',0),('preflight_run',True),('preflight_artifact',0),
                     ('preflight_artifact_digest','bad'),('catalog_sha256','bad'),('migration_sha256','a'*64),
-                    ('scope','release'),('maintenance_window_confirmed',1),
+                    ('scope','release'),('production_base_sha',p.HISTORICAL_BASE),('r3_parent_sha',p.R2_HEAD),
+                    ('maintenance_window_confirmed',1),
                     ('reviewed_privileged_readers_writers_and_trigger_side_effects',False),
                     ('retain_immutable_synthetic_records',True)]:
             with self.subTest(field=k), self.assertRaises(Stop):
@@ -197,6 +199,113 @@ class Offline(unittest.TestCase):
                     rows[:-1]+[{'name':names[-1],'pass':1}],rows[:-1]+[{'name':'unknown','pass':True}]):
             self.assertFalse(p.managed_assertions(bad))
 
+    @staticmethod
+    def git_fixture(args):
+        # Independent expected history, not derived from history_segments().
+        segments={(p.PARENT,p.R2_HEAD):('A',p.FILES),
+            (p.R1_PARENT,p.R2_HEAD):('M',p.R2_FILES),
+            (p.HISTORICAL_BASE,p.PRODUCTION_BASE):('M',p.SECURITY_FILES),
+            (p.R2_HEAD,p.R3_PARENT):('M',p.SECURITY_FILES),
+            (p.R3_PARENT,SHA):('M',p.FILES)}
+        if args==['git','rev-list','--parents','-n','1',SHA]:
+            return SHA+' '+p.R3_PARENT
+        pair=tuple(args[-2:])
+        if args[1:4]==['diff','--name-status','--no-renames'] and pair in segments:
+            kind,paths=segments[pair]
+            return '\n'.join(kind+'\t'+f for f in sorted(paths))
+        if args[1:3]==['merge-base','--is-ancestor'] and (pair in segments or pair==(p.PRODUCTION_BASE,p.R3_PARENT)):
+            return ''
+        raise AssertionError(args)
+
+    def test_r3_exact_history_and_scope(self):
+        self.assertEqual(p.SECURITY_FILES,{'fabricator-mobile/package-lock.json','fabricator-mobile/package.json',
+            'package-lock.json','package.json','scripts/security/pillow_exception.py','scripts/security/test_pillow_exception.py'})
+        self.assertEqual(p.b3.BASE,p.HISTORICAL_BASE)
+        self.assertNotEqual(p.PRODUCTION_BASE,p.HISTORICAL_BASE)
+        with patch.object(p.b3,'cmd',side_effect=self.git_fixture) as git:
+            p.reconcile_history(SHA)
+            git.assert_any_call(['git','merge-base','--is-ancestor',p.PRODUCTION_BASE,p.R3_PARENT])
+        self.assertEqual(p.gate_record(SHA)['base'],p.PRODUCTION_BASE)
+        self.assertEqual(p.gate_record(SHA)['historical_base'],p.HISTORICAL_BASE)
+        self.assertEqual(p.gate_record(SHA)['r2_head'],p.R2_HEAD)
+        self.assertEqual(p.gate_record(SHA)['r3_parent'],p.R3_PARENT)
+        workflow=(p.ROOT/p.PATH).read_text()
+        self.assertIn("github.event.pull_request.base.sha == '"+p.PRODUCTION_BASE+"'",workflow)
+        self.assertNotIn("github.event.pull_request.base.sha == '"+p.HISTORICAL_BASE+"'",workflow)
+        self.assertIn('REQUIRE_GPG_TEST: "1"',workflow)
+        e=copy.deepcopy(EVENT); e['pull_request']['base']['sha']=p.HISTORICAL_BASE
+        self.assertFalse(p.event_ok(e,SHA,p.PRE_LABEL))
+
+    def test_r3_rejects_each_history_segment_drift_and_ancestry(self):
+        for left,right,_,_,name in p.history_segments(SHA):
+            for fault in ('extra','missing','duplicate','wrong-kind','not-ancestor'):
+                def git(args):
+                    result=self.git_fixture(args)
+                    if args[-2:]==[left,right]:
+                        if args[1]=='merge-base' and fault=='not-ancestor': raise Stop('fixture not ancestor')
+                        if args[1]=='diff':
+                            rows=result.splitlines()
+                            if fault=='extra': rows.append('M\tunreviewed.py')
+                            if fault=='missing': rows.pop()
+                            if fault=='duplicate': rows.append(rows[0])
+                            if fault=='wrong-kind': rows[0]='D'+rows[0][1:]
+                            return '\n'.join(rows)
+                    return result
+                with self.subTest(segment=name,fault=fault),patch.object(p.b3,'cmd',side_effect=git),self.assertRaises(Stop):
+                    p.reconcile_history(SHA)
+        with patch.object(p.b3,'BASE',p.PRODUCTION_BASE),self.assertRaises(Stop): p.reconcile_history(SHA)
+
+    def test_r3_rejects_non_direct_parent_and_unincorporated_main(self):
+        for parent_line in (SHA+' '+p.R2_HEAD,SHA+' '+p.R3_PARENT+' '+p.PRODUCTION_BASE,SHA):
+            def git(args):
+                return parent_line if args[1]=='rev-list' else self.git_fixture(args)
+            with self.subTest(parents=parent_line),patch.object(p.b3,'cmd',side_effect=git),self.assertRaises(Stop):
+                p.reconcile_history(SHA)
+        def no_base(args):
+            if args==['git','merge-base','--is-ancestor',p.PRODUCTION_BASE,p.R3_PARENT]: raise Stop('fixture base not incorporated')
+            return self.git_fixture(args)
+        with patch.object(p.b3,'cmd',side_effect=no_base),self.assertRaises(Stop): p.reconcile_history(SHA)
+
+    @unittest.skipUnless(shutil.which('git'),'git unavailable')
+    def test_r3_real_git_history(self):
+        repo=Path(self.t.name)/'isolated-git'; repo.mkdir()
+        def git(*args):
+            return subprocess.check_output(['git','-C',str(repo),*args],text=True,stderr=subprocess.PIPE).strip()
+        def files(paths,value):
+            for rel in paths:
+                f=repo/rel; f.parent.mkdir(parents=True,exist_ok=True); f.write_text(value+'\n')
+        def commit(name):
+            git('add','-A'); git('commit','-m',name); return git('rev-parse','HEAD')
+        git('init','-b','main'); git('config','user.name','fixture'); git('config','user.email','fixture@example.invalid')
+        git('config','commit.gpgsign','false')
+        files(p.SECURITY_FILES,'old dependency'); historic=commit('historical base')
+        git('checkout','-b','feature'); files({'staged-fixture.txt'},'staged'); stage=commit('stage')
+        files(p.FILES,'R1'); r1=commit('R1'); files(p.R2_FILES,'R2'); r2=commit('R2')
+        git('checkout','main'); files(p.SECURITY_FILES,'security fix'); main=commit('security main')
+        git('checkout','feature'); git('merge','--no-ff','main','-m','merge reviewed main')
+        files({'scripts/security/pillow_exception.py','scripts/security/test_pillow_exception.py'},'reviewed PR policy'); parent=commit('PR security')
+        files(p.FILES,'R3'); head=commit('R3')
+        with patch.multiple(p,PARENT=stage,R1_PARENT=r1,R2_HEAD=r2,HISTORICAL_BASE=historic,PRODUCTION_BASE=main,R3_PARENT=parent),patch.multiple(p.b3,BASE=historic,ROOT=repo):
+            p.reconcile_history(head)
+            # Even a commit touching only allowed production paths is rejected
+            # if followed by another commit, regardless of aggregate diff.
+            files({p.PATH},'second revision'); other=commit('unexpected extra commit')
+            with self.assertRaises(Stop): p.reconcile_history(other)
+            git('reset','--hard',parent); files(p.FILES,'R3'); files({'unexpected.txt'},'unreviewed'); extra=commit('unexpected diff')
+            with self.assertRaises(Stop): p.reconcile_history(extra)
+
+    def test_r3_live_base_or_main_drift_stops_before_staging_evidence(self):
+        for fault in ('base','main'):
+            live=copy.deepcopy(EVENT['pull_request'])
+            if fault=='base': live['base']['sha']=p.HISTORICAL_BASE
+            def api(path):
+                if path=='pulls/197': return live
+                if path=='git/ref/heads/main': return {'object':{'sha':p.HISTORICAL_BASE if fault=='main' else p.PRODUCTION_BASE}}
+                raise AssertionError(path)
+            with self.subTest(fault=fault),patch.object(p,'identity',return_value=(SHA,p.PRE_LABEL)),patch.object(p.b3,'cmd',side_effect=self.git_fixture),patch.object(p,'gh',side_effect=api),patch.object(p,'staging_evidence') as staging,self.assertRaises(Stop):
+                p.gate()
+            staging.assert_not_called()
+
     def test_gate_ci_and_delta(self):
         import ci_evidence
         runs={'total_count':17,'workflow_runs':[dict(id=i+1,name=n,head_sha=SHA,run_number=1,run_attempt=1,
@@ -205,12 +314,14 @@ class Offline(unittest.TestCase):
         live=EVENT['pull_request']
         def api(path):
             if path=='pulls/197': return live
-            if path=='git/ref/heads/main': return {'object':{'sha':p.b3.BASE}}
+            if path=='git/ref/heads/main': return {'object':{'sha':p.PRODUCTION_BASE}}
             if path.startswith('actions/runs?'): return runs
             if path.startswith('commits/'): return status
             raise AssertionError(path)
-        good='\n'.join('A\t'+f for f in sorted(p.FILES))
-        def git(args): return ('\n'.join('M\t'+f for f in sorted(p.R2_FILES)) if p.R1_PARENT in args else good) if args[1]=='diff' else ''
+        extra=False
+        def git(args):
+            result=self.git_fixture(args)
+            return result+'\nM\tother.py' if extra and args[1]=='diff' and args[-2:]==[p.R3_PARENT,SHA] else result
         with patch.object(p,'identity',return_value=(SHA,p.PRE_LABEL)),patch.object(p.b3,'cmd',side_effect=git),patch.object(p,'gh',side_effect=api),patch.object(p,'staging_evidence',return_value={}):
             p.gate()
             self.assertEqual(p.read('gate.json'),p.gate_record(SHA))
@@ -220,7 +331,7 @@ class Offline(unittest.TestCase):
             status['statuses'][0]['state']='pending'
             self.assertRaises(Stop,p.gate)
             status['statuses'][0]['state']='success'
-            good+='\nM\tother.py'
+            extra=True
             self.assertRaises(Stop,p.gate)
 
     def test_runner_client_probe(self):
@@ -293,14 +404,13 @@ class Offline(unittest.TestCase):
         statuses=dict(sha=SHA,total_count=2,statuses=[dict(context=n,state='success') for n in ci_evidence.VERCEL_CONTEXTS])
         def api(path):
             if path=='pulls/197': return EVENT['pull_request']
-            if path=='git/ref/heads/main': return {'object':{'sha':p.b3.BASE}}
+            if path=='git/ref/heads/main': return {'object':{'sha':p.PRODUCTION_BASE}}
             if path.startswith('actions/runs?'):
                 page=int(path.split('page=')[-1])
                 return dict(total_count=len(rows),workflow_runs=copy.deepcopy(rows[(page-1)*100:page*100]))
             if path.startswith('commits/'): return statuses
             raise AssertionError(path)
-        good='\n'.join('A\t'+f for f in sorted(p.FILES))
-        with patch.object(p,'identity',return_value=(SHA,p.PRE_LABEL)),patch.object(p.b3,'cmd',side_effect=lambda args: ('\n'.join('M\t'+f for f in sorted(p.R2_FILES)) if p.R1_PARENT in args else good) if args[1]=='diff' else ''),patch.object(p,'gh',side_effect=api),patch.object(p,'staging_evidence',return_value={}):
+        with patch.object(p,'identity',return_value=(SHA,p.PRE_LABEL)),patch.object(p.b3,'cmd',side_effect=self.git_fixture),patch.object(p,'gh',side_effect=api),patch.object(p,'staging_evidence',return_value={}):
             self.assertRaises(Stop,p.gate)
             newest['conclusion']='success'
             p.gate()
@@ -407,7 +517,8 @@ class Offline(unittest.TestCase):
         snap={'state':'fresh','catalog':self.ticket_fixture(),'ledger':dict(p.b3.LEDGER),'production_sql_sha256':p.PRODUCTION_SQL_SHA256}
         fp=p.digest(p.canonical(snap)); a=dict(APPROVAL,catalog_sha256=fp)
         ev={'packet.json':dict(verdict='PREFLIGHT_READY',stage='read-only review required',candidate_sha=SHA,
-              production_ref=p.REF,catalog_sha256=fp,migration_sha256=p.b3.MIG_HASH,production_sql_sha256=p.PRODUCTION_SQL_SHA256,release_authority='NONE'),
+              production_ref=p.REF,catalog_sha256=fp,migration_sha256=p.b3.MIG_HASH,production_sql_sha256=p.PRODUCTION_SQL_SHA256,
+              production_base_sha=p.PRODUCTION_BASE,r3_parent_sha=p.R3_PARENT,release_authority='NONE'),
             'preflight-inventory.json':snap,'preflight-identity.json':dict(candidate_sha=SHA,production_ref=p.REF,catalog_sha256=fp,state='fresh'),
             'gate.json':p.gate_record(SHA),'connection.json':dict(production_ref=p.REF,tls='verify-full',status='verified'),
             'preflight-observed-catalog.json':snap['catalog'],'preflight-observed-ledger.json':snap['ledger'],
@@ -420,7 +531,9 @@ class Offline(unittest.TestCase):
             with patch.object(p,'download_json',return_value=ev):
                 self.assertEqual(p.reviewed_preflight(a,SHA),fp)
             for key,mutation in [('packet.json',{'verdict':'NO-GO'}),('preflight-inventory.json',{'catalog':['changed']}),
-                                 ('connection.json',{'tls':'require'}),('gate.json',{'sha':'wrong'})]:
+                                 ('connection.json',{'tls':'require'}),('gate.json',{'sha':'wrong'}),
+                                 ('gate.json',{'base':p.HISTORICAL_BASE}),('gate.json',{'r3_parent':p.R2_HEAD}),
+                                 ('packet.json',{'production_base_sha':p.HISTORICAL_BASE}),('packet.json',{'r3_parent_sha':p.R2_HEAD})]:
                 changed=copy.deepcopy(ev); changed[key].update(mutation)
                 with patch.object(p,'download_json',return_value=changed),self.assertRaises(Stop):
                     p.reviewed_preflight(a,SHA)
@@ -629,10 +742,11 @@ class Offline(unittest.TestCase):
                 raise Stop('fixture')
         self.assertIs(p.b3.FK_ALLOW,old)
 
-    def test_r2_approval_does_not_accept_r1_or_wrong_variant(self):
+    def test_r3_approval_does_not_accept_r1_r2_or_wrong_variant(self):
         self.assertEqual(p.approval(json.dumps(APPROVAL),SHA),APPROVAL)
-        for a in [dict(APPROVAL,scope='AS-002B3-PROD-SQL'),dict(APPROVAL,production_sql_sha256=HASH),
-                  {k:v for k,v in APPROVAL.items() if k!='production_sql_sha256'}]:
+        for a in [dict(APPROVAL,scope='AS-002B3-PROD-SQL'),dict(APPROVAL,scope='AS-002B3-PROD-R2-SQL'),
+                  dict(APPROVAL,production_sql_sha256=HASH),dict(APPROVAL,candidate_sha=p.R2_HEAD),
+                  *[{k:v for k,v in APPROVAL.items() if k!=field} for field in ('production_sql_sha256','production_base_sha','r3_parent_sha')]]:
             with self.assertRaises(Stop): p.approval(json.dumps(a),SHA)
 
     def test_r2_rollback_sql_inventory_and_scoped_residue(self):
